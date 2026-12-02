@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import { KeyRound, Plus, SlidersHorizontal } from 'lucide-react';
 import type { AccountView } from '../../shared/api-types.ts';
-import type { SettingsView } from '../../shared/settings.ts';
+import { SIGNAL_STRATEGIES, SIGNAL_STRATEGY_RO, type SettingsView, type SignalStrategy } from '../../shared/settings.ts';
 import { api, errorMessage } from '../api.ts';
 import { fmtAgo } from '../format.ts';
 import { invalidatePriceSource, useHashScroll, useMarketSource, useSaveSettings, useSettings } from '../hooks.ts';
@@ -172,7 +172,19 @@ function GeneralSection({ s }: { s: SettingsView }) {
             ))}
           </select>
         </label>
+        {/* FD-DEFSTRAT: the strategy of the app's signals (Today, the day's summary); bots keep their own. */}
+        <label className="flex flex-col gap-1">
+          <span className="text-faint">Strategia implicită (semnalele din Azi și rezumatul zilei)</span>
+          <select value={s.scanner.strategy} onChange={(e) => save.mutate({ scanner: { strategy: e.target.value as SignalStrategy } })} className="w-64">
+            {SIGNAL_STRATEGIES.map((k) => (
+              <option key={k} value={k}>
+                {SIGNAL_STRATEGY_RO[k]}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
+      {s.scanner.strategy === 'vwap' && <p className="mt-2 max-w-[640px] text-[12.5px] text-faint">VWAP: LONG când o lumânare închide peste VWAP după una sub el (SHORT: invers); TP la banda din direcție, ieșire la închiderea înapoi.</p>}
       {save.error && <div className="mt-2 text-[13px] text-bear">{errorMessage(save.error)}</div>}
     </Panel>
   );

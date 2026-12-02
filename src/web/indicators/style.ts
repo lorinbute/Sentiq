@@ -193,7 +193,7 @@ export function styledEntry(
   return {
     entry: { overlay: mod.overlay, plotConfig, ...(hlineConfig ? { hlineConfig } : {}), ...(fillConfig ? { fillConfig } : {}) },
     result: out,
-    options: { inputs, plots },
+    options: { inputs, plots, ...(mod.scaleFormatter ? { priceFormatter: mod.scaleFormatter } : {}) },
   };
 }
 

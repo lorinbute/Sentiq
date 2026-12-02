@@ -11,6 +11,10 @@ import { chartStyleSchema, type ChartStyle } from '../shared/chart-style.ts';
 import type { Study, StudyId } from '../shared/studies.ts';
 import type { Timeframe } from '../shared/time.ts';
 import { buildSegments, slingshotShapes } from '../web/chart/slingshot-draw.ts';
+import { vwapSegments, vwapShapes, vwapTable } from '../web/chart/vwap-draw.ts';
+import { vwapIndParamsSchema, type VwapIndParams } from '../shared/indicator/vwap-params.ts';
+import { runVwapIndicator } from '../shared/indicator/vwap-indicator.ts';
+import { SHARE_VWAP_ZONE, UTC_ZONE } from '../shared/indicator/vwap.ts';
 import { candleColors } from '../web/chart/candle-colors.ts';
 import { lmaHlines } from '../web/chart/lma-lines.ts';
 import { ALERT_RO, collapseAlerts, OUTCOME_RO, reasonRo } from '../web/chart/signal-text.ts';
@@ -35,10 +39,12 @@ export interface ComputeRequest {
   /** The settings as saved (or previewed): each part read leniently (a missing one: its defaults). */
   indicator: unknown;
   lma: unknown;
+  /** FD-VWAPIND: [DE] VWAP's inputs (absent from an older app: the defaults). */
+  vwapInd?: unknown;
   chartStyle: unknown;
   studies: Study[];
-  /** FD-PREMIUMHIDE: Slingshot / LMA 'shown' | 'hidden' | 'off'. */
-  premium: { slingshot: 'shown' | 'hidden' | 'off'; lma: 'shown' | 'hidden' | 'off' };
+  /** FD-PREMIUMHIDE: Slingshot / LMA / [DE] VWAP 'shown' | 'hidden' | 'off' (an older app sends no `devwap`: off). */
+  premium: { slingshot: 'shown' | 'hidden' | 'off'; lma: 'shown' | 'hidden' | 'off'; devwap?: 'shown' | 'hidden' | 'off' };
   /** The chart's candle limit and the timeframes of its source / of stocks (null: unknown). */
   env: { chartLimit: number; chartTfs: Timeframe[] | null; stockTfs: Timeframe[] | null };
   /** The extra bars loaded so far, by load key: candles, or 'loading' / 'failed'. */
@@ -101,6 +107,29 @@ export interface ChartModel {
     /** The TP/SL table's rows (empty: no table: off, nothing to show, or Show TP/SL Table unticked). */
     table: Array<{ side: 'long' | 'short'; tp: number; sl: number; tpColor: string; slColor: string }>;
     warnings: SlingshotResult['warnings'];
+  } | null;
+  /** FD-VWAPIND: [DE] VWAP, drawn only (null when off or hidden). */
+  vwap: {
+    vwap: (number | null)[];
+    upper: (number | null)[];
+    lower: (number | null)[];
+    lineColor: string;
+    lineWidth: number;
+    lineStyle: string;
+    showUpper: boolean;
+    showLower: boolean;
+    upperColor: string;
+    upperWidth: number;
+    upperStyle: string;
+    lowerColor: string;
+    lowerWidth: number;
+    lowerStyle: string;
+    /** The fill between the bands, in its own colour (null: none). */
+    fill: string | null;
+    shapes: ReturnType<typeof vwapShapes>;
+    segments: ReturnType<typeof vwapSegments>;
+    /** The TP/SL table's rows (a take profit after the band: null). */
+    table: ReturnType<typeof vwapTable>;
   } | null;
   lma: {
     signal: (number | null)[];
@@ -176,6 +205,35 @@ export function computeChart(req: ComputeRequest): ChartModel {
       segments: slingshotDrawn ? buildSegments(result, p, req.digits) : [],
       table: rows.map((a) => ({ side: a.side, tp: a.tp, sl: a.sl, tpColor: a.side === 'short' ? p.shortTPColor : p.longTPColor, slColor: a.side === 'short' ? p.shortSLColor : p.longSLColor })),
       warnings: result.warnings,
+    };
+  }
+
+  // ── [DE] VWAP (drawn only; a share's day from the pre-market, 04:00 New York, FD-VWAPPRE; the rest from 00:00 UTC)
+  let vwap: ChartModel['vwap'] = null;
+  if (req.premium.devwap === 'shown' && n) {
+    const vp: VwapIndParams = lenient(vwapIndParamsSchema, req.vwapInd);
+    const r = runVwapIndicator({ candles, zone: req.info.kind === 'stock' ? SHARE_VWAP_ZONE : UTC_ZONE, params: vp, tfMs: req.chartTfSec * 1000, nowMs: req.nowMs });
+    // Only where drawn (a share's regular session; a break between sessions).
+    const num = (vals: number[]) => vals.map((v, i) => (r.drawn[i] && Number.isFinite(v) ? v : null));
+    vwap = {
+      vwap: num(r.vwap),
+      upper: num(r.upper),
+      lower: num(r.lower),
+      lineColor: vp.vwapColor,
+      lineWidth: vp.vwapWidth,
+      lineStyle: vp.vwapStyle,
+      showUpper: vp.showUpper,
+      showLower: vp.showLower,
+      upperColor: vp.upperColor,
+      upperWidth: vp.upperWidth,
+      upperStyle: vp.upperStyle,
+      lowerColor: vp.lowerColor,
+      lowerWidth: vp.lowerWidth,
+      lowerStyle: vp.lowerStyle,
+      fill: vp.showFill ? vp.fillColor : null,
+      shapes: vwapShapes(r.markers, candles, vp),
+      segments: vwapSegments(r, vp, n, req.digits),
+      table: vwapTable(r, vp),
     };
   }
 
@@ -331,6 +389,7 @@ export function computeChart(req: ComputeRequest): ChartModel {
     n,
     candleColors: colors,
     slingshot,
+    vwap,
     lma,
     studies,
     loads: [...loads.values()],

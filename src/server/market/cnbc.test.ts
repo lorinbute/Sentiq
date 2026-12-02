@@ -28,7 +28,7 @@ describe('CNBC (FD-INDEXINTRA)', () => {
         ],
       },
     });
-    expect(q[0]).toEqual({ symbol: '.SPX', last: 7702.31, change: -103.14, changePct: -1.32, open: 7774.18, high: 7789.15, low: 7698.75, at: Date.parse('2026-10-14T18:05:44Z'), day: '2026-10-14', realTime: true });
+    expect(q[0]).toEqual({ symbol: '.SPX', last: 7702.31, change: -103.14, changePct: -1.32, open: 7774.18, high: 7789.15, low: 7698.75, at: Date.parse('2026-10-14T18:05:44Z'), day: '2026-10-14', realTime: true, code: 0, name: null, status: null, ext: null });
     expect(q[1]).toMatchObject({ last: 17.24, change: null, changePct: 12.9, at: null, day: null, realTime: false });
     expect(parseCnbcQuotes({})).toEqual([]);
   });

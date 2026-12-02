@@ -313,8 +313,8 @@ describe('the stock news and score limited to indices', () => {
   });
 });
 
-describe('FD-FXCOMMODITIES: the news of a pair or a commodity', () => {
-  it('a chip\'s symbol with its "/" is kept in the filter (it was dropped: every news shown)', () => {
-    expect(newsQuerySchema.parse({ coins: 'BTC,EUR/USD,xau/usd,^SPX,HG1,a b' }).coins).toEqual(['BTC', 'EUR/USD', 'XAU/USD', '^SPX', 'HG1']);
+describe('FD-NOFX: the news filter without pairs or commodities', () => {
+  it('a coin, a share, an index; a symbol with its "/" (a pair of before) left out', () => {
+    expect(newsQuerySchema.parse({ coins: 'BTC,EUR/USD,xau/usd,^SPX,HG1,a b' }).coins).toEqual(['BTC', '^SPX', 'HG1']);
   });
 });

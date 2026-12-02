@@ -2,7 +2,7 @@
 // a bot's page and its editing. A user without bots starts on the choice of a new one.
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Bot, Grid3x3, Layers, Plus, Sparkles } from 'lucide-react';
+import { Activity, ArrowLeft, Bot, Grid3x3, Layers, Plus, Sparkles } from 'lucide-react';
 import { MAX_ACTIVE_BOTS, type BotDetail, type BotView } from '../../../shared/bot.ts';
 import { api } from '../../api.ts';
 import { Modal } from '../Modal.tsx';
@@ -12,11 +12,18 @@ import { BotFormView, BOTS_KEY } from './BotFormView.tsx';
 import { BotTags, Pnl, StatusMark } from './bot-ui.tsx';
 import { editForm, formOf, initialForm, type BotForm, type BotSeed } from './bot-form.ts';
 
-type View = { kind: 'list' } | { kind: 'choose' } | { kind: 'form'; form: BotForm } | { kind: 'detail'; id: number } | { kind: 'edit'; id: number; form: BotForm };
+export type BotsDialogView = { kind: 'list' } | { kind: 'choose' } | { kind: 'form'; form: BotForm } | { kind: 'detail'; id: number } | { kind: 'edit'; id: number; form: BotForm };
+type View = BotsDialogView;
 
-export function BotsDialog({ seed, onClose }: { seed: BotSeed; onClose: () => void }) {
+/**
+ * `start` and `onDone` (FD-BOTSPAGE: the Boți page, which is the list and the bot's page): the window opens on a new
+ * bot's choice, a copy's form or an edit, and a bot saved goes to `onDone` (its page) instead of the window's own page;
+ * going back from where it started closes it.
+ */
+export function BotsDialog({ seed, onClose, start, onDone }: { seed: BotSeed; onClose: () => void; start?: View; onDone?: (id: number) => void }) {
   const list = useQuery({ queryKey: BOTS_KEY, queryFn: () => api.get<BotView[]>('/api/bots'), refetchInterval: 20_000 });
-  const [view, setView] = useState<View | null>(null);
+  const [view, setView] = useState<View | null>(start ?? null);
+  const saved = (id: number) => (onDone ? onDone(id) : setView({ kind: 'detail', id }));
   // Without bots, the window opens on the choice of a new one.
   useEffect(() => {
     if (view === null && list.data) setView(list.data.length === 0 ? { kind: 'choose' } : { kind: 'list' });
@@ -34,7 +41,7 @@ export function BotsDialog({ seed, onClose }: { seed: BotSeed; onClose: () => vo
     view?.kind === 'choose'
       ? 'Bot nou'
       : view?.kind === 'form'
-        ? `Bot nou · ${view.form.strategy === 'grid' ? 'Grid' : view.form.strategy === 'dca' ? 'DCA' : 'Slingshot Premium'}`
+        ? `Bot nou · ${view.form.strategy === 'grid' ? 'Grid' : view.form.strategy === 'dca' ? 'DCA' : view.form.strategy === 'vwap' ? 'VWAP' : 'Slingshot Premium'}`
         : view?.kind === 'detail'
           ? (detail.data?.name ?? 'Bot')
           : view?.kind === 'edit'
@@ -85,7 +92,7 @@ export function BotsDialog({ seed, onClose }: { seed: BotSeed; onClose: () => vo
   else if (view.kind === 'choose')
     body = (
       <div className="flex flex-col gap-4">
-        {(list.data ?? []).length > 0 && back}
+        {!onDone && (list.data ?? []).length > 0 && back}
         <p className="text-[13px] text-muted">
           Pentru <span className="num text-text">{seed.symbol}</span>. Alege un tip: cele clasice sunt setările obișnuite ale boților; Premium e metoda Sentiq. Nu se combină.
         </p>
@@ -104,6 +111,13 @@ export function BotsDialog({ seed, onClose }: { seed: BotSeed; onClose: () => vo
             text="Intră pe setup-urile Slingshot în formare (sau doar pe semnalele confirmate, la alegere), doar când scorul pieței (scorul zilei, aria, sentimentul general, știrile simbolului și structura) e de partea lor: long-urile de la pragul lor în sus, short-urile de la pragul lor în jos; opțional, AI-ul tău confirmă. Ieșirea: SL-ul și TP-ul semnalului, sau ale tale, în procente de la intrare (de exemplu 1% și 2%, adică 1:2)."
             onClick={() => setView({ kind: 'form', form: initialForm(seed, 'premium') })}
           />
+          {/* FD-VWAPBOT: the user's VWAP rule, with the same Sentiq filter. */}
+          <Choice
+            icon={Activity}
+            title="VWAP + sentimentul Sentiq"
+            text="Intră când o lumânare închide peste VWAP după una sub el (short: invers), doar când scorul pieței (cu panta VWAP) e de partea lui; opțional doar în direcția zilei și cu AI-ul tău. Ieșirea: TP la bandă (sau, la alegere, abia la 2 lumânări opuse după bandă), închiderea înapoi peste / sub VWAP, sfârșitul sesiunii."
+            onClick={() => setView({ kind: 'form', form: initialForm(seed, 'vwap') })}
+          />
         </div>
       </div>
     );
@@ -113,7 +127,7 @@ export function BotsDialog({ seed, onClose }: { seed: BotSeed; onClose: () => vo
         <button type="button" className="btn mb-1 self-start" onClick={() => setView({ kind: 'choose' })}>
           <ArrowLeft size={15} aria-hidden /> Alt tip
         </button>
-        <BotFormView form={view.form} setForm={(form) => setView({ kind: 'form', form })} edit={null} onDone={(b) => setView({ kind: 'detail', id: b.id })} onCancel={() => setView({ kind: 'list' })} />
+        <BotFormView form={view.form} setForm={(form) => setView({ kind: 'form', form })} edit={null} onDone={(b) => saved(b.id)} onCancel={() => (onDone ? onClose() : setView({ kind: 'list' }))} />
       </div>
     );
   else if (!detail.data) body = detail.isError ? <ErrorNote error={detail.error} onRetry={() => detail.refetch()} /> : <Loading />;
@@ -135,10 +149,12 @@ export function BotsDialog({ seed, onClose }: { seed: BotSeed; onClose: () => vo
   else
     body = (
       <div className="flex flex-col gap-3">
-        <button type="button" className="btn mb-1 self-start" onClick={() => setView({ kind: 'detail', id: view.id })}>
-          <ArrowLeft size={15} aria-hidden /> Înapoi
-        </button>
-        <BotFormView form={view.form} setForm={(form) => setView({ kind: 'edit', id: view.id, form })} edit={detail.data} onDone={(b) => setView({ kind: 'detail', id: b.id })} onCancel={() => setView({ kind: 'detail', id: view.id })} />
+        {!onDone && (
+          <button type="button" className="btn mb-1 self-start" onClick={() => setView({ kind: 'detail', id: view.id })}>
+            <ArrowLeft size={15} aria-hidden /> Înapoi
+          </button>
+        )}
+        <BotFormView form={view.form} setForm={(form) => setView({ kind: 'edit', id: view.id, form })} edit={detail.data} onDone={(b) => saved(b.id)} onCancel={() => (onDone ? onClose() : setView({ kind: 'detail', id: view.id }))} />
       </div>
     );
 

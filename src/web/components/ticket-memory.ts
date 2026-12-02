@@ -13,6 +13,9 @@ export function rememberedFields(memory: OrderTicketMemory | undefined, accountI
   if (seed.side) delete m.side;
   if (seed.orderKind) delete m.kind;
   if (seed.marginMode) delete m.marginMode;
+  // FD-AIADVICE §4: the AI's leverage and the way its sum is written stay.
+  if (seed.leverage !== undefined) delete m.leverage;
+  if (seed.amountIn) delete m.amountIn;
   return m;
 }
 

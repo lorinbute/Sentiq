@@ -75,8 +75,9 @@ describe('line kind and width (FD-STUDYUX §3)', () => {
 
 describe('the favourites (FD-STUDYUX §1)', () => {
   it('Slingshot, LMA and the standard ones, once each, in the order starred', () => {
-    expect(FAVORITE_IDS.slice(0, 2)).toEqual(['slingshot', 'lma']);
-    expect(FAVORITE_IDS).toHaveLength(STUDY_IDS.length + 2);
+    // FD-VWAPIND: [DE] VWAP is the third premium one.
+    expect(FAVORITE_IDS.slice(0, 3)).toEqual(['slingshot', 'lma', 'devwap']);
+    expect(FAVORITE_IDS).toHaveLength(STUDY_IDS.length + 3);
     expect(studyFavoritesSchema.parse(['rsi', 'lma', 'ema'])).toEqual(['rsi', 'lma', 'ema']);
     expect(studyFavoritesSchema.safeParse([...FAVORITE_IDS]).success).toBe(true);
     for (const bad of [['rsi', 'rsi'], ['nope'], [1], 'rsi']) expect(studyFavoritesSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);

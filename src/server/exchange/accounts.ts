@@ -18,6 +18,7 @@ import { tradeRights } from './trading/rights.ts';
 import { isPaperExchange } from '../../shared/providers.ts';
 import type { PaperProfile } from '../../shared/paper.ts';
 import type { PaperService } from '../paper/service.ts';
+import { FreeMoneyMemory } from './free-money.ts';
 
 /** Exchanges read through ccxt (the rest are the stock brokers in brokers.ts). */
 export const CCXT_PROVIDERS = ['kucoin', 'binance', 'bybit', 'okx', 'kraken', 'coinbase', 'bitget'] as const;
@@ -339,7 +340,8 @@ const BROKER_HISTORY_MS = 90 * 86_400_000;
 
 // KuCoin accepts at most 7 days per fills query; stay a minute inside the limit.
 const FILLS_WINDOW_MS = 7 * 86_400_000 - 60_000;
-const PORTFOLIO_TTL_MS = 20_000;
+/** FIX-BOT5S: the bots and the pages read an account every 5 s (eToro's read is shared besides: `etoro-shared.ts`). */
+const PORTFOLIO_TTL_MS = 4_500;
 /**
  * FIX-SLTPDUP: after an order, a cancellation or a change, the platform lists the new state a few seconds late; for this
  * long the portfolio is read again at most every SETTLE_TTL_MS, and the orders taken off stay hidden for GONE_MS.
@@ -365,6 +367,8 @@ interface PriceSnapshot {
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+/** FD-AIADVICE §5: the quote currencies whose free amount is kept for the AI's view. */
+const FREE_QUOTES = ['USDT', 'USDC', 'USD', 'EUR'];
 /** The free USDT of a balance (0 when the account has none). */
 const usdtFree = (bal: object): number => num((((bal as { free?: unknown }).free ?? {}) as Record<string, unknown>).USDT) ?? 0;
 
@@ -546,6 +550,8 @@ export class AccountsService {
   private readonly brokerHistoryInflight = new Map<number, Promise<ClosedTrades>>();
   /** Last successful data per section, shown (marked stale) when a later refresh of that section fails. */
   private readonly lastGood = new Map<number, LastGood>();
+  /** FD-AIADVICE §5: the free money last read per account, market and currency (here and by the order form). */
+  readonly freeMoney = new FreeMoneyMemory();
   /** Latest good ticker list per exchange, and the request in flight for it. */
   private readonly snapshots = new Map<string, PriceSnapshot>();
   private readonly snapshotsInflight = new Map<string, Promise<PriceSnapshot>>();
@@ -849,6 +855,7 @@ export class AccountsService {
     this.portfolios.delete(id);
     this.forgetStats(id);
     this.lastGood.delete(id);
+    this.freeMoney.forget(id);
     return (await this.db.run('DELETE FROM exchange_accounts WHERE id = ?', [id])).changes > 0;
   }
 
@@ -1211,6 +1218,15 @@ export class AccountsService {
       }),
     ]);
     const futuresAvailable = futuresHow === 'spot' ? (balancesRaw?.[0] ? usdtFree(balancesRaw[0].bal) : null) : (futuresOwn ?? null);
+    // FD-AIADVICE §5: the free money just read, as the order form reads it (the spot trading account's free quote, the
+    // futures' free USDT), for an AI view whose own read fails.
+    const readAt = Date.now();
+    for (const { account, bal } of balancesRaw ?? []) {
+      if (account !== 'spot' && account !== 'unified' && account !== 'trade') continue;
+      const free = ((bal as { free?: unknown }).free ?? {}) as Record<string, unknown>;
+      for (const q of FREE_QUOTES) this.freeMoney.remember(id, 'spot', q, num(free[q]), readAt);
+    }
+    if (futuresAvailable !== null) this.freeMoney.remember(id, 'futures', 'USDT', futuresAvailable, readAt);
 
     // Non-stable assets with a balance, across all accounts (trade + main).
     const held = new Set<string>();
@@ -1521,6 +1537,9 @@ export class AccountsService {
     const finalOrders = pick('orders', snap.orders);
     const finalFills = pick('fills', snap.fills.sort((a, b) => b.timestamp - a.timestamp).slice(0, 200));
     this.lastGood.set(id, good);
+    // FD-AIADVICE §5: eToro's and Trading 212's cash is the order form's free money (Alpaca's form takes the buying
+    // power, a figure of its own, so not this one).
+    if (row.exchange === 'etoro' || row.exchange === 'trading212') this.freeMoney.remember(id, 'stock', snap.currency, snap.cash, fetchedAt);
     const portfolio: Portfolio = {
       accountId: id,
       exchange: row.exchange,

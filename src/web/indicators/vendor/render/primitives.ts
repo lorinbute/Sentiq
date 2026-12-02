@@ -6,6 +6,7 @@
  * to; times after the last bar are placed by BarGrid.
  */
 import type {
+  AutoscaleInfo,
   IChartApi,
   ISeriesApi,
   IPrimitivePaneView,
@@ -459,6 +460,62 @@ export interface PlotFillPoint {
    * leads into this point, used instead of `color`; null = nothing drawn on that part (see gradientPart)
    */
   gradient?: GradientPart | null;
+}
+
+/**
+ * Sentiq (FIX-HLINEFULL, 25 nov. 2026, the user: the bands' background „trebuie până la capăt în dreapta”, Stoch RSI):
+ * fills between two hlines across the whole pane, edge to edge (TradingView's), not from the first bar to the last; and
+ * the hlines' prices in the pane's autoscale (they always fit, as hline() in TradingView).
+ */
+export class HBandsPrimitive extends BasePrimitive {
+  private _bands: Array<{ p1: number; p2: number; color: string }> = [];
+  private _prices: number[] = [];
+  private _views: IPrimitivePaneView[] = [new HBandsPaneView(this)];
+
+  setData(bands: Array<{ p1: number; p2: number; color: string }>, prices: number[]): void {
+    this._bands = bands;
+    this._prices = prices.filter((p) => Number.isFinite(p));
+    this._requestUpdate?.();
+  }
+
+  getBands() { return this._bands; }
+  getSeries() { return this._series; }
+
+  autoscaleInfo(): AutoscaleInfo | null {
+    if (!this._prices.length) return null;
+    return { priceRange: { minValue: Math.min(...this._prices), maxValue: Math.max(...this._prices) } };
+  }
+
+  updateAllViews(): void {}
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return this._views;
+  }
+}
+
+class HBandsPaneView implements IPrimitivePaneView {
+  constructor(private _source: HBandsPrimitive) {}
+
+  zOrder(): 'bottom' { return 'bottom'; }
+
+  renderer(): IPrimitivePaneRenderer | null {
+    const source = this._source;
+    return {
+      draw: (target: CanvasRenderingTarget2D) => {
+        const series = source.getSeries();
+        if (!series) return;
+        target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+          for (const b of source.getBands()) {
+            const y1 = series.priceToCoordinate(b.p1);
+            const y2 = series.priceToCoordinate(b.p2);
+            if (y1 == null || y2 == null) continue;
+            ctx.fillStyle = b.color;
+            ctx.fillRect(0, Math.min(y1, y2), mediaSize.width, Math.abs(y2 - y1));
+          }
+        });
+      },
+    };
+  }
 }
 
 export class PlotFillPrimitive extends BasePrimitive {

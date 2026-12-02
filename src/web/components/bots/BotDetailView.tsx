@@ -1,10 +1,11 @@
 // A bot's page (FD-BOT §7): its status and numbers, what it can be asked (pause, resume, stop, edit, copy, delete), its
 // open positions, the grid or the DCA cycle, the closed trades and the journal of its decisions.
 import { Fragment, useState } from 'react';
+import { Link } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import { ChevronDown, ChevronRight, Copy, Pause, Pencil, Play, Square, Trash2 } from 'lucide-react';
-import { END_ACTION_RO, TRADE_REASON_RO, WEIGHT_RO, type BotDetail, type BotEndAction, type BotEventRow } from '../../../shared/bot.ts';
+import { END_ACTION_RO, TRADE_REASON_RO, WEIGHT_RO, type BotDetail, type BotEndAction, type BotEventRow, type BotPositionView } from '../../../shared/bot.ts';
 import { api, errorMessage } from '../../api.ts';
 import { autoDigits, fmtDateTime, fmtNum, fmtPrice } from '../../format.ts';
 import { isFxRate } from '../../../shared/fx.ts';
@@ -16,12 +17,24 @@ import { BOTS_KEY } from './BotFormView.tsx';
 const price = (v: number | null, symbol = '') => (v === null ? '—' : fmtPrice(v, autoDigits(v, isFxRate(symbol))));
 const qty = (v: number) => fmtNum(v, 8);
 
-export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDetail; onEdit: () => void; onCopy: () => void; onDeleted: () => void }) {
+/**
+ * FD-BOTSPAGE: what the Boți page adds to the open positions (the account's own actions, as in Tranzacții): a button by
+ * their title („Închide tot”), a note under it, the actions of each row. The bots' window shows none of them.
+ */
+export interface PositionExtras {
+  aside?: React.ReactNode;
+  note?: React.ReactNode;
+  actions?: (p: BotPositionView) => React.ReactNode;
+  /** The position's chart (its box, its lines and their actions there). */
+  chartOf?: (p: BotPositionView) => string;
+}
+
+export function BotDetailView({ bot, onEdit, onCopy, onDeleted, positionExtras }: { bot: BotDetail; onEdit: () => void; onCopy: () => void; onDeleted: () => void; positionExtras?: PositionExtras }) {
   const qc = useQueryClient();
   const tz = useTz();
   const [stopping, setStopping] = useState(false);
   const act = useMutation({
-    mutationFn: async (a: { kind: 'pause' | 'resume' } | { kind: 'stop'; action: BotEndAction } | { kind: 'delete' }) => {
+    mutationFn: async (a: { kind: 'pause' | 'resume' | 'restart' } | { kind: 'stop'; action: BotEndAction } | { kind: 'delete' }) => {
       if (a.kind === 'delete') return api.del<{ ok: true }>(`/api/bots/${bot.id}`);
       return api.post<BotDetail>(`/api/bots/${bot.id}/${a.kind}`, a.kind === 'stop' ? { action: a.action } : {});
     },
@@ -43,7 +56,7 @@ export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDeta
         <StatusMark status={bot.status} />
         <span className="text-[12.5px] text-muted">
           {bot.symbols.join(', ')}
-          {bot.strategy === 'premium' ? ` · ${bot.tf}` : ''}
+          {bot.strategy === 'premium' || bot.strategy === 'vwap' ? ` · ${bot.tf}` : ''}
           {bot.account ? ` · ${bot.account.label}` : bot.exec === 'real' ? ' · cont șters' : ''}
         </span>
       </div>
@@ -95,7 +108,8 @@ export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDeta
         {bot.endsAt !== null && !ended ? ` · Se termină: ${fmtDateTime(bot.endsAt, tz)} (${END_ACTION_RO[bot.input.endAction].toLowerCase()})` : ''}
       </p>
 
-      <div className="flex flex-wrap gap-2">
+      {/* On a phone two by two, each as wide as the others, an odd last one the whole row (the user's mobile rule). */}
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap max-sm:[&>:last-child:nth-child(odd)]:col-span-2">
         {(bot.status === 'running' || bot.status === 'scheduled') && (
           <button className="btn" disabled={act.isPending} onClick={() => act.mutate({ kind: 'pause' })}>
             <Pause size={15} aria-hidden /> Pauză
@@ -106,16 +120,21 @@ export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDeta
             <Play size={15} aria-hidden /> Reia
           </button>
         )}
+        {/* FIX-BOTRESTART: a stopped bot runs again, with its settings and its history. */}
+        {ended && (
+          <button className="btn btn-primary" disabled={act.isPending} onClick={() => act.mutate({ kind: 'restart' })}>
+            <Play size={15} aria-hidden /> Repornește
+          </button>
+        )}
         {!ended && (
           <button className="btn" disabled={act.isPending} onClick={() => setStopping(true)}>
             <Square size={14} aria-hidden /> Oprește
           </button>
         )}
-        {!ended && (
-          <button className="btn" onClick={onEdit}>
-            <Pencil size={14} aria-hidden /> Editează
-          </button>
-        )}
+        {/* FIX-BOTEDITSTOPPED: a stopped bot's settings change too (it runs with them at „Repornește”). */}
+        <button className="btn" onClick={onEdit}>
+          <Pencil size={14} aria-hidden /> Editează
+        </button>
         <button className="btn" onClick={onCopy}>
           <Copy size={14} aria-hidden /> Duplică
         </button>
@@ -147,7 +166,8 @@ export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDeta
         </p>
       )}
 
-      <Block title={`Poziții deschise (${bot.positions.length})`}>
+      <Block title={`Poziții deschise (${bot.positions.length})`} aside={positionExtras?.aside}>
+        {positionExtras?.note}
         {bot.positions.length === 0 ? (
           <p className="text-[13px] text-muted">Nicio poziție deschisă.</p>
         ) : (
@@ -162,12 +182,26 @@ export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDeta
                   <th className="text-right">Preț</th>
                   <th className="text-right">SL / TP</th>
                   <th className="text-right">Nerealizat</th>
+                  {positionExtras?.actions && (
+                    // `relative`: the hidden name stays inside the table (absolute, it widened a phone's page).
+                    <th className="relative text-right">
+                      <span className="sr-only">Acțiuni</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {bot.positions.map((p) => (
                   <tr key={`${p.symbol}-${p.side}`}>
-                    <td className="num">{p.symbol}</td>
+                    <td className="num">
+                      {positionExtras?.chartOf ? (
+                        <Link to={positionExtras.chartOf(p)} className="text-text" title="Deschide graficul poziției">
+                          {p.symbol}
+                        </Link>
+                      ) : (
+                        p.symbol
+                      )}
+                    </td>
                     <td className={p.side === 'long' ? 'text-bull' : 'text-bear'}>
                       {p.side}
                       {p.leverage > 1 ? ` ${p.leverage}×` : ''}
@@ -181,6 +215,7 @@ export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDeta
                     <td className="text-right">
                       <Pnl value={p.unrealized} currency={cur} />
                     </td>
+                    {positionExtras?.actions && <td className="text-right">{positionExtras.actions(p)}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -295,10 +330,14 @@ export function BotDetailView({ bot, onEdit, onCopy, onDeleted }: { bot: BotDeta
   );
 }
 
-function Block({ title, children }: { title: string; children: React.ReactNode }) {
+function Block({ title, children, aside }: { title: string; children: React.ReactNode; aside?: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-2 border-t border-line pt-4">
-      <h3 className="text-[13.5px] font-semibold">{title}</h3>
+      {/* The title and its button on one line, both on its middle. */}
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+        <h3 className="text-[13.5px] font-semibold">{title}</h3>
+        {aside}
+      </div>
       {children}
     </section>
   );

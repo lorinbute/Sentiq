@@ -182,7 +182,7 @@ describe('IndexData, with CNBC down (the fallback)', () => {
 /** CNBC up: real-time quotes, 300 daily bars ending yesterday, hourly bars of the last sessions. */
 function fakeCnbc() {
   const calls: { method: string; symbol?: string; interval?: string; from?: string; to?: string }[] = [];
-  const quote = (symbol: string): CnbcQuote => ({ symbol, last: 7702.31, change: -103.14, changePct: -1.32, open: 7774.18, high: 7789.15, low: 7698.75, at: Date.parse('2026-10-14T14:55:00Z'), day: '2026-10-14', realTime: true });
+  const quote = (symbol: string): CnbcQuote => ({ symbol, last: 7702.31, change: -103.14, changePct: -1.32, open: 7774.18, high: 7789.15, low: 7698.75, at: Date.parse('2026-10-14T14:55:00Z'), day: '2026-10-14', realTime: true, code: 0, name: null, status: 'REG_MKT', ext: null });
   const c = {
     quotes: async (symbols: string[]) => {
       calls.push({ method: 'quotes' });

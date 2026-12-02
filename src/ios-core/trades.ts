@@ -2,7 +2,6 @@
 // FD-ORDEREDIT, FIX-BOTLEVELS, FIX-BOTDRAG, FIX-SLTPDUP): each line with its box, which can be dragged, what its ×
 // does, the groups with lines dragged (the change they make), the levels just sent. The levels sent are kept here
 // (the engine lives as long as the app) until the platform lists them, at most a minute.
-import { fxCompact } from '../shared/fx.ts';
 import type { AccountView, Portfolio } from '../shared/api-types.ts';
 import type { BotLevel } from '../shared/bot.ts';
 import type { ModifyResult, ModifyTicket } from '../shared/trading.ts';
@@ -38,8 +37,7 @@ let sentSymbol = '';
 
 /** The lines of the accounts that can hold this asset (useTradeLines). */
 function linesOf(a: TradesInput): AccountLine[] {
-  // FD-FXCOMMODITIES: a pair or a commodity by its compact form on the accounts (EUR/USD → EURUSD, as eToro's).
-  const [base = '', quote = 'USDT'] = a.stock ? [fxCompact(a.symbol), 'USD'] : a.symbol.split('/');
+  const [base = '', quote = 'USDT'] = a.stock ? [a.symbol, 'USD'] : a.symbol.split('/');
   const relevant = a.accounts.filter((x) => (x.kind === 'stocks') === a.stock);
   const several = relevant.length > 1;
   const lines: AccountLine[] = [];

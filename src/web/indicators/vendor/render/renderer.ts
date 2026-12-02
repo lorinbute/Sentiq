@@ -11,7 +11,6 @@ import {
   createSeriesMarkers,
   LineSeries,
   HistogramSeries,
-  BaselineSeries,
   CandlestickSeries,
   BarSeries,
   LineStyle,
@@ -26,7 +25,8 @@ import {
   type LineData,
   type BarData,
   type CandlestickData,
-  type BaselineData,
+  type IPriceLine,
+  type AutoscaleInfo,
   type HistogramData,
   type WhitespaceData,
   type Time,
@@ -76,6 +76,7 @@ import {
   CrossPlotPrimitive,
   BgColorPrimitive,
   PlotFillPrimitive,
+  HBandsPrimitive,
   ExtendedMarkerPrimitive,
   DrawingPrimitive,
   BarColorPrimitive,
@@ -148,6 +149,8 @@ export interface RenderOptions {
   priceLineVisible?: boolean;
   /** Price precision of the plot series (default: the chart's) */
   precision?: number | null;
+  /** FIX-VOLSCALE: how the plot series' values are written on the scale (wins over `precision`) */
+  priceFormatter?: (price: number) => string;
   /** Series in the price pane take part in its autoscale (default true; false = scale on the price only) */
   autoscale?: boolean;
   /**
@@ -170,6 +173,8 @@ export class IndicatorRenderer {
   /** Every other series created (anchors, hlines, fills, candles, ...) */
   private otherSeries: Array<ISeriesApi<SeriesType, Time>> = [];
   private attached: Array<{ series: ISeriesApi<SeriesType, Time>; primitive: ISeriesPrimitive<Time> }> = [];
+  /** Sentiq (FIX-HLINEFULL): the hlines' price lines, taken off before the next render (a reused series keeps its own). */
+  private priceLines: Array<{ series: ISeriesApi<SeriesType, Time>; line: IPriceLine }> = [];
   private markerPlugins: Array<ISeriesMarkersPluginApi<Time>> = [];
   private tables: Array<{ table: TableData; pane: number; el: HTMLElement }> = [];
   private tableObserver: ResizeObserver | null = null;
@@ -270,6 +275,8 @@ export class IndicatorRenderer {
   private clearOwned(keepSeries = false): void {
     for (const { series, primitive } of this.attached) series.detachPrimitive(primitive);
     this.attached = [];
+    for (const { series, line } of this.priceLines) series.removePriceLine(line);
+    this.priceLines = [];
     for (const p of this.markerPlugins) p.detach();
     this.markerPlugins = [];
     if (keepSeries) this.pool = this.created;
@@ -293,6 +300,44 @@ export class IndicatorRenderer {
     return pane === 0 && this.renderOpts.autoscale === false ? { autoscaleInfoProvider: () => null } : {};
   }
 
+  /**
+   * FIX-PANEFIT (1 dec. 2026, the user: „lumânările de volum să fie ancorate la baza panoului și să se mărească sau să se
+   * micșoreze scara dinamic”): in a lower pane, columns and histograms keep their base (histbase, Volume's 0) in the
+   * autoscale, as TradingView does and as the app does; and when no value of theirs is under it, the pane has no margin
+   * under the base, so the bars stand on its bottom edge. The price pane is left as it was.
+   */
+  private histScaleOptions(pane: number, base: number): DeepPartial<SeriesOptionsCommon> {
+    if (pane === 0) return this.scaleOptions(pane);
+    return {
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null): AutoscaleInfo | null => {
+        const r = original();
+        if (!r?.priceRange) return r;
+        return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, base), maxValue: Math.max(r.priceRange.maxValue, base) } };
+      },
+    };
+  }
+
+  /** FIX-PANEFIT: the bottom margin a pane had before its columns were stood on its edge (by pane). */
+  private anchored = new Map<number, number>();
+
+  /**
+   * FIX-PANEFIT: a lower pane whose columns never go under their base: no margin under it (the bars on the bottom edge);
+   * once they do (new data), its margin back.
+   */
+  private anchorBase(pane: number, data: PlotPoint[], base: number): void {
+    if (pane === 0) return;
+    const values = data.map((d) => d.value).filter((v): v is number => v != null && !Number.isNaN(v));
+    const scale = this.chart.priceScale('right', pane);
+    const margins = scale.options().scaleMargins;
+    if (values.length && !values.some((v) => v < base)) {
+      if (!this.anchored.has(pane)) this.anchored.set(pane, margins.bottom);
+      if (margins.bottom !== 0) scale.applyOptions({ scaleMargins: { top: margins.top, bottom: 0 } });
+    } else if (this.anchored.has(pane)) {
+      scale.applyOptions({ scaleMargins: { top: margins.top, bottom: this.anchored.get(pane) as number } });
+      this.anchored.delete(pane);
+    }
+  }
+
   /** Plot series options from the render options (labels on the price scale, precision) */
   private plotOptions(title: string): DeepPartial<SeriesOptionsCommon> {
     const o = this.renderOpts;
@@ -301,7 +346,9 @@ export class IndicatorRenderer {
       lastValueVisible: o.lastValueVisible ?? false,
       priceLineVisible: o.priceLineVisible ?? false,
       title: o.titleVisible ? title : '',
-      ...(precision != null && { priceFormat: { type: 'price' as const, precision, minMove: Math.pow(10, -precision) } }),
+      ...(o.priceFormatter
+        ? { priceFormat: { type: 'custom' as const, formatter: o.priceFormatter } }
+        : precision != null && { priceFormat: { type: 'price' as const, precision, minMove: Math.pow(10, -precision) } }),
     };
   }
 
@@ -488,8 +535,9 @@ export class IndicatorRenderer {
       histWidth: Math.max(1, lineWidth ?? 1),
       histBase: base,
       ...this.plotOptions(title),
-      ...this.scaleOptions(pane),
+      ...this.histScaleOptions(pane, base),
     }, pane) as unknown as ISeriesApi<SeriesType, Time>, true);
+    this.anchorBase(pane, data, base);
     this.setData(series, 
       data.map((d) => {
         const time = d.time as unknown as Time;
@@ -505,9 +553,10 @@ export class IndicatorRenderer {
       color,
       base,
       ...this.plotOptions(title),
-      ...this.scaleOptions(pane),
+      ...this.histScaleOptions(pane, base),
     }, pane), true);
     this.setData(series, data.filter((d) => d.value != null && !Number.isNaN(d.value)) as unknown as HistogramData<Time>[]);
+    this.anchorBase(pane, data, base);
   }
 
   private addCross(data: PlotPoint[], color: string, lineWidth: number | undefined, pane: number): void {
@@ -541,22 +590,37 @@ export class IndicatorRenderer {
         linestyle: h.options?.linestyle,
         linewidth: h.options?.linewidth,
       }));
-    const first = bars[0].time as unknown as Time;
-    const last = bars[bars.length - 1].time as unknown as Time;
+    if (!hlines.length) return;
+    // Sentiq (FIX-HLINEFULL): the hlines and their fills across the whole pane, edge to edge, as in TradingView (not
+    // from the first bar to the last): the lines as price lines of an invisible series on every bar, the fills as a
+    // primitive on it, which also keeps every hline in the pane's autoscale.
+    const holder = this.own(this.addSeries(LineSeries, {
+      color: 'transparent',
+      lineVisible: false,
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+      ...this.scaleOptions(pane),
+    }, pane));
+    this.setData(holder, bars.map((b) => ({ time: b.time as unknown as Time, value: hlines[0].price })));
     for (const h of hlines) {
       // hline(..., display = display.none): not drawn (it can still bound a fill)
-      if (h.display === 'none') continue;
-      const series = this.own(this.addSeries(LineSeries, {
+      if (h.display === 'none' || !Number.isFinite(h.price)) continue;
+      const line = holder.createPriceLine({
+        price: h.price,
         color: h.color ?? '#787B86',
         lineWidth: (h.linewidth ?? 1) as LineWidth,
         lineStyle: LINE_STYLES[h.linestyle ?? 'solid'] ?? LineStyle.Solid,
-        crosshairMarkerVisible: false,
-        lastValueVisible: false,
-        priceLineVisible: false,
-        ...this.scaleOptions(pane),
-      }, pane));
-      this.setData(series, [{ time: first, value: h.price }, { time: last, value: h.price }]);
+        lineVisible: true,
+        axisLabelVisible: false,
+        title: '',
+      });
+      this.priceLines.push({ series: holder as unknown as ISeriesApi<SeriesType, Time>, line });
     }
+    const bands = new HBandsPrimitive();
+    const inScale = !(pane === 0 && this.renderOpts.autoscale === false);
+    bands.setData([], inScale ? hlines.map((h) => h.price) : []);
+    this.attach(holder as unknown as ISeriesApi<SeriesType, Time>, bands as ISeriesPrimitive<Time>);
 
     // fills between hlines: the ones of the result (they follow the inputs), else the entry's fillConfig
     if (!entry.hlineConfig?.length) return;
@@ -573,17 +637,16 @@ export class IndicatorRenderer {
         title: f.options?.title,
       }));
     const fills = fromResult.length ? fromResult : entry.fillConfig ?? [];
-    if (fills.length) this.drawHLineFills(fills, entry.hlineConfig, pane, bars);
+    if (fills.length) this.drawHLineFills(fills, entry.hlineConfig, pane, bars, bands, inScale ? hlines.map((h) => h.price) : []);
   }
 
   /**
    * Fills between two hlines; a gradient or per-bar colours (FillConfig.gradient / colors) are drawn bar by bar by
    * the plot fill primitive.
    */
-  private drawHLineFills(fills: FillConfig[], hlines: HLineConfig[], pane: number, bars: Bar[]): void {
-    const first = bars[0].time as unknown as Time;
-    const last = bars[bars.length - 1].time as unknown as Time;
+  private drawHLineFills(fills: FillConfig[], hlines: HLineConfig[], pane: number, bars: Bar[], full: HBandsPrimitive, scalePrices: number[]): void {
     const prices = new Map(hlines.map((h) => [h.id, h.price]));
+    const flat: Array<{ p1: number; p2: number; color: string }> = [];
     for (const fill of fills) {
       const p1 = prices.get(fill.plot1);
       const p2 = prices.get(fill.plot2);
@@ -604,26 +667,10 @@ export class IndicatorRenderer {
         this.attach(anchor as unknown as ISeriesApi<SeriesType, Time>, primitive as ISeriesPrimitive<Time>);
         continue;
       }
-      const color = fill.color ?? 'rgba(41,98,255,0.1)';
-      const series = this.own(this.addSeries(BaselineSeries, {
-        baseValue: { type: 'price', price: Math.min(p1, p2) },
-        topFillColor1: color,
-        topFillColor2: color,
-        bottomFillColor1: 'transparent',
-        bottomFillColor2: 'transparent',
-        topLineColor: 'transparent',
-        bottomLineColor: 'transparent',
-        lineVisible: false,
-        lastValueVisible: false,
-        priceLineVisible: false,
-        crosshairMarkerVisible: false,
-        ...this.scaleOptions(pane),
-      }, pane));
-      this.setData(series, [
-        { time: first, value: Math.max(p1, p2) },
-        { time: last, value: Math.max(p1, p2) },
-      ] as BaselineData<Time>[]);
+      // One colour: across the whole pane (FIX-HLINEFULL).
+      flat.push({ p1, p2, color: fill.color ?? 'rgba(41,98,255,0.1)' });
     }
+    full.setData(flat, scalePrices);
   }
 
   /**

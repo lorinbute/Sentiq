@@ -26,6 +26,18 @@ export interface BotPosition {
    * Gone at the confirmation (the position then follows the signal) or when the setup is cancelled.
    */
   setup?: PositionSetup;
+  /**
+   * FD-BOTBREAKEVEN: when the price first went "Ieși la prețul de intrare"'s percent in its favour (its stop loss moved
+   * to the entry then, unless one was there or past it already). Once: a stop moved on the chart after it stays.
+   */
+  atEntry?: number;
+  /**
+   * FD-VWAPBOT: the band its way the bot last set (with „VWAP” its take profit, moved with every candle while `tp` is
+   * still it: one dragged on the chart stays the user's); with „Ieșire după bandă” the band the price must reach.
+   */
+  vwapTp?: number;
+  /** FD-VWAPBOT „Ieșire după bandă”: the start of the candle on which the price reached the band (then out at two the other way). */
+  band?: number;
 }
 
 export interface PositionSetup {
@@ -95,7 +107,10 @@ export interface PremiumState {
   /** Not before this, the candles are read again (a bar is not due yet, or the market is closed). */
   nextRead: Record<string, number>;
   positions: BotPosition[];
+  /** Before FIX-PAUSESYMBOL, the pause after a loss of the whole bot: one still running is kept until it ends. */
   cooldownUntil: number;
+  /** FIX-PAUSESYMBOL: per symbol, no entry before this (a trade closed at a loss there, „Pauză după o pierdere”). */
+  cooldown?: Record<string, number>;
   /** AI questions asked today (UTC day). */
   ai: { day: string; n: number };
   /** The last results, in percent of the amount used (for the AI: no sums). */
@@ -128,6 +143,24 @@ export interface RefsWait {
   before: string[] | null;
   /** FIX-ETOROPENDING: eToro's id of the order (its state asked while no position shows); absent in older waits. */
   orderId?: string | null;
+  /** FIX-BOTUNSURE: eToro did not answer the opening (a timeout): no position by `UNSURE_WAIT_MS` after it, none. */
+  unsure?: boolean;
+}
+
+/** FIX-BOTUNSURE: how long an order the platform did not answer is looked for on the account. */
+export const UNSURE_WAIT_MS = 15 * 60_000;
+
+/** FIX-BOTUNSURE: an order whose outcome the platform did not tell (a timeout), looked for on the account. */
+export interface UnsureOrder {
+  side: BotSide;
+  qty: number;
+  price: number;
+  at: number;
+  /** An exit: the reason it was sent for (booked so when its position is gone). */
+  reason?: BotTradeReason;
+  /** An opening (futures, Slingshot): what it was for, applied when the account shows it. */
+  purpose?: unknown;
+  fee?: number;
 }
 
 /** An order on its way (real): its key is saved before it leaves, so a restart sends it again with the same key. */
@@ -168,6 +201,15 @@ export interface BotState {
   refs: Record<string, BrokerRefs>;
   /** eToro: an opening whose position did not show yet (the ids seen before it, or none after a restart). */
   refsWait: Record<string, RefsWait>;
+  /** FIX-BOTUNSURE: per symbol, an exit or an opening the platform did not answer, checked on the account. */
+  unsure?: Record<string, UnsureOrder>;
+  /**
+   * FIX-BOTSTRAY: eToro's ids of the openings it answered "refused" (with their symbol and time): if eToro still keeps one
+   * waiting, the bot cancels it. Forgotten after a day.
+   */
+  refusedOrders?: Record<string, { symbol: string; at: number }>;
+  /** FIX-ETOROUNITS: eToro: an opening found, with the units and the price it really opened at (the bot takes them). */
+  refsFound?: Record<string, { side: BotSide; units: number; openRate: number | null }>;
   /** The price when the bot was made (a grid's start price says whether to wait for a rise or a fall). */
   refPrice: number | null;
   endAction: BotEndAction | null;

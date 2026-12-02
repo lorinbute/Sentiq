@@ -1,13 +1,11 @@
 // The bot form (FD-BOT §1–§6): where it trades, the strategy's settings, the limits, the period, the safety; under them
 // the server's summary of what the bot will do (POST /api/bots/check). A bot that exists edits every setting the same
 // way (FD-BOTEDIT), with its own check: what becomes of its open positions too.
-import { fxKindOf, fxTradable, isUsdFx } from '../../../shared/fx.ts';
-import { FX_READY } from '../../fx.ts';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import { AlertTriangle, Loader2, Plus, X } from 'lucide-react';
-import { BOT_MARGIN_MODES, CRYPTO_PAIR_RE, defaultBotName, MAX_BOT_SYMBOLS, END_ACTION_RO, ENTRY_RO, MARGIN_HINT_PAPER_RO, MARGIN_HINT_RO, MARGIN_RO, STOCK_TICKER_RE, WEIGHT_KEYS, WEIGHT_RO, type BotCheck, type BotDetail, type BotEdit, type BotEndAction, type BotMarginMode, type BotTransition, type PositionsMode } from '../../../shared/bot.ts';
+import { BOT_MARGIN_MODES, CRYPTO_PAIR_RE, defaultBotName, MAX_BOT_SYMBOLS, END_ACTION_RO, ENTRY_RO, MARGIN_HINT_PAPER_RO, MARGIN_HINT_RO, MARGIN_RO, signalStrategy, STOCK_TICKER_RE, STRATEGY_RO, VWAP_BOT_TFS, VWAP_LEVELS_RO, VWAP_WEIGHT_KEYS, WEIGHT_KEYS, WEIGHT_RO, type BotCheck, type BotDetail, type BotEdit, type BotEndAction, type BotMarginMode, type BotTransition, type PositionsMode, type ScoreKey } from '../../../shared/bot.ts';
 import { isPaperExchange, providerById } from '../../../shared/providers.ts';
 import { commissionText } from '../../../shared/paper.ts';
 import type { AccountView } from '../../../shared/api-types.ts';
@@ -19,7 +17,7 @@ import { fmtDateTime, fmtNum, fmtPrice, autoDigits } from '../../format.ts';
 import { useTradingCaps } from '../OrderTicket.tsx';
 import { Seg, Warning } from '../ui.tsx';
 import { Check, Field, ReadOnly, Section } from './bot-ui.tsx';
-import { longPatch, marketPatch, numText, ratioOf, toInput, withoutSymbol, zoneText, type BotForm } from './bot-form.ts';
+import { longPatch, marketPatch, numText, ratioOf, toInput, weightsTotal, withoutSymbol, zoneText, type BotForm } from './bot-form.ts';
 
 export const BOTS_KEY = ['bots'] as const;
 
@@ -32,10 +30,10 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-/** The signals' timeframe (Premium): the same list for a new bot and an edited one (FD-BOTTF). */
-const TfSelect = ({ value, onChange }: { value: Timeframe; onChange: (tf: Timeframe) => void }) => (
+/** The signals' timeframe (Premium): the same list for a new bot and an edited one (FD-BOTTF). FD-VWAPBOT: VWAP's 1m – 4h. */
+const TfSelect = ({ value, onChange, options = TIMEFRAMES }: { value: Timeframe; onChange: (tf: Timeframe) => void; options?: readonly Timeframe[] }) => (
   <select value={value} onChange={(e) => onChange(e.target.value as Timeframe)}>
-    {TIMEFRAMES.map((t) => (
+    {(options.includes(value) ? options : [...options, value]).map((t) => (
       <option key={t} value={t}>
         {t}
       </option>
@@ -67,6 +65,12 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
   const setGrid = (p: Partial<BotForm['grid']>) => set({ grid: { ...form.grid, ...p } });
   const setDca = (p: Partial<BotForm['dca']>) => set({ dca: { ...form.dca, ...p } });
   const setPremium = (p: Partial<BotForm['premium']>) => set({ premium: { ...form.premium, ...p } });
+  const setVwap = (p: Partial<BotForm['vwap']>) => set({ vwap: { ...form.vwap, ...p } });
+  /** FD-VWAPBOT: the settings Slingshot and VWAP share (the Sentiq filter, the budget): the strategy's own. */
+  const vwap = form.strategy === 'vwap';
+  const sig = vwap ? form.vwap : form.premium;
+  const setSig = (p: Partial<BotForm['premium']> & Partial<BotForm['vwap']>) => (vwap ? setVwap(p as Partial<BotForm['vwap']>) : setPremium(p as Partial<BotForm['premium']>));
+  const weightKeys: readonly ScoreKey[] = vwap ? VWAP_WEIGHT_KEYS : WEIGHT_KEYS;
 
   // Coins trade on an exchange, shares at a broker (FD-BOT §10): the accounts of the bot's area where trading is on; at an
   // edit, the bot's own too (its trading switched off since: the check says so, the form does not change it silently).
@@ -146,21 +150,19 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
     // eslint-disable-next-line react-hooks/exhaustive-deps -- when the profiles are read
   }, [paper, form.accountId, views.data]);
 
-  // FD-FXCOMMODITIES: a stocks bot also takes a pair or a commodity in USD: forex on eToro, both on a Paper profile.
-  const fxHere = (w: { kind: string; coin: string }) => FX_READY && (w.kind === 'forex' || w.kind === 'commodity') && isUsdFx(w.coin) && account !== null && fxTradable(account, w.kind, w.coin);
-  const suggestions = (watch.data ?? []).filter((w) => (stocks ? w.kind === 'stock' || fxHere(w) : w.kind === 'crypto')).map((w) => (stocks ? w.coin : `${w.coin}/${w.quote}`));
+  const suggestions = (watch.data ?? []).filter((w) => (stocks ? w.kind === 'stock' : w.kind === 'crypto')).map((w) => (stocks ? w.coin : `${w.coin}/${w.quote}`));
   const addSymbol = () => {
     const s = symbolText.trim().toUpperCase();
     if (!s || form.symbols.includes(s) || form.symbols.length >= MAX_BOT_SYMBOLS) return;
     set({ symbols: [...form.symbols, s] });
     setSymbolText('');
   };
-  const symbolOk = (s: string) => (stocks ? (fxKindOf(s) ? isUsdFx(s) : STOCK_TICKER_RE.test(s)) : CRYPTO_PAIR_RE.test(s));
-  const many = form.strategy === 'premium';
+  const symbolOk = (s: string) => (stocks ? STOCK_TICKER_RE.test(s) : CRYPTO_PAIR_RE.test(s));
+  const many = signalStrategy(form.strategy);
   const marketOptions = form.exec === 'real' && account ? account.markets.filter((m): m is 'spot' | 'futures' => m === 'spot' || m === 'futures') : (['spot', 'futures'] as const);
   const longOnly = (form.market === 'spot' && !paper) || (stocks && !etoroOf(account) && !paper);
   /** The Slingshot bot's direction as the form shows it. */
-  const direction = longOnly ? 'long' : form.premium.direction;
+  const direction = longOnly ? 'long' : sig.direction;
   const longOnlyText = (
     <>
       Long <span className="text-faint">· {stocks ? 'short pe acțiuni doar la eToro sau pe Paper Trading' : 'short doar pe futures sau pe Paper Trading'}</span>
@@ -229,9 +231,9 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
               </div>
             </Field>
           )}
-          {form.strategy === 'premium' && (
-            <Field label="Timeframe-ul semnalelor" hint={edit ? 'Botul îl preia la următoarea verificare (≤ 30 s) și ia semnalele de pe lumânările care se închid după ea; pozițiile deschise își păstrează SL / TP-ul.' : undefined}>
-              <TfSelect value={form.tf} onChange={(tf) => set({ tf })} />
+          {signalStrategy(form.strategy) && (
+            <Field label="Timeframe-ul semnalelor" hint={edit ? 'Botul îl preia la următoarea verificare (≤ 30 s) și ia semnalele de pe lumânările care se închid după ea; pozițiile deschise își păstrează SL / TP-ul.' : vwap ? 'VWAP-ul de sesiune: de la 1m la 4h.' : undefined}>
+              <TfSelect value={form.tf} onChange={(tf) => set({ tf })} options={vwap ? VWAP_BOT_TFS : TIMEFRAMES} />
             </Field>
           )}
         </div>
@@ -433,26 +435,130 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
               <Check checked={form.premium.exitOnOpposite} onChange={(on) => setPremium({ exitOnOpposite: on })}>
                 Închide la un semnal în direcția opusă
               </Check>
+              {/* FD-BOTBREAKEVEN: once the price went the percent the trade's way, its stop loss moves to the entry. */}
+              <Check checked={form.premium.exitAtEntry} onChange={(on) => setPremium({ exitAtEntry: on })}>
+                Ieși la prețul de intrare
+                <span className="mt-0.5 block text-[12.5px] text-muted">După ce prețul a mers în favoarea ta cu profitul de mai jos, stop loss-ul se mută la prețul de intrare. Dacă prețul revine acolo, tranzacția se închide pierzând doar comisionul.</span>
+              </Check>
             </div>
+            <fieldset disabled={!form.premium.exitAtEntry} className={clsx('grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2', !form.premium.exitAtEntry && 'opacity-55')}>
+              <Field label="După un profit de (% de la intrare)">
+                <Num value={form.premium.exitAtEntryPct} onChange={(v) => setPremium({ exitAtEntryPct: v })} />
+              </Field>
+              <span className="hidden sm:block" />
+            </fieldset>
           </Section>
-          <Section title="Filtrul Sentiq">
-            <p className="text-[12.5px] text-muted">
-              Semnalul Slingshot e motivul intrării. Scorul pieței (0–100, 50 neutru) adună scorul zilei, aria, sentimentul pe 7 zile, știrile simbolului și structura pieței: un scor mare favorizează long-urile, unul mic short-urile. De aceea fiecare direcție are pragul ei.
+        </>
+      )}
+
+      {/* FD-VWAPBOT: the user's rule; its levels (the bands or one's own percents) and exits. */}
+      {vwap && (
+        <Section title="Semnalele și ieșirea">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {longOnly ? (
+              <ReadOnly label="Direcția">{longOnlyText}</ReadOnly>
+            ) : (
+              <Field label="Direcția" group>
+                <Seg label="Direcția VWAP" value={form.vwap.direction} options={[{ value: 'long', label: 'Long' }, { value: 'short', label: 'Short' }, { value: 'both', label: 'Ambele' }]} onChange={(v) => setVwap({ direction: v })} />
+              </Field>
+            )}
+            <Field label="Stop loss și take profit" group>
+              <Seg label="Stop loss și take profit" value={form.vwap.levels} options={[{ value: 'vwap', label: VWAP_LEVELS_RO.vwap }, { value: 'percent', label: VWAP_LEVELS_RO.percent }]} onChange={(v) => setVwap({ levels: v })} />
+            </Field>
+            <p className="text-[12.5px] text-muted sm:col-span-2">
+              <span className="text-text">Semnalul:</span> o lumânare închide peste VWAP după una sub el sau pe el (short: invers), în aceeași sesiune; botul intră la prețul de atunci. VWAP-ul e cel de pe grafic: sesiunea, benzile la ±1σ.{' '}
+              <span className="text-text">VWAP:</span> stop loss-ul la banda opusă de la semnal (trimis la broker), take profit-ul la banda din direcție, mutat de bot la fiecare lumânare.{' '}
+              <span className="text-text">Risc / câștig:</span> SL și TP la procentele tale de la intrare.
             </p>
-            {/* FD-BOTDIR: the thresholds of the sides the bot trades (as the direction above shows them); one side alone keeps the row's second cell empty. */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {direction !== 'short' && (
-                <Field label="Scorul minim pentru long">
-                  <Num value={form.premium.longMin} onChange={(v) => setPremium({ longMin: v })} />
+            {form.vwap.levels === 'percent' && (
+              <>
+                <Field label="Stop loss (% de la intrare)">
+                  <Num value={form.vwap.slPct} onChange={(v) => setVwap({ slPct: v })} />
                 </Field>
-              )}
-              {direction !== 'long' && (
-                <Field label="Scorul maxim pentru short">
-                  <Num value={form.premium.shortMax} onChange={(v) => setPremium({ shortMax: v })} />
-                </Field>
-              )}
-              {direction !== 'both' && <span className="hidden sm:block" />}
-              <p className="text-[12.5px] text-muted sm:col-span-2">{zoneText({ ...form.premium, direction })}</p>
+                {form.vwap.afterBand ? (
+                  <ReadOnly label="Take profit">fără („Ieșire după bandă”)</ReadOnly>
+                ) : (
+                  <Field label="Take profit (% de la intrare)">
+                    <Num value={form.vwap.tpPct} onChange={(v) => setVwap({ tpPct: v })} />
+                  </Field>
+                )}
+                {!form.vwap.afterBand && (
+                  <p className="text-[13px] text-muted sm:col-span-2">
+                    Raportul risc : câștig: <span className="num text-text">{ratioOf(form.vwap.slPct, form.vwap.tpPct)}</span> (calculat din cele două procente).
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+          <div className="flex flex-col gap-2">
+            <Check checked={form.vwap.afterBand} onChange={(on) => setVwap({ afterBand: on })}>
+              Ieșire după bandă
+              <span className="mt-0.5 block text-[12.5px] text-muted">Fără take profit. Până când prețul atinge banda din direcție, botul iese la o închidere înapoi peste / sub VWAP; după ce a atins-o, iese la 2 lumânări la rând în sens opus (la long, roșii). Închiderea înapoi peste / sub VWAP rămâne și după bandă, dacă vine prima.</span>
+            </Check>
+            <Check checked={form.vwap.dayTrend} onChange={(on) => setVwap({ dayTrend: on })}>
+              Doar în direcția zilei
+              <span className="mt-0.5 block text-[12.5px] text-muted">Long doar când închiderea semnalului e peste închiderea de ieri, short doar sub ea.</span>
+            </Check>
+            <Check checked={form.vwap.exitAtEntry} onChange={(on) => setVwap({ exitAtEntry: on })}>
+              Ieși la prețul de intrare
+              <span className="mt-0.5 block text-[12.5px] text-muted">După ce prețul a mers în favoarea ta cu profitul de mai jos, stop loss-ul se mută la prețul de intrare. Dacă prețul revine acolo, tranzacția se închide pierzând doar comisionul.</span>
+            </Check>
+          </div>
+          <fieldset disabled={!form.vwap.exitAtEntry} className={clsx('grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2', !form.vwap.exitAtEntry && 'opacity-55')}>
+            <Field label="După un profit de (% de la intrare)">
+              <Num value={form.vwap.exitAtEntryPct} onChange={(v) => setVwap({ exitAtEntryPct: v })} />
+            </Field>
+            <span className="hidden sm:block" />
+          </fieldset>
+          <p className="text-[12.5px] text-muted">Mereu: botul iese la o închidere înapoi peste / sub VWAP și cu un minut înainte de sfârșitul sesiunii (la acțiuni 15:59 New York, la crypto 23:59 UTC); atunci nu mai intră. La acțiuni intră doar în sesiunea normală.</p>
+        </Section>
+      )}
+
+      {signalStrategy(form.strategy) && (
+        <>
+          <Section title="Filtrul Sentiq">
+            {/* FIX-AREASCORE: the option, the thresholds and the weights, one group; off, the score is not used (the
+                values stay for when it is on again). */}
+            <div role="group" aria-label="Scorul pieței" className="flex flex-col gap-3 rounded-xl border border-line-soft bg-panel-2 p-3.5">
+              <Check checked={sig.areaVeto} onChange={(on) => setSig({ areaVeto: on })}>
+                <span className="font-semibold text-text">Aria trebuie să fie de acord</span>
+                <span className="mt-0.5 block text-[12.5px] text-muted">
+                  {sig.areaVeto
+                    ? `Botul intră doar când scorul pieței e în pragurile de mai jos. Scorul (0–100, 50 neutru) adună scorul zilei, aria, sentimentul pe 7 zile, știrile simbolului și ${vwap ? 'panta VWAP' : 'structura pieței'}: un scor mare favorizează long-urile, unul mic short-urile.`
+                    : `Oprită: botul nu folosește scorul pieței, pragurile și ponderile. Intră pe semnalele ${STRATEGY_RO[form.strategy]} după celelalte reguli.`}
+                </span>
+              </Check>
+              <fieldset disabled={!sig.areaVeto} className={clsx('flex min-w-0 flex-col gap-3', !sig.areaVeto && 'opacity-55')}>
+                {/* FD-BOTDIR: the thresholds of the sides the bot trades (as the direction above shows them); one side alone keeps the row's second cell empty. */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {direction !== 'short' && (
+                    <Field label="Scorul minim pentru long">
+                      <Num value={sig.longMin} onChange={(v) => setSig({ longMin: v })} />
+                    </Field>
+                  )}
+                  {direction !== 'long' && (
+                    <Field label="Scorul maxim pentru short">
+                      <Num value={sig.shortMax} onChange={(v) => setSig({ shortMax: v })} />
+                    </Field>
+                  )}
+                  {direction !== 'both' && <span className="hidden sm:block" />}
+                  <p className="text-[12.5px] text-muted sm:col-span-2">{zoneText({ ...form.premium, direction })}</p>
+                </div>
+                <details className="text-[13px]">
+                  <summary className="cursor-pointer text-muted select-none">
+                    Ponderile scorului (%)
+                    {/* FIX-WEIGHTS100: percents of the score, 100 together. */}
+                    <span className={clsx('tabular-nums', weightsTotal(sig.weights) === 100 ? 'text-faint' : 'text-bear')}> · total {weightsTotal(sig.weights) ?? '—'}%{weightsTotal(sig.weights) === 100 ? '' : ', trebuie 100%'}</span>
+                  </summary>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-5">
+                    {weightKeys.map((k) => (
+                      <Field key={k} label={WEIGHT_RO[k]}>
+                        <Num value={(sig.weights as Record<string, string>)[k] ?? ''} onChange={(v) => setSig({ weights: { ...sig.weights, [k]: v } as never })} />
+                      </Field>
+                    ))}
+                  </div>
+                </details>
+              </fieldset>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {/* FD-NEWSWIN: named by what it does; a row of its own (the name is long), the field one column wide. */}
@@ -461,63 +567,49 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
                 hint="Minutele dinaintea unei știri economice cu impact mare pentru dolar (și încă 15 după ea) în care botul nu deschide tranzacții. Pozițiile deschise merg normal. 0: oprit."
                 className="sm:col-span-2"
               >
-                <Num value={form.premium.newsWindowMin} onChange={(v) => setPremium({ newsWindowMin: v })} className="sm:w-[calc(50%-6px)]" />
+                <Num value={sig.newsWindowMin} onChange={(v) => setSig({ newsWindowMin: v })} className="sm:w-[calc(50%-6px)]" />
               </Field>
-              <Field label="Pauză după o pierdere (min)">
-                <Num value={form.premium.cooldownMin} onChange={(v) => setPremium({ cooldownMin: v })} />
+              {/* FIX-PAUSESYMBOL: the symbol's pause, the others enter as usual. */}
+              <Field label="Pauză după o pierdere (min)" hint="Doar pe simbolul pe care s-a pierdut; celelalte intră normal. 0: oprită.">
+                <Num value={sig.cooldownMin} onChange={(v) => setSig({ cooldownMin: v })} />
               </Field>
             </div>
-            <Check checked={form.premium.areaVeto} onChange={(on) => setPremium({ areaVeto: on })}>
-              Nu intra împotriva ariei ({stocks ? 'Acțiuni' : 'Crypto'}): long cu aria sub 40, short cu aria de la 60
-              {/* FD-FXCOMMODITIES: a pair or a commodity has no area (the user's choice). */}
-              {stocks && form.symbols.some((s) => fxKindOf(s)) && <span className="text-faint"> · nu și la forex și mărfuri, care n-au arie</span>}
-            </Check>
-            <details className="text-[13px]">
-              <summary className="cursor-pointer text-muted select-none">Ponderile scorului</summary>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-5">
-                {WEIGHT_KEYS.map((k) => (
-                  <Field key={k} label={WEIGHT_RO[k]}>
-                    <Num value={form.premium.weights[k]} onChange={(v) => setPremium({ weights: { ...form.premium.weights, [k]: v } })} />
-                  </Field>
-                ))}
-              </div>
-            </details>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Field label="AI" group>
-                <Seg label="AI" value={form.premium.ai} options={[{ value: 'off', label: 'Fără AI' }, { value: 'confirm', label: 'AI confirmă' }]} onChange={(v) => setPremium({ ai: v })} />
+                <Seg label="AI" value={sig.ai} options={[{ value: 'off', label: 'Fără AI' }, { value: 'confirm', label: 'AI confirmă' }]} onChange={(v) => setSig({ ai: v })} />
               </Field>
-              {form.premium.ai === 'confirm' && (
+              {sig.ai === 'confirm' && (
                 <Field label="Dacă AI-ul nu răspunde">
-                  <select value={form.premium.aiFallback} onChange={(e) => setPremium({ aiFallback: e.target.value as 'skip' | 'rules' })}>
+                  <select value={sig.aiFallback} onChange={(e) => setSig({ aiFallback: e.target.value as 'skip' | 'rules' })}>
                     <option value="skip">Nu intra</option>
                     <option value="rules">Intră după reguli</option>
                   </select>
                 </Field>
               )}
             </div>
-            {form.premium.ai === 'confirm' && <p className="text-[12.5px] text-muted">Modelul din Setări → AI se uită la semnal, la scor, la știrile simbolului și la calendar înainte de fiecare intrare aprobată de reguli. Poate opri o intrare, niciodată porni una refuzată, și alege suma ei, în intervalul botului.</p>}
+            {sig.ai === 'confirm' && <p className="text-[12.5px] text-muted">Modelul din Setări → AI se uită la semnal, la scor, la știrile simbolului și la calendar înainte de fiecare intrare aprobată de reguli. Poate opri o intrare, niciodată porni una refuzată, și alege suma ei, în intervalul botului.</p>}
           </Section>
         </>
       )}
 
       <Section title="Limitele">
-        {form.strategy === 'premium' && (
+        {signalStrategy(form.strategy) && (
           <p className="text-[12.5px] text-muted">
-            Botul împarte bugetul liber între tranzacțiile pe care le mai poate deschide, cel mult suma maximă pe fiecare{form.premium.ai === 'confirm' ? ', iar AI-ul alege suma fiecăreia în interval' : ''}.
+            Botul împarte bugetul liber între tranzacțiile pe care le mai poate deschide, cel mult suma maximă pe fiecare{sig.ai === 'confirm' ? ', iar AI-ul alege suma fiecăreia în interval' : ''}.
           </p>
         )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {/* FIX-BOTBUDGET: a Slingshot bot's budget, the most a trade takes from it, how many trades share it. */}
-          {form.strategy === 'premium' ? (
+          {signalStrategy(form.strategy) ? (
             <>
               <Field label={`Bugetul botului (${cur})`} hint="Cât folosește botul, cel mult, în toate tranzacțiile lui deschise (marja, fără levier).">
                 <Num value={form.maxAmount} onChange={(v) => set({ maxAmount: v })} />
               </Field>
               <Field label={`Suma maximă pe tranzacție (${cur})`} hint={leveraged ? 'Cât ia, cel mult, o tranzacție din buget; poziția e suma × levierul.' : 'Cât ia, cel mult, o tranzacție din buget.'}>
-                <Num value={form.premium.maxPerTrade} onChange={(v) => setPremium({ maxPerTrade: v })} />
+                <Num value={sig.maxPerTrade} onChange={(v) => setSig({ maxPerTrade: v })} />
               </Field>
               <Field label="Tranzacții deschise odată" hint="Cel mult; cu mai puține simboluri, câte unul pe simbol.">
-                <Num value={form.premium.maxOpen} onChange={(v) => setPremium({ maxOpen: v })} />
+                <Num value={sig.maxOpen} onChange={(v) => setSig({ maxOpen: v })} />
               </Field>
             </>
           ) : (

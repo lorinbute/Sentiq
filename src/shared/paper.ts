@@ -44,8 +44,11 @@ const commissionLimit = (v: { commissionType: CommissionType; commissionValue: n
 export const paperCreateSchema = z.object({ label: name, kind: z.enum(['crypto', 'stocks'], { error: 'Piața lipsește' }), budget, ...commission }).strict().superRefine(commissionLimit);
 export type PaperCreate = z.infer<typeof paperCreateSchema>;
 
-/** A profile's settings (PUT /api/accounts/:id/paper): its name and commission, from the next execution. */
-export const paperSettingsSchema = z.object({ label: name, ...commission }).strict().superRefine(commissionLimit);
+/**
+ * A profile's settings (PUT /api/accounts/:id/paper): its name and commission, from the next execution; FD-PAPERBUDGET:
+ * its budget, the difference added to (or taken from) its money. Absent (an older app): the budget stays.
+ */
+export const paperSettingsSchema = z.object({ label: name, ...commission, budget: budget.optional() }).strict().superRefine(commissionLimit);
 export type PaperSettingsInput = z.infer<typeof paperSettingsSchema>;
 
 /** A reset (POST /api/accounts/:id/paper/reset): positions, orders and history gone, the money the new budget. */

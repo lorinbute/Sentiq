@@ -13,7 +13,6 @@ import { HISTORY } from '../exchange/trade-stats.ts';
 import { isPaperExchange } from '../../shared/providers.ts';
 import { BROKER_IDS } from '../exchange/brokers.ts';
 import { num, price as fmtPrice, signed } from '../bots/format.ts';
-import { fxSymbolOf } from '../../shared/fx.ts';
 import { Apns, type ApnsEnv } from './apns.ts';
 import { ValidationError } from '../settings.ts';
 
@@ -78,6 +77,10 @@ const REASONS: Record<BotTradeReason, string> = {
   loss_limit: 'limita de pierdere',
   grid_stop: 'stop-ul grilei',
   edit: 'setări schimbate',
+  breakeven: 'la prețul de intrare',
+  vwap: 'înapoi la VWAP',
+  reversal: '2 lumânări opuse după bandă',
+  session: 'sfârșitul sesiunii',
 };
 
 /** BTC/USDT:USDT → BTC/USDT; a share stays itself. */
@@ -177,7 +180,8 @@ export class PushService {
    */
   async botRan(row: BotRow & { notify?: boolean | number | null }, events: { kind: BotEventKind; symbol: string | null; message: string; detail: BotEventDetail | null }[], trades: ClosedTrade[]): Promise<void> {
     if (!row.notify) return;
-    const opens = events.filter((e) => e.kind === 'enter' && e.symbol);
+    // FIX-PUSHREAL: an eToro entry is told once eToro shows what it really opened (`opened`), not when it is sent.
+    const opens = events.filter((e) => e.symbol && ((e.kind === 'enter' && !e.detail?.confirm) || e.detail?.opened === true));
     const notes: PushNote[] = [];
     const base = { link: `/bots/${row.id}`, thread: `bot-${row.id}`, ...(row.area === 'stocks' ? { logoKind: 'stock' as const } : {}) };
     const name = `„${row.name}”`;
@@ -198,7 +202,7 @@ export class PushService {
           `${d.side ? `${sideWord(d.side)} ` : ''}${shown(sym)}`,
           used !== null ? `${num(used, 2, 2)} ${cur}` : null,
           `levier ${num(lev, 0)}×`,
-          d.price !== undefined ? `la ${fmtPrice(d.price, fxSymbolOf(sym) !== null)}` : null,
+          d.price !== undefined ? `la ${fmtPrice(d.price)}` : null,
         ];
         notes.push({ ...base, title: `${name} a deschis o poziție`, body: parts.filter(Boolean).join(' · '), logo: baseOf(sym) });
       }
@@ -412,7 +416,7 @@ export class PushService {
     }
     const title = `${kind === 'tp' ? 'Take profit' : kind === 'sl' ? 'Stop loss' : 'Lichidare'} · ${shown(w.symbol)}`;
     const body = [
-      `${sideWord(w.side)} închis${c.exit !== null ? ` la ${fmtPrice(c.exit, fxSymbolOf(w.symbol) !== null)}` : ''}`,
+      `${sideWord(w.side)} închis${c.exit !== null ? ` la ${fmtPrice(c.exit)}` : ''}`,
       c.pnl !== null ? `P&L ${signed(c.pnl)} ${c.currency}${c.pnlPct !== null ? ` (${pct(c.pnlPct)})` : ''}` : null,
     ];
     await this.end(w, 'done', { ...c, kind });

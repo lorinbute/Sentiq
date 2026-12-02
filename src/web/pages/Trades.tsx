@@ -2,9 +2,9 @@ import { Children, isValidElement, useCallback, useEffect, useRef, useState } fr
 import { Link } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
-import { ArrowRightLeft, ChartCandlestick, Coins, ListChecks, Plus, Power, RefreshCw, RotateCcw, Settings2, Wallet } from 'lucide-react';
+import { ArrowRightLeft, ChartCandlestick, Coins, Layers, ListChecks, Plus, Power, RefreshCw, RotateCcw, Settings2, Wallet } from 'lucide-react';
 import { PaperBadge, PaperResetDialog, PaperSettingsDialog } from '../components/PaperDialogs.tsx';
-import type { AccountView, BalanceRow, OrderRow, Portfolio, StatsPeriod, TradeHistory, TradeStats } from '../../shared/api-types.ts';
+import type { AccountView, AllPortfolio, BalanceRow, OrderRow, Portfolio, StatsPeriod, TradeHistory, TradeStats } from '../../shared/api-types.ts';
 import { api, errorMessage, qs } from '../api.ts';
 import { isFxRate } from '../../shared/fx.ts';
 import { autoDigits, breakableUnit, fmtAgo, fmtDateTime, fmtMoney, fmtNum, fmtPct, fmtPrice, fmtUsd, fmtWeekday, positionAmount } from '../format.ts';
@@ -15,14 +15,15 @@ import { AccountWizard } from '../components/AccountWizard.tsx';
 import { ProviderLogo } from '../components/ProviderLogo.tsx';
 import { providerById } from '../../shared/providers.ts';
 import { OrderTicket, type TicketSeed } from '../components/OrderTicket.tsx';
-import { CancelOrderButton, EnableTradingDialog, FundsRiskNote, useDisableTrading } from '../components/TradingControls.tsx';
+import { CancelOrderButton, CloseAllButton, EnableTradingDialog, FundsRiskNote, useDisableTrading } from '../components/TradingControls.tsx';
 import { ModifyTicket } from '../components/ModifyTicket.tsx';
 import { holdingSeed, orderSeed, positionSeed, type ModifySeed } from '../components/modify-seeds.ts';
 import { closeSeed, sellSeed } from '../components/trade-seeds.ts';
 import { canReverse, ReverseDialog } from '../components/ReverseDialog.tsx';
-import { portfolioInterval } from '../portfolio-settle.ts';
+import { allInterval, portfolioInterval } from '../portfolio-settle.ts';
 import { codeRo, SHOW_RAW, tradesRo } from '../components/account-text.ts';
-import { historyKey, historyUrl, TradeHistoryPanel } from '../components/TradeHistory.tsx';
+import { AllTradeHistoryPanel, allHistoryKey, allHistoryUrl, historyKey, historyUrl, TradeHistoryPanel } from '../components/TradeHistory.tsx';
+import { isVirtualAccount, TradesAllSettingsDialog, VirtualBadge } from '../components/TradesAllSettings.tsx';
 
 // FD-TRADES: the fills are no longer listed; they still give the holdings' average price.
 const SECTION_RO: Record<string, string> = { balances: 'Solduri', positions: 'Poziții', orders: 'Ordine', fills: 'Execuțiile (pentru prețul mediu)', prices: 'Prețuri', mode: 'Tip cont', futures: 'Cont futures' };
@@ -56,6 +57,10 @@ function writePeriod(v: StatsPeriod): void {
 }
 const statsKey = (id: number, period: StatsPeriod) => ['portfolio-stats', id, period] as const;
 const statsUrl = (id: number, period: StatsPeriod, force = false) => `/api/portfolio/${id}/stats${qs({ period, force: force ? '1' : undefined })}`;
+/** FD-TRADESALL: „Toate”'s results: the accounts' summed, those not counted named (`left`). */
+type AllStats = TradeStats & { left?: string[] };
+const allStatsKey = (period: StatsPeriod) => ['portfolio-all-stats', period] as const;
+const allStatsUrl = (period: StatsPeriod, force = false) => `/api/portfolio/all/stats${qs({ period, force: force ? '1' : undefined })}`;
 
 /** FD-TRADESMOBILE: on a phone (two cards a row), an odd last card takes the whole row. */
 const ODD_LAST_FULL = 'max-sm:[&>:last-child:nth-child(odd)]:col-span-2';
@@ -94,10 +99,22 @@ function StatGrid({ className, children }: { className: string; children: React.
  * „Reîmprospătează” in the page's top row (FD-TRADESTATS §2, FD-BROKERSTATS): the account's portfolio and its stats for
  * the period; FD-TRADES: and its trade history.
  */
-function useRefreshAccount(account: AccountView, period: StatsPeriod) {
+function useRefreshAccount(account: AccountView | null, period: StatsPeriod) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async () => {
+      // FD-TRADESALL: „Toate”: every account read again, its results and its combined history.
+      if (!account) {
+        const [all, ast, ah] = await Promise.all([
+          api.get<AllPortfolio>('/api/portfolio/all?force=1'),
+          api.get<AllStats>(allStatsUrl(period, true)).catch(() => null),
+          api.get<unknown>(allHistoryUrl(period, true)).catch(() => null),
+        ]);
+        qc.setQueryData(['portfolio-all'], all);
+        if (ast) qc.setQueryData(allStatsKey(period), ast);
+        if (ah) qc.setQueryData(allHistoryKey(period), ah);
+        return;
+      }
       const [p, st, h] = await Promise.all([
         api.get<Portfolio>(`/api/portfolio/${account.id}?force=1`),
         api.get<TradeStats>(statsUrl(account.id, period, true)).catch(() => null),
@@ -120,6 +137,7 @@ function CostBasisEditor({ accountId, row }: { accountId: number; row: BalanceRo
     onSuccess: () => {
       setEditing(false);
       void qc.invalidateQueries({ queryKey: ['portfolio', accountId] });
+      void qc.invalidateQueries({ queryKey: ['portfolio-all'] });
     },
   });
   if (!editing) {
@@ -368,9 +386,9 @@ function PortfolioView({
   onModify: (seed: ModifySeed) => void;
   onReverse: (r: { symbol: string; side: 'long' | 'short' }) => void;
 }) {
-  const trades = account.trading.enabled;
   const tz = useTz();
-  const q = useQuery({ queryKey: ['portfolio', account.id], queryFn: () => api.get<Portfolio>(`/api/portfolio/${account.id}`), refetchInterval: () => portfolioInterval(account.id, 30_000) });
+  // FIX-BOT5S (the user: „lista de ordine trebuie adusă o dată la 5 secunde împreună cu pnl-ul lor”).
+  const q = useQuery({ queryKey: ['portfolio', account.id], queryFn: () => api.get<Portfolio>(`/api/portfolio/${account.id}`), refetchInterval: () => portfolioInterval(account.id, 5_000) });
   const statsQ = useQuery({
     queryKey: statsKey(account.id, period),
     queryFn: () => api.get<TradeStats>(statsUrl(account.id, period)),
@@ -381,6 +399,48 @@ function PortfolioView({
   if (!q.data && !q.isError) return <Loading label={account.exchange === 'paper' ? 'Se citește profilul Paper Trading…' : account.kind === 'stocks' ? 'Se citesc datele de la broker…' : 'Se citesc datele de pe exchange…'} />;
   if (!q.data) return <ErrorNote error={q.error} onRetry={() => q.refetch()} />;
   const p = q.data;
+  const updated = (
+    <div className="text-[12px] text-faint">
+      {p.exchange === 'kucoin' ? `Cont ${p.mode === 'unified' ? 'unificat (UTA)' : p.mode === 'classic' ? 'clasic' : 'necunoscut'}, ` : ''}
+      {p.asOf ? `date la închiderea din ${fmtDateTime(p.asOf, tz)} (raport Flex), citit ${fmtAgo(p.fetchedAt)}` : `actualizat ${fmtAgo(p.fetchedAt)}`}
+    </div>
+  );
+  return (
+    <div className="flex flex-col gap-3.5">
+      {p.kind === 'stocks' ? (
+        <BrokerCards p={p} account={account} stats={statsQ} period={period} updated={updated} />
+      ) : (
+        <CryptoCards p={p} account={account} stats={statsQ} period={period} updated={updated} />
+      )}
+      <PortfolioPanels account={account} p={p} onTicket={onTicket} onModify={onModify} onReverse={onReverse} />
+    </div>
+  );
+}
+
+/**
+ * An account's positions, holdings and open orders with their actions, and its sections that could not be read
+ * (FD-TRADESALL: each group of „Toate” too, on its own account).
+ */
+function PortfolioPanels({
+  account,
+  p,
+  compact = false,
+  onTicket,
+  onModify,
+  onReverse,
+}: {
+  account: AccountView;
+  p: Portfolio;
+  /** FD-TRADESALL: a group of „Toate”: only the sections with something in them (as the app). */
+  compact?: boolean;
+  onTicket: (seed: TicketSeed) => void;
+  onModify: (seed: ModifySeed) => void;
+  onReverse: (r: { symbol: string; side: 'long' | 'short' }) => void;
+}) {
+  const trades = account.trading.enabled;
+  const tz = useTz();
+  // FD-CLOSEALL: what „Închide tot” could not close, or why it could not start (the panel's note until the next one).
+  const [closedAll, setClosedAll] = useState<{ problems: string[] | null; error: string | null }>({ problems: null, error: null });
   const stocks = p.kind === 'stocks';
   // FD-PAPER, FIX-PAPERLEV: a profile holds positions only (spot too: long or short, with leverage), the money in the cards.
   const paperAcc = account.exchange === 'paper';
@@ -391,19 +451,8 @@ function PortfolioView({
   // on, four under 1); a forex / commodity rate four under 10.
   const digits = (v: number | null | undefined, crypto = false, symbol = '') => (isFxRate(symbol) ? autoDigits(v ?? 1, true) : stocks && !crypto ? (Math.abs(v ?? 1) < 1 ? 4 : 2) : autoDigits(v ?? 1));
   const chartOf = (asset: string, crypto = false) => (stocks && !crypto ? `/charts/s/${encodeURIComponent(asset)}` : `/charts/${asset}/USDT`);
-  const updated = (
-    <div className="text-[12px] text-faint">
-      {p.exchange === 'kucoin' ? `Cont ${p.mode === 'unified' ? 'unificat (UTA)' : p.mode === 'classic' ? 'clasic' : 'necunoscut'}, ` : ''}
-      {p.asOf ? `date la închiderea din ${fmtDateTime(p.asOf, tz)} (raport Flex), citit ${fmtAgo(p.fetchedAt)}` : `actualizat ${fmtAgo(p.fetchedAt)}`}
-    </div>
-  );
   return (
-    <div className="flex flex-col gap-3.5">
-      {stocks ? (
-        <BrokerCards p={p} account={account} stats={statsQ} period={period} updated={updated} />
-      ) : (
-        <CryptoCards p={p} account={account} stats={statsQ} period={period} updated={updated} />
-      )}
+    <>
       {errs.length > 0 && (
         <Warning>
           {errs.filter(([k]) => k !== 'futures').map(([k, v]) => {
@@ -420,7 +469,28 @@ function PortfolioView({
         </Warning>
       )}
 
-      <Panel title={paperAcc ? 'Poziții deschise' : stocks ? 'Poziții cu levier sau short' : 'Poziții futures deschise'} icon={ChartCandlestick} flush>
+      {!(compact && p.positions.length === 0) && (
+      <Panel
+        title={paperAcc ? 'Poziții deschise' : stocks ? 'Poziții cu levier sau short' : 'Poziții futures deschise'}
+        icon={ChartCandlestick}
+        flush
+        // FD-CLOSEALL: „Închide tot” on the title's line, right: the account's positions, after a confirmation.
+        actions={trades && p.positions.length > 0 ? <CloseAllButton account={account} positions={p.positions} onDone={(problems, error) => setClosedAll({ problems, error })} /> : undefined}
+      >
+        {(closedAll.error || (closedAll.problems?.length ?? 0) > 0) && (
+          <div className="px-5 pb-2.5">
+            <Warning>
+              {closedAll.error ? (
+                <div>Pozițiile nu s-au putut închide: {closedAll.error}</div>
+              ) : (
+                <>
+                  <div>Nu s-au închis toate:</div>
+                  {closedAll.problems?.map((line, i) => <div key={i}>{line}</div>)}
+                </>
+              )}
+            </Warning>
+          </div>
+        )}
         {p.positions.length === 0 ? (
           <div>
             <Empty>{paperAcc ? 'Nicio poziție deschisă.' : stocks ? 'Nicio poziție cu levier sau short.' : 'Nicio poziție futures deschisă.'}</Empty>
@@ -517,9 +587,10 @@ function PortfolioView({
           </table>
         )}
       </Panel>
+      )}
 
       {/* FD-PAPER: a profile has no holdings apart (its trades are positions): no panel of coins. */}
-      {!paperAcc && (
+      {!paperAcc && !(compact && !p.balances.some((b) => b.total > 0)) && (
         <Panel title={stocks ? 'Dețineri' : 'Dețineri spot'} icon={Coins} flush>
           {p.balances.length === 0 ? (
             <div>
@@ -631,6 +702,7 @@ function PortfolioView({
         </Panel>
       )}
 
+      {!(compact && p.orders.length === 0) && (
       <Panel title="Ordine deschise" icon={ListChecks} flush>
         {p.orders.length === 0 ? (
           <div>
@@ -705,20 +777,43 @@ function PortfolioView({
           </table>
         )}
       </Panel>
-
-    </div>
+      )}
+    </>
   );
+}
+
+/** FD-TRADESALL: the account shown, kept in this browser: an account's id, or „Toate” (nothing chosen yet: „Toate”). */
+type Choice = number | 'all';
+const ACCOUNT_KEY = 'sentiq:trades-account';
+function readChoice(): Choice {
+  try {
+    const v = localStorage.getItem(ACCOUNT_KEY);
+    return v && /^\d+$/.test(v) ? Number(v) : 'all';
+  } catch {
+    return 'all';
+  }
+}
+function writeChoice(v: Choice): void {
+  try {
+    localStorage.setItem(ACCOUNT_KEY, String(v));
+  } catch {
+    // private window: the choice lasts this visit
+  }
 }
 
 export default function TradesPage() {
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api.get<AccountView[]>('/api/accounts') });
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<Choice>(readChoice);
+  const choose = useCallback((v: Choice) => {
+    setSelected(v);
+    writeChoice(v);
+  }, []);
   const [wizard, setWizard] = useState(false);
   const closeWizard = useCallback(() => setWizard(false), []);
   if (!accounts.data && !accounts.isError) return <Loading />;
   if (!accounts.data) return <ErrorNote error={accounts.error} onRetry={() => accounts.refetch()} />;
   const list = accounts.data;
-  const wizardEl = wizard && <AccountWizard onClose={closeWizard} onDone={(a) => setSelected(a.id)} />;
+  const wizardEl = wizard && <AccountWizard onClose={closeWizard} onDone={(a) => choose(a.id)} />;
   if (list.length === 0) {
     return (
       <div className="flex w-full flex-col gap-3.5">
@@ -743,15 +838,19 @@ export default function TradesPage() {
       </div>
     );
   }
-  const current = list.find((a) => a.id === selected) ?? list[0]!;
-  return <AccountsView list={list} current={current} onSelect={setSelected} onAdd={() => setWizard(true)} wizardEl={wizardEl} />;
+  // FD-TRADESALL: „Toate” (chosen, or the account chosen is no longer there: „Toate”).
+  const current = selected === 'all' ? null : (list.find((a) => a.id === selected) ?? null);
+  return <AccountsView list={list} current={current} onSelect={choose} onAdd={() => setWizard(true)} wizardEl={wizardEl} />;
 }
 
 /** FD-TRADESMOBILE: an account's button; on a phone a little smaller, its text over two lines when it must. */
 const ACCOUNT_BTN = 'btn max-sm:min-h-[44px] max-sm:px-2.5 max-sm:text-[12.5px] max-sm:leading-tight max-sm:text-center';
 
-/** The page with accounts: the top row (accounts, „Reîmprospătează”, „Adaugă un cont”) and the chosen account. */
-function AccountsView({ list, current, onSelect, onAdd, wizardEl }: { list: AccountView[]; current: AccountView; onSelect: (id: number) => void; onAdd: () => void; wizardEl: React.ReactNode }) {
+/**
+ * The page with accounts: the top row (FD-TRADESALL: „Toate” first, then the accounts; „Reîmprospătează”, „Adaugă un
+ * cont”) and the account chosen, or every account at once.
+ */
+function AccountsView({ list, current, onSelect, onAdd, wizardEl }: { list: AccountView[]; current: AccountView | null; onSelect: (v: Choice) => void; onAdd: () => void; wizardEl: React.ReactNode }) {
   const [period, setPeriod] = useState<StatsPeriod>(readPeriod);
   const choosePeriod = useCallback((v: StatsPeriod) => {
     setPeriod(v);
@@ -760,26 +859,34 @@ function AccountsView({ list, current, onSelect, onAdd, wizardEl }: { list: Acco
   const refresh = useRefreshAccount(current, period);
   // A failed refresh belongs to the account it was for: switching accounts clears its warning.
   const resetRefresh = refresh.reset;
-  useEffect(() => resetRefresh(), [current.id, resetRefresh]);
+  useEffect(() => resetRefresh(), [current?.id, resetRefresh]);
   // FD-TRADING: the order form (from a button or a row) and the switch.
   const [ticket, setTicket] = useState<TicketSeed | null>(null);
   const [enabling, setEnabling] = useState(false);
-  const disable = useDisableTrading(current);
+  // The hook needs an account; on „Toate” its button is not shown.
+  const disable = useDisableTrading(current ?? (list[0] as AccountView));
   const closeTicket = useCallback(() => setTicket(null), []);
   // FD-ORDEREDIT: a position's SL / TP, or an open order, being changed.
   const [modify, setModify] = useState<ModifySeed | null>(null);
   const closeModify = useCallback(() => setModify(null), []);
-  // FD-REVERSE: a position being turned the other way.
+  // FD-REVERSE: a position being turned the other way (FD-TRADESALL: on „Toate”, of any account).
   const [reverse, setReverse] = useState<{ accountId: number; symbol: string; side: 'long' | 'short' } | null>(null);
   const closeReverse = useCallback(() => setReverse(null), []);
   const closeEnabling = useCallback(() => setEnabling(false), []);
   // FD-TRADESMOBILE: on a phone the accounts' row scrolls sideways; the chosen one is brought into view, sideways only
   // (scrollIntoView could move the page too).
   const accountsRow = useRef<HTMLDivElement>(null);
-  useRevealInRow(accountsRow, current.id);
-  const paper = current.exchange === 'paper';
+  useRevealInRow(accountsRow, current?.id ?? 'all');
+  const paper = current?.exchange === 'paper';
   const [paperDialog, setPaperDialog] = useState<'settings' | 'reset' | null>(null);
   const closePaperDialog = useCallback(() => setPaperDialog(null), []);
+  // FD-TRADESALL: „Toate”'s settings (the virtual accounts, the accounts' order).
+  const [allSettings, setAllSettings] = useState(false);
+  const closeAllSettings = useCallback(() => setAllSettings(false), []);
+  // On „Toate”, „Ordin nou” where any account trades (the form picks the account).
+  const canOrder = current ? current.trading.enabled : list.some((a) => a.trading.enabled);
+  const shown = (id: number) => current === null || current.id === id;
+  const reverseAccount = reverse && shown(reverse.accountId) ? list.find((a) => a.id === reverse.accountId) : undefined;
   return (
     <div className="flex w-full flex-col gap-3.5">
       {/* FD-TRADESMOBILE: on a phone everything below the title takes the full width, a row each: the accounts, the
@@ -787,11 +894,16 @@ function AccountsView({ list, current, onSelect, onAdd, wizardEl }: { list: Acco
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <h1 className="page-title">Tranzacții</h1>
         <div ref={accountsRow} className="seg max-sm:row-fill" role="group" aria-label="Cont">
+          {/* FD-TRADESALL: „Toate” first, always. */}
+          <button type="button" aria-pressed={current === null} onClick={() => onSelect('all')} className="inline-flex items-center gap-1.5">
+            <Layers size={15} className="shrink-0" aria-hidden />
+            Toate
+          </button>
           {list.map((a) => (
             <button
               key={a.id}
               type="button"
-              aria-pressed={a.id === current.id}
+              aria-pressed={a.id === current?.id}
               onClick={() => onSelect(a.id)}
               className="inline-flex items-center gap-1.5"
             >
@@ -815,8 +927,8 @@ function AccountsView({ list, current, onSelect, onAdd, wizardEl }: { list: Acco
               ))}
             </div>
           </div>
-          {current.trading.enabled && (
-            <button className="btn btn-primary max-sm:w-full" onClick={() => setTicket({ accountId: current.id, kind: current.kind })}>
+          {canOrder && (
+            <button className="btn btn-primary max-sm:w-full" onClick={() => setTicket(current ? { accountId: current.id, kind: current.kind } : {})}>
               <ArrowRightLeft size={14} aria-hidden /> Ordin nou
             </button>
           )}
@@ -824,8 +936,13 @@ function AccountsView({ list, current, onSelect, onAdd, wizardEl }: { list: Acco
               row, as the odd last card does (never centred). On a wide screen the grid is gone (`contents`): the buttons stay in
               the row. */}
           <div className="grid grid-cols-2 gap-2 sm:contents max-sm:[&>:last-child:nth-child(odd)]:col-span-2">
-            {/* FD-PAPER §6: a profile trades always: its settings and its reset instead of the switch. */}
-            {paper ? (
+            {/* FD-TRADESALL: „Toate” has its settings; FD-PAPER §6: a profile trades always: its settings and its reset
+                instead of the switch. */}
+            {!current ? (
+              <button className={ACCOUNT_BTN} onClick={() => setAllSettings(true)}>
+                <Settings2 size={14} className="shrink-0" aria-hidden /> Setări
+              </button>
+            ) : paper ? (
               <>
                 <button className={ACCOUNT_BTN} onClick={() => setPaperDialog('settings')}>
                   <Settings2 size={14} className="shrink-0" aria-hidden /> Setări profil
@@ -862,31 +979,188 @@ function AccountsView({ list, current, onSelect, onAdd, wizardEl }: { list: Acco
         </div>
       </div>
       {refresh.isError && <Warning>Reîmprospătarea nu a reușit: {errorMessage(refresh.error)}</Warning>}
-      {disable.isError && <Warning>Tranzacționarea nu a putut fi oprită: {errorMessage(disable.error)}</Warning>}
-      {current.fundsRisk ? (
-        <FundsRiskNote account={current} />
+      {current ? (
+        <>
+          {disable.isError && <Warning>Tranzacționarea nu a putut fi oprită: {errorMessage(disable.error)}</Warning>}
+          {current.fundsRisk ? (
+            <FundsRiskNote account={current} />
+          ) : (
+            current.permissionWarning &&
+            !current.trading.enabled && (
+              <Warning>
+                Cheia „{current.label}” poate face mai mult decât citire ({current.permissions}). Ca să tranzacționezi cu ea din Sentiq, pornește tranzacționarea; dacă nu vrei,
+                ajunge o cheie doar pentru citire.
+              </Warning>
+            )
+          )}
+          {current.trading.reason && <p className="text-[12.5px] text-faint">{current.trading.reason} Contul rămâne doar pentru citire.</p>}
+          {current.lastError && <Warning>Ultima eroare: {current.lastError}</Warning>}
+          <PortfolioView key={current.id} account={current} period={period} onTicket={setTicket} onModify={setModify} onReverse={(r) => setReverse({ ...r, accountId: current.id })} />
+          {/* FD-TRADES: apart from the portfolio, so a platform that cannot be read still shows its bots' trades. FIX-TRADESWITCH:
+              its own key, unlike the portfolio's (two siblings with one key left the old account's panels on screen). */}
+          <TradeHistoryPanel key={`history-${current.id}`} account={current} period={period} />
+        </>
       ) : (
-        current.permissionWarning &&
-        !current.trading.enabled && (
-          <Warning>
-            Cheia „{current.label}” poate face mai mult decât citire ({current.permissions}). Ca să tranzacționezi cu ea din Sentiq, pornește tranzacționarea; dacă nu vrei,
-            ajunge o cheie doar pentru citire.
-          </Warning>
-        )
+        <>
+          <AllView key="all" list={list} period={period} onTicket={setTicket} onModify={setModify} onReverse={setReverse} onSettings={() => setAllSettings(true)} />
+          <AllTradeHistoryPanel key="history-all" accounts={list} period={period} />
+        </>
       )}
-      {current.trading.reason && <p className="text-[12.5px] text-faint">{current.trading.reason} Contul rămâne doar pentru citire.</p>}
-      {current.lastError && <Warning>Ultima eroare: {current.lastError}</Warning>}
-      <PortfolioView key={current.id} account={current} period={period} onTicket={setTicket} onModify={setModify} onReverse={(r) => setReverse({ ...r, accountId: current.id })} />
-      {/* FD-TRADES: apart from the portfolio, so a platform that cannot be read still shows its bots' trades. FIX-TRADESWITCH:
-          its own key, unlike the portfolio's (two siblings with one key left the old account's panels on screen). */}
-      <TradeHistoryPanel key={`history-${current.id}`} account={current} period={period} />
       {wizardEl}
       {ticket && <OrderTicket seed={ticket} onClose={closeTicket} />}
-      {modify && modify.account.id === current.id && <ModifyTicket seed={modify} onClose={closeModify} />}
-      {reverse && reverse.accountId === current.id && <ReverseDialog account={current} symbol={reverse.symbol} side={reverse.side} onClose={closeReverse} />}
-      {enabling && <EnableTradingDialog account={current} onClose={closeEnabling} />}
-      {paper && paperDialog === 'settings' && <PaperSettingsDialog account={current} onClose={closePaperDialog} />}
-      {paper && paperDialog === 'reset' && <PaperResetDialog account={current} onClose={closePaperDialog} />}
+      {modify && shown(modify.account.id) && <ModifyTicket seed={modify} onClose={closeModify} />}
+      {reverse && reverseAccount && <ReverseDialog account={reverseAccount} symbol={reverse.symbol} side={reverse.side} onClose={closeReverse} />}
+      {current && enabling && <EnableTradingDialog account={current} onClose={closeEnabling} />}
+      {current && paper && paperDialog === 'settings' && <PaperSettingsDialog account={current} onClose={closePaperDialog} />}
+      {current && paper && paperDialog === 'reset' && <PaperResetDialog account={current} onClose={closePaperDialog} />}
+      {allSettings && <TradesAllSettingsDialog accounts={list} onClose={closeAllSettings} />}
+    </div>
+  );
+}
+
+// ---------------- FD-TRADESALL: „Toate” (every account at once) ----------------
+
+/** „3 conturi reale” (with the virtual ones: „4 conturi, cu cele virtuale”). */
+function accountsText(n: number, virtual: boolean): string {
+  const word = n === 1 ? '1 cont' : `${n} conturi`;
+  return virtual ? `${word}, cu cele virtuale` : `${word} ${n === 1 ? 'real' : 'reale'}`;
+}
+
+/** The sums in USD (what is free, the holdings, the open PnL) and the period's results, summed over the accounts. */
+function AllCards({ all, stats, period, updated }: { all: AllPortfolio; stats: { data?: AllStats; isPending: boolean; isError: boolean }; period: StatsPeriod; updated: React.ReactNode }) {
+  const st = stats.data;
+  const periodLabel = PERIODS.find((x) => x.id === period)?.label ?? period;
+  const why = stats.isPending
+    ? undefined
+    : stats.isError || !st
+      ? 'Statisticile nu s-au putut citi.'
+      : st.error
+        ? `Istoricul tranzacțiilor: ${st.error.message}`
+        : !st.supported
+          ? 'Niciun cont nu dă prin API istoricul tranzacțiilor închise; rezultatele boților sunt în Istoric tranzacții.'
+          : undefined;
+  const count = (v: number | null | undefined) => (stats.isPending ? '…' : v === null || v === undefined ? '—' : fmtNum(v, 0));
+  const closedTitle = (what: string) => why ?? `${what}: tranzacțiile închise în perioada aleasă (${periodLabel}), pe toate conturile care dau istoricul lor.`;
+  const left = st && !st.error ? (st.left ?? []) : [];
+  return (
+    <div className="flex flex-col gap-2.5">
+      <StatGrid className={clsx('grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7', ODD_LAST_FULL)}>
+        <Stat
+          label="Disponibil"
+          value={fmtMoney(all.totals.available, 'USD')}
+          title="Banii liberi pentru ordine noi, pe toate conturile, în USD: numerarul brokerilor și al profilurilor Paper, stablecoinii liberi pe spot și disponibilul din futures."
+        />
+        <Stat label="Valoare spot" value={fmtMoney(all.totals.spotValue, 'USD')} title="Deținerile tuturor conturilor, la prețul de acum, în USD." />
+        <Stat label="PnL nerealizat" value={fmtMoney(all.totals.unrealizedPnl, 'USD')} tone={pnlClass(all.totals.unrealizedPnl)} title="Profitul sau pierderea pozițiilor deschise pe toate conturile, la prețul de acum, în USD." />
+        <Stat label="Tranzacții profitabile" value={count(st?.wins)} tone={st?.wins ? 'text-bull' : undefined} title={closedTitle('Profitabile')} />
+        <Stat label="Tranzacții cu pierdere" value={count(st?.losses)} tone={st?.losses ? 'text-bear' : undefined} title={closedTitle('Cu pierdere')} />
+        <Stat
+          label="Rata de succes"
+          value={stats.isPending ? '…' : st?.successRate === null || st?.successRate === undefined ? '—' : `${fmtNum(st.successRate, 1)} %`}
+          title={why ?? 'Din totaluri: profitabile din profitabile + cu pierdere; tranzacțiile închise pe zero nu intră.'}
+        />
+        <Stat
+          label="Câștig net"
+          value={stats.isPending ? '…' : why ? '—' : fmtMoney(st?.net, 'USD')}
+          tone={why ? undefined : pnlClass(st?.net ?? null)}
+          title={why ?? 'Suma rezultatelor tranzacțiilor închise în perioadă, pe toate conturile, în USD.'}
+          hint={!why && st?.netPartial ? 'parțial: un cont lipsește' : undefined}
+        />
+      </StatGrid>
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+        {(st?.error || left.length > 0) && <span className="text-[12px] text-bear">{st?.error ? why : `Necontabilizate: ${left.join('; ')}`}</span>}
+        <div className="ml-auto">{updated}</div>
+      </div>
+    </div>
+  );
+}
+
+/** One account of „Toate”: its name, then its sections with something in them (their actions on it), or why not. */
+function AccountGroup({
+  account,
+  part,
+  onTicket,
+  onModify,
+  onReverse,
+}: {
+  account: AccountView;
+  part: AllPortfolio['accounts'][number];
+  onTicket: (seed: TicketSeed) => void;
+  onModify: (seed: ModifySeed) => void;
+  onReverse: (r: { accountId: number; symbol: string; side: 'long' | 'short' }) => void;
+}) {
+  const p = part.portfolio;
+  const empty = p !== null && p.positions.length === 0 && p.orders.length === 0 && !p.balances.some((b) => b.total > 0) && Object.keys(p.errors).length === 0;
+  const titleId = `trades-group-${account.id}`;
+  return (
+    <section aria-labelledby={titleId} className="flex flex-col gap-3.5">
+      <h2 id={titleId} className="mt-2 flex items-center gap-2 text-[16px] font-semibold text-text">
+        <ProviderLogo id={account.exchange} size={20} />
+        {account.label}
+        {account.exchange === 'paper' ? <PaperBadge /> : isVirtualAccount(account) ? <VirtualBadge /> : null}
+      </h2>
+      {!p ? (
+        <Warning>{part.error?.message ?? 'Contul nu s-a putut citi.'}</Warning>
+      ) : empty ? (
+        <p className="text-[13.5px] text-faint">Nimic deschis.</p>
+      ) : (
+        <PortfolioPanels account={account} p={p} compact onTicket={onTicket} onModify={onModify} onReverse={(r) => onReverse({ ...r, accountId: account.id })} />
+      )}
+    </section>
+  );
+}
+
+/** „Toate”: the sums in USD, the period's results, then each account's sections under its name. */
+function AllView({
+  list,
+  period,
+  onTicket,
+  onModify,
+  onReverse,
+  onSettings,
+}: {
+  list: AccountView[];
+  period: StatsPeriod;
+  onTicket: (seed: TicketSeed) => void;
+  onModify: (seed: ModifySeed) => void;
+  onReverse: (r: { accountId: number; symbol: string; side: 'long' | 'short' }) => void;
+  onSettings: () => void;
+}) {
+  // FIX-BOT5S: every 5 s, as an account's.
+  const q = useQuery({ queryKey: ['portfolio-all'], queryFn: () => api.get<AllPortfolio>('/api/portfolio/all'), refetchInterval: () => allInterval(5_000) });
+  const statsQ = useQuery({ queryKey: allStatsKey(period), queryFn: () => api.get<AllStats>(allStatsUrl(period)), staleTime: 60_000, refetchInterval: 5 * 60_000, retry: 1 });
+  if (!q.data && !q.isError) return <Loading label="Se citesc toate conturile…" />;
+  if (!q.data) return <ErrorNote error={q.error} onRetry={() => q.refetch()} />;
+  const all = q.data;
+  if (all.accounts.length === 0) {
+    return (
+      <Panel title="Niciun cont cu bani reali" icon={Layers}>
+        <div className="flex max-w-[70ch] flex-col items-start gap-3 text-[14px]">
+          <p className="text-muted">Conturile tale sunt virtuale (eToro Virtual, Paper Trading). Le poți include în „Toate” din Setări.</p>
+          <button className="btn max-sm:w-full" onClick={onSettings}>
+            <Settings2 size={14} aria-hidden /> Deschide setările
+          </button>
+        </div>
+      </Panel>
+    );
+  }
+  const byId = new Map(list.map((a) => [a.id, a]));
+  const updated = <div className="text-[12px] text-faint">USD · {accountsText(all.accounts.length, all.virtual)} · actualizat {fmtAgo(all.fetchedAt)}</div>;
+  return (
+    <div className="flex flex-col gap-3.5">
+      <AllCards all={all} stats={statsQ} period={period} updated={updated} />
+      {/* The accounts left out of the sums, and why. */}
+      {all.left.length > 0 && (
+        <Warning>
+          {all.left.map((l) => (
+            <div key={l.accountId}>{l.reason}</div>
+          ))}
+        </Warning>
+      )}
+      {all.accounts.map((part) => {
+        const a = byId.get(part.accountId);
+        return a ? <AccountGroup key={a.id} account={a} part={part} onTicket={onTicket} onModify={onModify} onReverse={onReverse} /> : null;
+      })}
     </div>
   );
 }

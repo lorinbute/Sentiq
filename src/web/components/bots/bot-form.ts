@@ -1,6 +1,6 @@
 // The bot form's state (FD-BOT §1–§6): what it starts with from the chart, and the settings it makes (or the first thing
 // wrong with them, in the form's own words). Numbers are typed as text (a comma is a decimal point) and read here.
-import { botInputSchema, DEFAULT_WEIGHTS, defaultBotName, rrText, WEIGHT_RO, type BotDetail, type BotEndAction, type BotInput, type BotMarginMode, type BotMarket, type BotStrategy, type DcaConfig, type GridConfig, type PremiumConfig, type WeightKey } from '../../../shared/bot.ts';
+import { botInputSchema, DEFAULT_VWAP_WEIGHTS, DEFAULT_WEIGHTS, defaultBotName, rrText, signalStrategy, VWAP_BOT_TFS, VWAP_WEIGHT_KEYS, WEIGHT_KEYS, WEIGHT_RO, type BotDetail, type BotEndAction, type BotInput, type BotMarginMode, type BotMarket, type BotStrategy, type DcaConfig, type GridConfig, type PremiumConfig, type ScoreKey, type VwapConfig } from '../../../shared/bot.ts';
 import type { Timeframe } from '../../../shared/time.ts';
 
 /** Where the form starts: the chart's symbol, timeframe, price and the range of its last 100 candles. */
@@ -13,7 +13,7 @@ export interface BotSeed {
   high: number | null;
 }
 
-type Text<T> = { [K in keyof T]: T[K] extends number | null ? string : T[K] extends Record<WeightKey, number> ? Record<WeightKey, string> : T[K] };
+type Text<T> = { [K in keyof T]: T[K] extends number | null ? string : T[K] extends Record<string, number> ? { [W in keyof T[K]]: string } : T[K] };
 
 export interface BotForm {
   strategy: BotStrategy;
@@ -39,10 +39,12 @@ export interface BotForm {
   grid: Text<GridConfig>;
   dca: Text<DcaConfig>;
   premium: Text<PremiumConfig>;
+  /** FD-VWAPBOT. */
+  vwap: Text<VwapConfig>;
 }
 
 /** Every strategy long (spot has nothing to sell short; Trading 212 and Alpaca go only long on shares, FD-BOT §10). */
-export const longPatch = (f: BotForm): Partial<BotForm> => ({ grid: { ...f.grid, direction: 'long' }, dca: { ...f.dca, direction: 'long' }, premium: { ...f.premium, direction: 'long' } });
+export const longPatch = (f: BotForm): Partial<BotForm> => ({ grid: { ...f.grid, direction: 'long' }, dca: { ...f.dca, direction: 'long' }, premium: { ...f.premium, direction: 'long' }, vwap: { ...f.vwap, direction: 'long' } });
 
 /**
  * Another market: spot is long only on a real account (FIX-PAPERLEV: a Paper Trading profile shorts there too); futures
@@ -102,6 +104,9 @@ export const DEFAULT_PREMIUM: PremiumConfig = {
   exitOnTpSignal: true,
   exitOnFlip: true,
   exitOnOpposite: true,
+  // FD-BOTBREAKEVEN: off; on, the stop moves to the entry once the price is 0,5% the trade's way.
+  exitAtEntry: false,
+  exitAtEntryPct: 0.5,
   longMin: 50,
   shortMax: 50,
   areaVeto: true,
@@ -112,6 +117,34 @@ export const DEFAULT_PREMIUM: PremiumConfig = {
   maxOpen: 1,
   cooldownMin: 0,
 };
+
+/**
+ * FD-VWAPBOT: the VWAP bot's start: the user's rule with the take profit at the band („VWAP”), the options off, the
+ * score and the budget as Slingshot's.
+ */
+export const DEFAULT_VWAP: VwapConfig = {
+  direction: 'long',
+  maxPerTrade: 250,
+  levels: 'vwap',
+  slPct: 1,
+  tpPct: 2,
+  afterBand: false,
+  dayTrend: false,
+  exitAtEntry: false,
+  exitAtEntryPct: 0.5,
+  longMin: 50,
+  shortMax: 50,
+  areaVeto: true,
+  newsWindowMin: 60,
+  weights: DEFAULT_VWAP_WEIGHTS,
+  ai: 'off',
+  aiFallback: 'skip',
+  maxOpen: 1,
+  cooldownMin: 0,
+};
+
+/** FD-VWAPBOT: VWAP's timeframes (1m – 4h); another one becomes 1m, where the user trades it. */
+export const vwapTf = (tf: Timeframe): Timeframe => ((VWAP_BOT_TFS as readonly string[]).includes(tf) ? tf : '1m');
 
 export const DEFAULT_DCA: DcaConfig = { direction: 'long', baseOrder: 100, safetyOrders: 4, safetyOrder: 100, volumeScale: 1.5, deviation: 1.5, stepScale: 1.2, takeProfit: 1.5, stopLoss: null, slAction: 'stop', repeat: true, maxCycles: null, cooldownMin: 0 };
 
@@ -135,7 +168,7 @@ export function initialForm(seed: BotSeed, strategy: BotStrategy): BotForm {
     accountId: null,
     market,
     symbols: [seed.symbol],
-    tf: seed.tf,
+    tf: strategy === 'vwap' ? vwapTf(seed.tf) : seed.tf,
     maxAmount: numText(strategy === 'dca' ? Math.ceil(dcaCapital) : 1000),
     // FIX-PAPERLEV: 1× on spot and shares (a Paper Trading profile shows it there); futures start at 3× (`marketPatch`).
     leverage: '1',
@@ -149,6 +182,7 @@ export function initialForm(seed: BotSeed, strategy: BotStrategy): BotForm {
     grid: text(defaultGrid(seed)),
     dca: text(DEFAULT_DCA),
     premium: text(DEFAULT_PREMIUM),
+    vwap: text(DEFAULT_VWAP),
   };
 }
 
@@ -175,6 +209,7 @@ export function formOf(input: BotInput): BotForm {
     grid: text(input.strategy === 'grid' ? input.grid : defaultGrid({ kind: 'crypto', symbol: input.symbols[0] ?? '', tf: input.tf, price: null, low: null, high: null })),
     dca: text(input.strategy === 'dca' ? input.dca : DEFAULT_DCA),
     premium: text(input.strategy === 'premium' ? input.premium : DEFAULT_PREMIUM),
+    vwap: text(input.strategy === 'vwap' ? input.vwap : DEFAULT_VWAP),
   };
 }
 
@@ -231,6 +266,7 @@ const NUMBER_FIELDS: Record<string, string> = {
   maxPerTrade: 'Suma maximă pe tranzacție',
   slPct: 'Stop loss-ul',
   tpPct: 'Take profit-ul',
+  exitAtEntryPct: 'Profitul după care iese la intrare',
   longMin: 'Scorul minim pentru long',
   shortMax: 'Scorul maxim pentru short',
   newsWindowMin: 'Minutele dinaintea știrilor economice importante',
@@ -241,7 +277,7 @@ const OPTIONAL = new Set(['stopBelow', 'stopAbove', 'trigger', 'stopLoss', 'maxC
 function numbers<T extends Record<string, unknown>>(o: Text<T>, strategy: BotStrategy, errors: string[]): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(o)) {
-    if (k === 'weights') out[k] = Object.fromEntries(Object.entries(v as Record<WeightKey, string>).map(([w, n]) => [w, field(`Ponderea „${WEIGHT_RO[w as WeightKey]}”`, n, true, errors) ?? 0]));
+    if (k === 'weights') out[k] = Object.fromEntries(Object.entries(v as Record<ScoreKey, string>).map(([w, n]) => [w, field(`Ponderea „${WEIGHT_RO[w as ScoreKey]}”`, n, true, errors) ?? 0]));
     else if (k === 'cooldownMin') out[k] = field(strategy === 'dca' ? 'Pauza între cicluri' : 'Pauza după o pierdere', v as string, true, errors);
     else if (k in NUMBER_FIELDS) out[k] = field(NUMBER_FIELDS[k] as string, v as string, !OPTIONAL.has(k), errors);
     else out[k] = v;
@@ -255,13 +291,42 @@ const keepHidden = (s: string, def: number, min: number, max: number, int = fals
   return v !== null && v >= min && v <= max && (!int || Number.isInteger(v)) ? s : numText(def);
 };
 
-/** What the form hides: the percents of "Slingshot" (FD-BOTSLRR / FD-BOTPCT), the threshold of the side the bot does not trade (FD-BOTDIR). */
+/**
+ * What the form hides: the percents of "Slingshot" (FD-BOTSLRR / FD-BOTPCT), the threshold of the side the bot does not
+ * trade (FD-BOTDIR), the percent of „Ieși la prețul de intrare” while it is off (FD-BOTBREAKEVEN).
+ */
 function shownPremium(p: Text<PremiumConfig>): Text<PremiumConfig> {
   const d = DEFAULT_PREMIUM;
   const out = { ...p };
   if (p.levels === 'slingshot') Object.assign(out, { slPct: keepHidden(p.slPct, d.slPct, 0.1, 50), tpPct: keepHidden(p.tpPct, d.tpPct, 0.1, 500) });
+  // FD-BOTBREAKEVEN: with „Ieși la prețul de intrare” off, its percent is greyed (not used).
+  if (!p.exitAtEntry) out.exitAtEntryPct = keepHidden(p.exitAtEntryPct, d.exitAtEntryPct, 0.1, 50);
   if (p.direction === 'long') out.shortMax = keepHidden(p.shortMax, d.shortMax, 0, 100, true);
   if (p.direction === 'short') out.longMin = keepHidden(p.longMin, d.longMin, 0, 100, true);
+  // FIX-AREASCORE: with „Aria trebuie să fie de acord” off, the thresholds and the weights are greyed (not used).
+  if (!p.areaVeto) {
+    Object.assign(out, { longMin: keepHidden(p.longMin, d.longMin, 0, 100, true), shortMax: keepHidden(p.shortMax, d.shortMax, 0, 100, true) });
+    out.weights = Object.fromEntries(WEIGHT_KEYS.map((k) => [k, keepHidden(p.weights[k], d.weights[k], 0, 100, true)])) as Text<PremiumConfig>['weights'];
+  }
+  return out;
+}
+
+/**
+ * FD-VWAPBOT: what the VWAP form hides: the percents with „VWAP” (the take profit's also with „Ieșire după bandă”), as
+ * Slingshot's (`shownPremium`).
+ */
+function shownVwap(p: Text<VwapConfig>): Text<VwapConfig> {
+  const d = DEFAULT_VWAP;
+  const out = { ...p };
+  if (p.levels === 'vwap') Object.assign(out, { slPct: keepHidden(p.slPct, d.slPct, 0.1, 50), tpPct: keepHidden(p.tpPct, d.tpPct, 0.1, 500) });
+  if (p.afterBand) out.tpPct = keepHidden(p.tpPct, d.tpPct, 0.1, 500);
+  if (!p.exitAtEntry) out.exitAtEntryPct = keepHidden(p.exitAtEntryPct, d.exitAtEntryPct, 0.1, 50);
+  if (p.direction === 'long') out.shortMax = keepHidden(p.shortMax, d.shortMax, 0, 100, true);
+  if (p.direction === 'short') out.longMin = keepHidden(p.longMin, d.longMin, 0, 100, true);
+  if (!p.areaVeto) {
+    Object.assign(out, { longMin: keepHidden(p.longMin, d.longMin, 0, 100, true), shortMax: keepHidden(p.shortMax, d.shortMax, 0, 100, true) });
+    out.weights = Object.fromEntries(VWAP_WEIGHT_KEYS.map((k) => [k, keepHidden(p.weights[k], d.weights[k], 0, 100, true)])) as Text<VwapConfig>['weights'];
+  }
   return out;
 }
 
@@ -280,6 +345,17 @@ export function zoneText(p: Pick<Text<PremiumConfig>, 'direction' | 'longMin' | 
   if (lo === null || hi === null) return `${both}.`;
   if (lo === hi) return `${both}: la ${lo} pot intra amândouă.`;
   return lo < hi ? `${both}: între ${lo} și ${hi} pot intra amândouă.` : `${both}: peste ${hi} și sub ${lo}, botul nu intră.`;
+}
+
+/** FIX-WEIGHTS100: the typed weights' total (percents of the score), or null while one is missing or wrong. */
+export function weightsTotal(w: Partial<Record<ScoreKey, string>>): number | null {
+  let sum = 0;
+  for (const k of 'vwap' in w ? VWAP_WEIGHT_KEYS : WEIGHT_KEYS) {
+    const v = readNum(w[k] ?? '');
+    if (v === null || !Number.isInteger(v) || v < 0 || v > 100) return null;
+    sum += v;
+  }
+  return sum;
 }
 
 /** FD-BOTPCT: the risk : reward of the typed percents („1:2”), or „—” while one is missing or wrong. */
@@ -312,7 +388,7 @@ export function toInput(f: BotForm, now = Date.now(), margined = f.market === 'f
     symbols: f.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean),
     tf: f.tf,
     // FIX-BOTBUDGET: a Slingshot bot's maximum amount is its budget.
-    maxAmount: field(f.strategy === 'premium' ? 'Bugetul botului' : (LABELS.maxAmount as string), f.maxAmount, true, errors),
+    maxAmount: field(signalStrategy(f.strategy) ? 'Bugetul botului' : (LABELS.maxAmount as string), f.maxAmount, true, errors),
     leverage: leveraged ? field(LABELS.leverage as string, f.leverage, true, errors) : 1,
     marginMode: margined ? f.marginMode : 'isolated',
     startsAt: startsAt !== null && startsAt > now ? startsAt : null,
@@ -327,7 +403,9 @@ export function toInput(f: BotForm, now = Date.now(), margined = f.market === 'f
       ? { strategy: 'grid' as const, grid: numbers<GridConfig>(f.grid, 'grid', errors) }
       : f.strategy === 'dca'
         ? { strategy: 'dca' as const, dca: numbers<DcaConfig>(f.dca, 'dca', errors) }
-        : { strategy: 'premium' as const, premium: numbers<PremiumConfig>(shownPremium(f.premium), 'premium', errors) };
+        : f.strategy === 'vwap'
+          ? { strategy: 'vwap' as const, vwap: numbers<VwapConfig>(shownVwap(f.vwap), 'vwap', errors) }
+          : { strategy: 'premium' as const, premium: numbers<PremiumConfig>(shownPremium(f.premium), 'premium', errors) };
   if (errors.length) return { input: null, error: errors[0] as string };
   const r = botInputSchema.safeParse({ ...base, ...strategy });
   if (!r.success) return { input: null, error: r.error.issues[0]?.message ?? 'Setări invalide.' };

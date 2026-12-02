@@ -2,11 +2,10 @@
 // positions, waiting orders and closed trades are in the database. Orders are checked like a platform's (the same
 // shapes: OrderPreview, ModifyPlan…), filled at the prices the charts show (prices.ts), and the waiting ones, the stop
 // losses / take profits and the liquidations are looked at every few seconds (`match`, a job). Never an order anywhere.
-import { fxCompact, fxKindOf } from '../../shared/fx.ts';
 import type { Db } from '../db/database.ts';
 import type { Logger } from '../log.ts';
 import { ValidationError } from '../settings.ts';
-import { commissionOf, commissionText, isUsdQuote, PAPER_MARKETS, paperCreateSchema, paperResetSchema, paperSettingsSchema, type CommissionType, type PaperKind } from '../../shared/paper.ts';
+import { commissionOf, commissionText, isUsdQuote, PAPER_MARKETS, PAPER_MIN_BUDGET, paperCreateSchema, paperResetSchema, paperSettingsSchema, type CommissionType, type PaperKind } from '../../shared/paper.ts';
 import type { CancelInput, ModifyPlan, ReversePlan } from '../exchange/trading/types.ts';
 import { commonChecks, fmtPlain, TradingError } from '../exchange/trading/types.ts';
 import type { AccountHistory, BalanceRow, OrderRow, Portfolio, PositionRow, TradeStats } from '../exchange/accounts.ts';
@@ -165,15 +164,16 @@ const parseOrderId = (s: string): { kind: 'order' | 'sl' | 'tp'; id: number } | 
 };
 
 /**
- * A symbol as the profile keeps it: a share without the `/USD` the pages show it with (AAPL/USD → AAPL), upper case;
- * FD-FXCOMMODITIES: a pair or a commodity of the charts in its compact form, as eToro's (EUR/USD → EURUSD, priced from
- * Twelve Data by it).
+ * A symbol as the profile keeps it: a share without the `/USD` the pages show it with (AAPL/USD → AAPL), upper case.
  */
 const ownSymbol = (market: TradeMarket | PaperMarket, symbol: string): string => {
   const s = symbol.trim().toUpperCase();
   if (market !== 'stock') return s;
-  return fxKindOf(s) ? fxCompact(s) : (s.split('/')[0] as string);
+  return s.split('/')[0] as string;
 };
+
+/** FD-PAPERBUDGET: a sum in the messages, as the pages write it (100.000,5). */
+const usd = (v: number) => new Intl.NumberFormat('ro-RO', { maximumFractionDigits: 2 }).format(v);
 
 /** What the pages call a paper symbol: a share as `AAPL`, a coin as its pair. */
 const shownSymbol = (market: PaperMarket, symbol: string) => (market === 'stock' ? `${symbol}/USD` : symbol);
@@ -245,11 +245,49 @@ export class PaperService {
     });
   }
 
-  /** The name and the commission (from the next execution). */
+  /**
+   * The name and the commission (from the next execution); FD-PAPERBUDGET: the budget, its difference added to (or taken
+   * from) the money, the positions, orders, history and bots kept. A decrease takes at most what is free, and never so
+   * much that the Cross positions would be liquidated at the price now.
+   */
   async settings(id: number, input: unknown): Promise<void> {
     const r = paperSettingsSchema.safeParse(input);
     if (!r.success) throw new ValidationError(r.error.issues.map((i) => i.message).join(' '), r.error.issues);
+    const budget = r.data.budget;
+    // The Cross positions' prices, read before the transaction (no network call while it holds the write lock).
+    const prices = new Map<string, number>();
+    let unpriced: string | null = null;
+    if (budget !== undefined) {
+      const a = await this.mustAccount(id);
+      for (const p of (await this.positions(id)).filter((x) => x.marginMode === 'cross')) {
+        if (prices.has(p.symbol)) continue;
+        const last = await this.lastOrNull(a.user_id, p.market, p.symbol);
+        if (last === null) unpriced ??= shownSymbol(p.market, p.symbol);
+        else prices.set(p.symbol, last);
+      }
+    }
     await this.db.tx(async () => {
+      if (budget !== undefined) {
+        const a = await this.mustAccount(id);
+        const delta = budget - a.budget;
+        if (delta < 0) {
+          const positions = await this.positions(id);
+          const orders = await this.orders(id);
+          const free = available(a.cash, positions, orders);
+          if (free + delta < -1e-9) {
+            if (free <= 1e-9) throw new ValidationError('Bugetul nu poate scădea acum: toți banii profilului sunt ținuți de pozițiile și ordinele deschise.');
+            const least = Math.max(PAPER_MIN_BUDGET, Math.ceil((a.budget - free) * 100 - 1e-6) / 100);
+            throw new ValidationError(`Bugetul poate scădea cel mult până la ${usd(least)} USD: restul banilor e ținut de pozițiile și ordinele deschise.`);
+          }
+          if (positions.some((p) => p.marginMode === 'cross')) {
+            if (unpriced || positions.some((p) => p.marginMode === 'cross' && !prices.has(p.symbol))) {
+              throw new ValidationError(`Prețul pentru ${unpriced ?? 'o poziție Cross'} nu se poate citi acum, iar fără el nu se poate verifica marja pozițiilor Cross. Reîncearcă.`);
+            }
+            if (crossBreached(a.cash + delta, positions, orders, prices)) throw new ValidationError('Cu bugetul nou, pozițiile Cross s-ar lichida la prețul de acum. Alege un buget mai mare.');
+          }
+        }
+        if (delta !== 0) await this.db.run('UPDATE paper_accounts SET budget = ?, cash = cash + ? WHERE account_id = ?', [budget, delta, id]);
+      }
       await this.db.run('UPDATE exchange_accounts SET label = ? WHERE id = ?', [r.data.label, id]);
       await this.db.run('UPDATE paper_accounts SET commission_type = ?, commission_value = ? WHERE account_id = ?', [r.data.commissionType, r.data.commissionValue, id]);
     });
@@ -471,7 +509,7 @@ export class PaperService {
     }
     const reserve = reserveFor({ qty, kind: t.kind as PaperOrderKind, price: t.price ?? null, triggerPrice: t.triggerPrice ?? null, leverage, reduceOnly: Boolean(t.reduceOnly) }, last, fee, opposite);
     const needs = t.kind === 'market' ? (t.reduceOnly ? 0 : (Math.max(0, qty - opposite) * last) / leverage + fee(qty * last)) : reserve;
-    if (needs > 0 && a.cash <= 0) errors.push('Banii profilului s-au terminat: resetează-l (Tranzacții → Resetează).');
+    if (needs > 0 && a.cash <= 0) errors.push('Banii profilului s-au terminat: mărește-i bugetul (Setări profil) sau resetează-l.');
     else if (needs > free + 1e-9) errors.push(`Disponibil ${digits(Math.max(0, free))} ${base.currency}; ordinul cere ${digits(needs)} ${base.currency} (cu comisionul).`);
     const value = qty * ref;
     warnings.push(`Comision: ${commissionText(a.commission_type, a.commission_value)} (≈ ${digits(fee(value))} ${base.currency}).`);
@@ -948,6 +986,9 @@ export class PaperService {
       sl: r.sl,
       tp: r.tp,
       pnl: r.pnl,
+      // FD-TRADEDETAIL: the profile's fees, entry and exit (its result is after them).
+      fee: r.fees,
+      funding: null,
       pnlPct: pnlPercent(r.pnl, r.qty, r.entry, r.leverage),
       // FIX-HISTAMOUNT: the value at entry over the trade's leverage.
       margin: marginOf(r.qty, r.entry, r.leverage),

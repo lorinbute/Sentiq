@@ -1,11 +1,13 @@
 // The trading bots' engine (FD-BOT §8, TD-BOT §4): every 30 s, on the instance that runs the jobs, each active bot of an
 // active user reads its prices, checks a real account against what it holds, exits (always), enters (only while it runs,
 // within its period), and saves what it did. One bot's failure never stops the others.
-import { fxCompact, fxKindOf } from '../../shared/fx.ts';
 import { randomUUID } from 'node:crypto';
 import { TRADING } from '../../shared/trading.ts';
-import { areaOf, botInputSchema, LIQ_SAFETY, liqDistance, liveOf, perpetualOf, reached, transitionOf, type BotEndAction, type BotEventDetail, type BotEventKind, type BotInput, type BotLevelMove, type BotMarginMode, type BotScore, type BotSide, type BotStatus, type BotTradeReason, type DcaConfig, type GridConfig, type PositionsMode, type PremiumConfig } from '../../shared/bot.ts';
+import { areaOf, botInputSchema, sameInstrument, LIQ_SAFETY, TRADE_REASON_RO, liqDistance, liveOf, perpetualOf, reached, transitionOf, type BotEndAction, type BotEventDetail, type BotEventKind, type BotInput, type BotLevelMove, type BotMarginMode, type BotScore, type BotSide, type BotStatus, type BotTradeReason, type DcaConfig, type GridConfig, type PositionsMode, type PremiumConfig, signalStrategy, type VwapConfig } from '../../shared/bot.ts';
 import { htfCandleCount, runSlingshot, type Candle, type SlingshotResult, type SlingshotSetup, type SlingshotSignal } from '../../shared/indicator/slingshot.ts';
+import { SHARE_VWAP_ZONE, UTC_ZONE } from '../../shared/indicator/vwap.ts';
+import { bandOf, runVwapStrategy, twoOpposite, vwapSlope, type VwapStrategyResult } from '../../shared/indicator/vwap-strategy.ts';
+import { regularSessionOf } from '../../shared/indicator/vwap-indicator.ts';
 import { dayKey, tfSeconds, type Timeframe } from '../../shared/time.ts';
 import type { AiService } from '../ai/service.ts';
 import type { CalendarService } from '../calendar/service.ts';
@@ -15,18 +17,20 @@ import type { TradingService } from '../exchange/trading/service.ts';
 import type { Logger } from '../log.ts';
 import { MarketError, type MarketData } from '../market/market.ts';
 import type { MarketSource } from '../market/source.ts';
-import type { StockData } from '../market/stocks.ts';
+import { BOT_WATCH_MS, type StockData } from '../market/stocks.ts';
 import type { DailySentimentService } from '../sentiment/daily.ts';
 import type { SettingsService } from '../settings.ts';
 import type { InstrumentInfo } from '../../shared/trading.ts';
 import { afterClose, dcaOver, dcaStep, dealLevels, newDca } from './dca.ts';
 import { floorToStep, RealExec, type BotOrder, type Executor, type Fill } from './exec.ts';
 import { closeAllUnits, gridMoves, gridStopped, initGrid, netUnits, startMoves, triggered, type GridMove } from './grid.ts';
-import { askAi, highImpact, readMood, readSymbolNews, type MarketMood, type SymbolNews } from './inputs.ts';
+import { askAi, highImpact, readMood, readSymbolNews, type AiAsk, type MarketMood, type SymbolNews } from './inputs.ts';
 import { barEvents, exitAt, fitFunds, fundsFor, LATE_TOLERANCE, lateSignals, levelsFor, setupFate, withMargin, setupsOn, signalFate, sizeFor, type Sized } from './premium.ts';
-import { areaAgainst, favoured, limitOf, marketScore, passes } from './score.ts';
+import { favoured, limitOf, marketScore, passes, type ScoreInputs } from './score.ts';
+import { inRegularSession, SESSION_EXIT_MS, vwapCandidates, vwapLevelsFor, vwapSessionEnd, vwapSessionKey } from './vwap.ts';
+import { nyClock } from '../market/ext-hours.ts';
 import { money, num, price, qty, signed } from './format.ts';
-import { applyLevels, basisOf, closePnl, holdsPositions, openPnl, parseState, type BotPosition, type BotState, type ClosedTrade, type DcaDeal, type GridState, type PendingOrder, type PositionSetup, type PremiumState } from './state.ts';
+import { applyLevels, basisOf, closePnl, holdsPositions, openPnl, parseState, UNSURE_WAIT_MS, type BotPosition, type BotState, type ClosedTrade, type DcaDeal, type GridState, type PendingOrder, type PositionSetup, type PremiumState } from './state.ts';
 
 const MIN = 60_000;
 /** No price for this long: a problem (FD-BOT §9). */
@@ -35,11 +39,8 @@ const NO_PRICE_MS = 10 * MIN;
 const RECONCILE_GRACE_MS = MIN;
 /** Less than this share of what the bot holds: the rest was closed outside it. */
 const RECONCILE_TOLERANCE = 0.98;
-const EXIT_FAILURES_MAX = 10;
-const NO_PRICE = 'Prețul nu se poate citi de 10 minute.';
 /** After the platform refused an entry: no new entry on that symbol for this long. */
 const ENTRY_PAUSE_MS = 5 * MIN;
-const ERRORS_MAX = 3;
 const AI_PER_DAY = 30;
 const EVENTS_KEPT = 1000;
 const PRUNE_EVERY_MS = 60 * MIN;
@@ -82,11 +83,21 @@ export interface BotCommand {
   positions?: PositionsMode;
   /** FIX-BOTDRAG: stop losses / take profits dragged on the chart, for the positions they name. */
   levels?: BotLevelMove[];
+  /** FD-CLOSEALL: positions Sentiq closed on the bot's account („Închide tot”): gone from the bot at its next look. */
+  closed?: UserClose[];
+}
+
+/** FD-CLOSEALL: a position closed from Sentiq on an account: its instrument, side, the close's price if known, and when. */
+export interface UserClose {
+  symbol: string;
+  side: BotSide;
+  price: number | null;
+  at: number;
 }
 
 /** What an order is for: applied once it went through (also after a restart, when it is sent again with its key). */
 type Purpose =
-  | { kind: 'p_open'; symbol: string; side: BotSide; sl: number; tp: number; lev: number; signalTime?: number; mm?: BotMarginMode; setup?: PositionSetup }
+  | { kind: 'p_open'; symbol: string; side: BotSide; sl: number; tp: number | null; lev: number; signalTime?: number; mm?: BotMarginMode; setup?: PositionSetup; vwapTp?: number }
   | { kind: 'p_close'; symbol: string; side: BotSide; reason: BotTradeReason }
   | { kind: 'g_moves'; moves: GridMove[]; start: boolean }
   | { kind: 'g_close'; reason: BotTradeReason; side?: BotSide }
@@ -112,6 +123,12 @@ export interface BotEngineDeps {
   uuid?: () => string;
   /** Tests: the closed bar and Slingshot on it, made by hand (as `runSlingshot` takes hand-made series). */
   bars?: (userId: number, input: BotInput, sym: string, now: number) => Promise<Bar | null>;
+  /** Tests (FD-VWAPBOT): the closed candle and the VWAP strategy on the candles given. */
+  vwapBars?: (userId: number, input: BotInput, sym: string, now: number) => Promise<VwapBar | null>;
+  /** Tests (FD-VWAPBOT): a share's close today, in New York minutes (else the market's state, else 16:00 / 13:00). */
+  closeToday?: (now: number) => number | null;
+  /** FIX-BOTWEEKDAYS, tests: whether a share trades on the day of `now` (else Monday to Friday, New York time). */
+  tradingDay?: (now: number) => boolean;
   /** FD-PUSH: after a look is saved, what it opened and closed (the bot's bell sends them to its owner's devices). */
   ran?: (row: BotRow, events: { kind: BotEventKind; symbol: string | null; message: string; detail: BotEventDetail | null }[], trades: ClosedTrade[]) => Promise<void>;
 }
@@ -120,8 +137,10 @@ export interface BotEngineDeps {
 export const ACTIVE_BOTS = `SELECT b.* FROM bots b JOIN users u ON u.id = b.user_id WHERE b.status <> N'ended' AND b.execution = N'real' AND u.disabled_at IS NULL ORDER BY b.id`;
 
 export { readPrice, readQuote, type Quote } from '../market/quote.ts';
-/** FIX-BOTPRICE: how old a share's price a bot's look may take (its look is every 30 s). */
-export const BOT_STOCK_PRICE_MS = 25_000;
+/** FIX-BOTPRICE: how old a share's price a bot's look may take (FIX-BOT5S: its look is every 5 s). */
+export const BOT_STOCK_PRICE_MS = 4_500;
+/** FIX-PRICECHECK: how far a share's eToro price may be from the market's before the market's is taken. */
+const PRICE_CHECK = 0.02;
 import { readPrice, readQuote } from '../market/quote.ts';
 
 export function parseInput(row: Pick<BotRow, 'config'>): BotInput | null {
@@ -156,6 +175,8 @@ export class BotEngine {
   readonly uuid: () => string;
   readonly instruments = new Map<string, { info: InstrumentInfo; at: number }>();
   private readonly pruned = new Map<number, number>();
+  /** FIX-BOTWATCH: the bots looking now (two looks of a bot never run together). */
+  private readonly busy = new Set<number>();
 
   constructor(deps: BotEngineDeps) {
     this.deps = deps;
@@ -174,8 +195,23 @@ export class BotEngine {
     }
   }
 
-  /** One bot (exported for the tests and for the bot just made, which looks at once). */
+  /**
+   * One bot (exported for the tests and for the bot just made, which looks at once). FIX-BOTWATCH: never two looks of a
+   * bot together, each from the bot as it is now (another look may have saved it since `run` read it).
+   */
   async look(row: BotRow, moods = new Map<string, Promise<MarketMood>>()): Promise<void> {
+    if (this.busy.has(row.id)) return;
+    this.busy.add(row.id);
+    try {
+      const current = (await this.deps.db.get<BotRow>('SELECT * FROM bots WHERE id = ?', [row.id])) ?? row;
+      if (current.status === 'ended') return;
+      await this.lookNow(current, moods);
+    } finally {
+      this.busy.delete(row.id);
+    }
+  }
+
+  private async lookNow(row: BotRow, moods: Map<string, Promise<MarketMood>>): Promise<void> {
     const run = new BotRun(this, row, moods);
     try {
       await run.go();
@@ -208,6 +244,17 @@ export interface Bar {
   low?: number;
 }
 
+/** FD-VWAPBOT: the closed candle of a VWAP bot's symbol and the strategy on its candles. */
+export interface VwapBar {
+  v: VwapStrategyResult;
+  closed: number;
+  closedTime: number;
+  close: number;
+  high: number;
+  low: number;
+  candles: readonly Candle[];
+}
+
 class BotRun {
   private readonly e: BotEngine;
   private readonly row: BotRow;
@@ -236,6 +283,10 @@ class BotRun {
   private paper = false;
   /** FIX-BOTSHORTS: what this look's entries took from the account (its portfolio is read once a look). */
   private spent = 0;
+  /** FD-CLOSEALL: the positions Sentiq closed on the account since the last look. */
+  private closedByUser: UserClose[] = [];
+  /** FIX-BOTHOURS: the symbols whose market is shut on this look: nothing is sent for them (their bars wait too). */
+  private readonly shut = new Set<string>();
 
   constructor(e: BotEngine, row: BotRow, moods: Map<string, Promise<MarketMood>>) {
     this.e = e;
@@ -254,11 +305,6 @@ class BotRun {
     return this.e.deps;
   }
 
-  /** FIX-DECIMALS: a bot on forex / commodities writes its rates with four decimals under 10 (EUR/USD 1,0845). */
-  private get fx(): boolean {
-    return this.config?.market === 'stock' && this.config.symbols.some((s) => fxKindOf(s) !== null);
-  }
-
   /** FD-PUSH: what this look opened (its notes) and closed (its trades). */
   outcome(): { events: { kind: BotEventKind; symbol: string | null; message: string; detail: BotEventDetail | null }[]; trades: ClosedTrade[] } {
     return { events: this.events, trades: this.trades };
@@ -273,20 +319,21 @@ class BotRun {
     this.reason = reason;
   }
 
-  /** The bot cannot go on by itself (also while ending: a close whose fate is unknown is not sent again blindly). */
-  private problem(message: string): void {
+  /**
+   * Something went wrong. FIX-BOTNEVERSTOP (the user: „primesc întruna erori… și asta pune botul pe pauză… botul nu
+   * trebuie să se oprească niciodată”): said in the journal (once, the same one found again is not news), nothing
+   * more is sent in this look, and the bot goes on at the next one: no „Problemă”, no „Reia” needed.
+   */
+  private problem(message: string, sym = ''): void {
     this.halted = true;
-    // Said once: the same problem found again at the next look is not news.
-    if (this.status === 'problem' && this.reason === message) return;
-    this.setStatus('problem', message);
-    this.note('problem', message);
+    this.noteOnce(sym, `problem:${message.replace(/[\d.,]+/g, '#')}`, 'problem', message);
   }
 
   unexpected(err: Error): void {
     this.st.errors += 1;
     this.d.log.warn(`bot ${this.row.id}: ${err.message}`);
-    this.note('problem', `Eroare neașteptată: ${err.message}`);
-    if (this.st.errors >= ERRORS_MAX && this.status !== 'ending' && this.status !== 'ended') this.setStatus('problem', `Eroare neașteptată, de ${ERRORS_MAX} ori la rând: ${err.message}`);
+    // FIX-BOTNEVERSTOP: said once in a row, never a stop.
+    this.noteOnce('', `unexpected:${err.message.replace(/[\d.,]+/g, '#')}`, 'problem', `Eroare neașteptată: ${err.message} Botul merge mai departe.`);
   }
 
   async go(): Promise<void> {
@@ -297,6 +344,11 @@ class BotRun {
     }
     const settings = await this.d.settings.forUser(this.row.user_id);
     this.tz = settings.timezone;
+    // FIX-BOTNEVERSTOP: a bot left in „Problemă” before (an order without an answer, prices missing, errors) goes on.
+    if (this.status === 'problem') {
+      this.setStatus('running', null);
+      this.note('info', 'Botul merge mai departe: o eroare nu-l mai oprește, doar se scrie în jurnal.');
+    }
 
     // The API's command: to end, or to forget an order after a problem (TD-BOT §1).
     const cmd = parseCommand(this.row.command);
@@ -312,6 +364,7 @@ class BotRun {
         this.st.endReason = cmd.reason ?? 'Oprit de utilizator.';
       }
       if (cmd.positions) this.st.switchMode = cmd.positions;
+      if (cmd.closed?.length) this.closedByUser = cmd.closed;
     }
     // FD-BOTEDIT: the settings of the open positions against the bot's.
     this.settle(config);
@@ -351,10 +404,15 @@ class BotRun {
       paper: this.paper,
       refs: this.st.refs,
       refsWait: this.st.refsWait,
+      found: (this.st.refsFound ??= {}),
       feePct: input.fee,
       instruments: this.e.instruments,
       now: this.e.now,
     });
+
+    // FD-CLOSEALL: the positions Sentiq closed on the account („Închide tot”) leave the bot at once, at any hour and
+    // whatever the platform still lists for a few seconds.
+    if (this.closedByUser.length) this.applyClosed(this.input as BotInput);
 
     // The period.
     if (this.status === 'scheduled') {
@@ -381,7 +439,10 @@ class BotRun {
     }
 
     // FIX-ETOROPENDING: an eToro opening refused or cancelled goes also while the market is closed (no price needed).
-    if (input.exec === 'real' && input.strategy === 'premium') await this.dropVoidOpenings();
+    if (input.exec === 'real' && signalStrategy(input.strategy)) {
+      await this.dropVoidOpenings();
+      this.takeFound();
+    }
 
     if (!(await this.readPrices(input))) return;
 
@@ -391,10 +452,12 @@ class BotRun {
       if (this.halted) return;
     }
 
-    if (input.exec === 'real') await this.reconcile(input);
+    if (input.exec === 'real') {
+      await this.checkUnsure(input);
+      await this.reconcile(input);
+      await this.cancelStray();
+    }
     if (this.halted) return;
-    // A problem sends nothing until "Reia": an order whose fate is unknown may have gone through (FD-BOT §3).
-    if (this.status === 'problem') return;
 
     this.limits(input);
     const ending = this.status === 'ending';
@@ -403,6 +466,7 @@ class BotRun {
     const entries = this.status === 'running' && this.st.dayBlocked !== day && !this.switching;
     if (input.strategy === 'grid') await this.grid(input, input.grid, entries, closing || ending);
     else if (input.strategy === 'dca') await this.dca(input, input.dca, entries, closing);
+    else if (input.strategy === 'vwap') await this.vwapRun(input, input.vwap, entries, closing);
     else await this.premium(input, input.premium, entries, closing);
     if (this.halted) return;
 
@@ -495,7 +559,7 @@ class BotRun {
    */
   private retf(input: BotInput): void {
     const ps = this.st.premium;
-    if (input.strategy !== 'premium' || !ps || ps.tf === input.tf) return;
+    if (!signalStrategy(input.strategy) || !ps || ps.tf === input.tf) return;
     const was = ps.tf;
     ps.tf = input.tf;
     // A state from before FD-BOTTF: its bars are the bot's own.
@@ -540,11 +604,13 @@ class BotRun {
     let missing = false;
     let closedMarket = false;
     const symbols = this.tracked(input);
+    this.shut.clear();
     for (const sym of symbols) {
       try {
         const p = await this.price(input, sym);
         if (p === 'closed') {
           closedMarket = true;
+          this.shut.add(sym);
           continue;
         }
         this.st.prices[sym] = { p, at: this.now };
@@ -554,23 +620,35 @@ class BotRun {
       }
     }
     if (!missing) {
-      this.st.noPriceSince = null;
-      // The prices are back: a problem that was only theirs is over by itself.
-      if (this.status === 'problem' && this.reason === NO_PRICE) {
-        this.setStatus('running', null);
-        this.note('info', 'Prețul se citește din nou: botul merge mai departe.');
+      // The prices are back: an outage said is over (a new one is said again).
+      if (this.st.noPriceSince !== null && this.st.noted[''] === 'noprice') {
+        delete this.st.noted[''];
+        this.note('info', 'Prețul se citește din nou.');
       }
+      this.st.noPriceSince = null;
       return !closedMarket || symbols.some((s) => this.fresh(s) !== null);
     }
     this.st.noPriceSince ??= this.now;
-    if (this.now - this.st.noPriceSince >= NO_PRICE_MS && this.status !== 'problem' && this.status !== 'ending') {
-      this.setStatus('problem', NO_PRICE);
-      this.note('problem', 'Prețul nu se poate citi de 10 minute: botul nu face nimic până revine.');
-    }
+    // FIX-BOTNEVERSTOP: said once, never a stop; each look tries the prices again.
+    if (this.now - this.st.noPriceSince >= NO_PRICE_MS) this.noteOnce('', 'noprice', 'info', 'Prețul nu se poate citi de 10 minute: botul nu face nimic pe simbolurile fără preț până revine, și îl citește din nou la fiecare verificare.');
     return symbols.some((s) => this.fresh(s) !== null);
   }
 
+  /**
+   * A real bot's instrument whose market is shut: a share (the bots' are US ones) on a Saturday or a Sunday, New York
+   * time. FIX-BOTWEEKDAYS (the user: „în zilele în care se face trading, adică
+   * luni–vineri, indiferent de oră, să pot să fac tranzacții pe acțiuni, și la prețurile de pre/post market”; it replaces
+   * FIX-BOTHOURS, the regular session only): Monday to Friday at every hour; the platform decides the execution (one
+   * left pending is followed, FIX-ETOROPENDING).
+   */
+  private async marketShut(_sym: string): Promise<boolean> {
+    return !(this.d.tradingDay ?? nyWeekday)(this.now);
+  }
+
   private async price(input: BotInput, sym: string): Promise<number | 'closed'> {
+    // A real bot's market shut (a share's weekend): it sends nothing (no entry, no exit) and decides again when
+    // it opens (a late entry if the signal still holds).
+    if (input.market === 'stock' && !this.paper && (await this.marketShut(sym))) return 'closed';
     // FIX-BOT24 (the user: „botul rulează 24 din 24”; eToro trades 24/5, and a share may be of any exchange): a real bot
     // on eToro runs at every hour, at eToro's own price of the instrument; eToro decides whether an order executes (one
     // left pending is followed, FIX-ETOROPENDING). Without eToro's price: the last one known (Nasdaq), at any hour.
@@ -579,10 +657,23 @@ class BotRun {
         this.d.log.warn(`bot ${this.row.id} eToro price ${sym}: ${(err as Error).message}`);
         return null;
       });
-      if (p !== null && p > 0) return p;
+      // FIX-PRICECHECK (the user: „tranzacții care nu par reale ca valoare… −56%”: TSLA's eToro price was once 345,82 for a
+      // market at ~388, 0,889 of it, the dollar in euro; the bot took it as its stop loss reached, closed the position and
+      // booked −45): a share's eToro price is checked against the market's (CNBC, free); more than `PRICE_CHECK` apart,
+      // the market's is taken and said once.
+      const market = await readPrice(this.d, this.row.user_id, input.market, sym, false, BOT_STOCK_PRICE_MS, 'bot').catch(() => null);
+      const ref = typeof market === 'number' && market > 0 ? market : null;
+      if (p !== null && p > 0) {
+        if (ref === null || Math.abs(p / ref - 1) <= PRICE_CHECK) return p;
+        this.noteOnce(sym, 'pricecheck', 'info', `eToro a dat pentru ${sym} ${fmtP(p)}, departe de prețul pieței (${fmtP(ref)}): botul folosește prețul pieței până când cele două se potrivesc din nou.`);
+        return ref;
+      }
+      if (ref !== null) return ref;
       return readPrice(this.d, this.row.user_id, input.market, sym, false, BOT_STOCK_PRICE_MS, 'bot');
     }
-    // FIX-BOTPRICE: a share's price at most 25 s old (Nasdaq, free), so a stop loss or take profit is seen within a look.
+    // FIX-BOTPRICE: a share's price at most 25 s old, so a stop loss or take profit is seen within a look. FD-EXTHOURS,
+    // FIX-BOTWEEKDAYS: while it has a live one, the pre-market's, the session's or the after-hours' (04:00–20:00 New
+    // York); at night none, so nothing is sent (Trading 212 and Alpaca have no price of their own here).
     return readPrice(this.d, this.row.user_id, input.market, sym, true, BOT_STOCK_PRICE_MS, 'bot');
   }
 
@@ -611,6 +702,57 @@ class BotRun {
     return this.finish(await this.exec.order(o, key, ready), purpose, o);
   }
 
+  /**
+   * FIX-BOTUNSURE (the user: „adaugă verificare ulterioară dacă a ajuns ordinul… de ce nu verifici ulterior?”): the
+   * platform did not answer the order (a timeout). The bot does not stop: it notes it and looks for it on the account
+   * at the next looks (`checkUnsure`, `external`): an exit whose position is gone is booked with its reason; a
+   * Slingshot opening on futures that shows is the bot's. No answer either way within `UNSURE_WAIT_MS`: an exit is sent
+   * again (by the next look's rules), an opening is let go. eToro's openings are found by their position (exec).
+   */
+  private unsure(purpose: Purpose, o: BotOrder, message: string): void {
+    this.st.pending = null;
+    // Not reconciled at once (the order may still be on its way), no new entry on the symbol meanwhile.
+    this.st.lastOrderAt[o.symbol] = this.now;
+    this.st.entryPause[o.symbol] = this.now + UNSURE_WAIT_MS;
+    const at = hm(this.now);
+    if (purpose.kind === 'p_close' || purpose.kind === 'd_close' || purpose.kind === 'g_close') {
+      const side: BotSide = o.side === 'sell' ? 'long' : 'short';
+      (this.st.unsure ??= {})[o.symbol] = { side, qty: o.qty, price: o.price, at: this.now, reason: purpose.reason };
+      this.note('order', `Platforma n-a răspuns la ieșirea de la ${at} UTC (${message.replace(/\.$/, '')}). Botul verifică pozițiile contului: dacă poziția s-a închis, o trece cu motivul ieșirii; dacă e tot deschisă, trimite din nou ieșirea.`, o.symbol);
+      return;
+    }
+    if (purpose.kind === 'p_open' && this.input?.market === 'futures') {
+      (this.st.unsure ??= {})[o.symbol] = { side: purpose.side, qty: o.qty, price: o.price, at: this.now, purpose, fee: (o.qty * o.price * (this.input?.fee ?? 0)) / 100 };
+      this.note('order', `Platforma n-a răspuns la intrarea de la ${at} UTC (${message.replace(/\.$/, '')}). Botul verifică pozițiile contului ${UNSURE_WAIT_MS / MIN} minute: dacă apare poziția, e a botului.`, o.symbol);
+      return;
+    }
+    this.note('order', `Platforma n-a răspuns la ordinul de la ${at} UTC (${message.replace(/\.$/, '')}). Botul merge mai departe; dacă ordinul a ajuns, poziția apare în Tranzacții.`, o.symbol);
+  }
+
+  /** FIX-BOTUNSURE: a Slingshot opening on futures the platform did not answer: the bot's once the account shows it. */
+  private async checkUnsure(input: BotInput): Promise<void> {
+    const all = this.st.unsure;
+    if (!all) return;
+    for (const [sym, u] of Object.entries(all)) {
+      const late = this.now - u.at >= UNSURE_WAIT_MS;
+      if (u.purpose) {
+        const purpose = u.purpose as Purpose;
+        const h = await this.holdings(input, sym);
+        if (h !== null && h[u.side] >= u.qty * RECONCILE_TOLERANCE) {
+          delete all[sym];
+          this.apply(purpose, { qty: u.qty, price: u.price, fee: u.fee ?? 0 });
+          this.st.lastOrderAt[sym] = this.now;
+          delete this.st.entryPause[sym];
+          this.note('enter', `Intrarea ${u.side.toUpperCase()} de la ${hm(u.at)} UTC a ajuns: poziția e în cont și e a botului.`, sym, { side: u.side, price: u.price });
+        } else if (late) {
+          delete all[sym];
+          this.note('order', `Intrarea ${u.side.toUpperCase()} de la ${hm(u.at)} UTC nu a ajuns: nicio poziție după ${UNSURE_WAIT_MS / MIN} minute.`, sym);
+        }
+      } else if (late) delete all[sym];
+    }
+    if (!Object.keys(all).length) delete this.st.unsure;
+  }
+
   private async resend(p: Pending): Promise<void> {
     if (!this.exec) return;
     const price = this.fresh(p.symbol) ?? p.price;
@@ -623,6 +765,8 @@ class BotRun {
     if (r.ok) {
       this.st.pending = null;
       this.st.lastOrderAt[o.symbol] = this.now;
+      // FIX-BOTUNSURE: an exit sent again went through: the one not answered is done with.
+      if (o.reduce && this.st.unsure?.[o.symbol] && !this.st.unsure[o.symbol]?.purpose) delete this.st.unsure[o.symbol];
       if (o.reduce) this.st.exitFailures = 0;
       this.apply(purpose, r.fill);
       return true;
@@ -635,10 +779,12 @@ class BotRun {
         return false;
       case 'refused':
         this.st.pending = null;
+        // FIX-BOTSTRAY: eToro said no; if it keeps the order waiting all the same, the next looks cancel it.
+        if (r.orderId && !exit) (this.st.refusedOrders ??= {})[r.orderId] = { symbol: o.symbol, at: this.now };
         if (exit) {
           this.st.exitFailures += 1;
-          this.note('order', `Ieșirea a fost refuzată: ${r.message}`, o.symbol);
-          if (this.st.exitFailures >= EXIT_FAILURES_MAX) this.problem(`Ieșirea a fost refuzată de ${EXIT_FAILURES_MAX} ori la rând: ${r.message}`);
+          // FIX-BOTNEVERSTOP: tried again at every look, said once (no stop after 10).
+          this.noteOnce(o.symbol, `exitrefused:${r.message.replace(/[\d.,]+/g, '#')}`, 'order', `Ieșirea a fost refuzată: ${r.message} Botul o încearcă din nou la fiecare verificare.`);
         } else {
           // No new entry on the symbol for a while (the same refusal every 30 s says nothing new), said once.
           this.st.entryPause[o.symbol] = this.now + ENTRY_PAUSE_MS;
@@ -650,9 +796,15 @@ class BotRun {
         this.end('Contul a fost șters: pozițiile rămân pe platformă.', null);
         this.halted = true;
         return false;
+      case 'unknown':
+        this.unsure(purpose, o, r.message);
+        return false;
       default:
+        // FIX-BOTNEVERSTOP: as a refusal (an exit tried again at every look, an entry a few minutes later), said once.
         this.st.pending = null;
-        this.problem(`${r.message} Verifică pozițiile în Tranzacții, apoi apasă „Reia”.`);
+        if (exit) this.st.exitFailures += 1;
+        else this.st.entryPause[o.symbol] = this.now + ENTRY_PAUSE_MS;
+        this.problem(`${exit ? 'Ieșirea' : 'Ordinul'} n-a mers: ${r.message} Botul ${exit ? 'o încearcă din nou la fiecare verificare' : `mai încearcă peste ${ENTRY_PAUSE_MS / MIN} minute`}.`, o.symbol);
         return false;
     }
   }
@@ -676,6 +828,7 @@ class BotRun {
           signalTime: purpose.signalTime,
           ...(purpose.mm ? { mm: purpose.mm } : {}),
           ...(purpose.setup ? { setup: purpose.setup } : {}),
+          ...(purpose.vwapTp !== undefined ? { vwapTp: purpose.vwapTp } : {}),
         };
         ps.positions.push(pos);
         if (purpose.setup) ((ps.setupTaken ??= {})[purpose.symbol] ??= {})[purpose.side] = purpose.setup.start;
@@ -690,7 +843,13 @@ class BotRun {
         ps.positions.splice(i, 1);
         const pnl = this.closeTrade(pos.symbol, pos.side, pos.qty, pos.entry, fill.price, pos.fees, fill.fee, pos.openedAt, purpose.reason, { lev: pos.lev, sl: pos.sl, tp: pos.tp });
         ps.recent = [...(ps.recent ?? []), pos.margin > 0 ? (pnl / pos.margin) * 100 : 0].slice(-5);
-        if (pnl < 0 && this.input?.strategy === 'premium' && this.input.premium.cooldownMin > 0) ps.cooldownUntil = this.now + this.input.premium.cooldownMin * MIN;
+        // FIX-PAUSESYMBOL (the user: „ce legătură are o pierdere pentru un simbol cu restul?”): the pause is the symbol's.
+        const cooldown = this.input?.strategy === 'premium' ? this.input.premium.cooldownMin : this.input?.strategy === 'vwap' ? this.input.vwap.cooldownMin : 0;
+        if (pnl < 0 && cooldown > 0) {
+          const pauses = (ps.cooldown ??= {});
+          for (const [sym, until] of Object.entries(pauses)) if (until <= this.now) delete pauses[sym];
+          pauses[pos.symbol] = this.now + cooldown * MIN;
+        }
         return;
       }
       case 'g_moves': {
@@ -899,8 +1058,7 @@ class BotRun {
       return sides(pf.positions.filter((p) => p.symbol === (input.market === 'futures' ? perpetualOf(sym) : sym)));
     }
     if (pf.errors.balances || pf.stale.balances) return null;
-    // FD-FXCOMMODITIES: an account keeps a pair or a commodity in its compact form (EUR/USD → EURUSD, as eToro).
-    const asset = input.market === 'stock' ? fxCompact(sym) : sym.split('/')[0];
+    const asset = sym.split('/')[0];
     const held = pf.balances.filter((b) => b.asset === asset).reduce((a, b) => a + b.total, 0);
     if (input.market === 'spot') return { long: held, short: 0 };
     if (pf.errors.positions || pf.stale.positions) return null;
@@ -945,10 +1103,66 @@ class BotRun {
     }
   }
 
+  /**
+   * FIX-BOTSTRAY (the user: „botul a deschis 2 tranzacții fără cash disponibil și sunt în așteptare… nu se pot anula din
+   * eToro… trebuia tu să le anulezi”: AAPL and SNDK answered „insufficient funds” and kept waiting at eToro): an opening
+   * eToro answered "refused" that its orders still list waiting is cancelled by the bot, and said. After a day, forgotten.
+   */
+  private async cancelStray(): Promise<void> {
+    const refused = this.st.refusedOrders;
+    if (!refused || !(this.exec instanceof RealExec && this.exec.etoro)) return;
+    for (const [id, r] of Object.entries(refused)) if (this.now - r.at > 86_400_000) delete refused[id];
+    if (!Object.keys(refused).length) {
+      delete this.st.refusedOrders;
+      return;
+    }
+    const pf = await this.account();
+    if (!pf) return;
+    for (const o of pf.orders) {
+      const r = refused[o.id];
+      if (!r || o.cancellable === false) continue;
+      try {
+        await this.exec.cancelStray(o.id, r.symbol);
+        delete refused[o.id];
+        this.note('order', `eToro refuzase intrarea de la ${hm(r.at)} UTC, dar o ținea în așteptare (ordinul ${o.id}): botul a anulat-o.`, r.symbol);
+      } catch (err) {
+        this.noteOnce(r.symbol, `stray:${o.id}`, 'order', `Ordinul ${o.id}, refuzat de eToro dar ținut în așteptare, nu s-a putut anula: ${(err as Error).message} Botul încearcă din nou.`);
+      }
+    }
+  }
+
+  /**
+   * FIX-ETOROUNITS (AMD, 23 Nov 2026: the bot noted 0,982, eToro opened 0,929 units; the difference seemed closed
+   * outside the bot): an eToro opening found takes the units and the price eToro really opened it with.
+   */
+  private takeFound(): void {
+    const found = this.st.refsFound;
+    const ps = this.st.premium;
+    if (!found || !ps) return;
+    for (const [sym, f] of Object.entries(found)) {
+      delete found[sym];
+      const pos = ps.positions.filter((p) => p.symbol === sym && p.side === f.side).reduce<BotPosition | null>((a, p) => (!a || p.openedAt > a.openedAt ? p : a), null);
+      if (!pos) continue;
+      const entry = f.openRate !== null && f.openRate > 0 ? f.openRate : pos.entry;
+      const same = Math.abs(f.units / pos.qty - 1) < 0.001 && Math.abs(entry / pos.entry - 1) < 0.0005;
+      const was = { qty: pos.qty, entry: pos.entry };
+      if (!same) {
+        pos.fees *= f.units / pos.qty;
+        pos.qty = f.units;
+        pos.entry = entry;
+        pos.margin = (pos.qty * pos.entry) / pos.lev;
+      }
+      // FIX-PUSHREAL: the position as eToro opened it, told (the entry's notification waited for it).
+      const cur = this.currencyOf(this.input as BotInput, sym);
+      const told = `${pos.side.toUpperCase()} deschis la eToro: ${fmtQ(pos.qty)} unități la ${fmtP(pos.entry)}, suma ${money(pos.margin, cur)} ${cur}${pos.lev > 1 ? ` (${pos.lev}×)` : ''}`;
+      this.note('info', same ? `${told}.` : `${told}; botul notase ${fmtQ(was.qty)} la ${fmtP(was.entry)} (eToro a deschis altfel, de obicei din lipsă de bani liberi în cont): botul le ia pe acestea.`, sym, { side: pos.side, price: pos.entry, qty: pos.qty, leverage: pos.lev, margin: pos.margin, opened: true });
+    }
+  }
+
   /** A position of the bot that is no longer on the account was closed outside it (FD-BOT §8). */
   private async reconcile(input: BotInput): Promise<void> {
     const recent = (sym: string) => this.now - (this.st.lastOrderAt[sym] ?? 0) < RECONCILE_GRACE_MS;
-    if (input.strategy === 'premium') {
+    if (signalStrategy(input.strategy)) {
       const ps = this.st.premium;
       for (const pos of [...(ps?.positions ?? [])]) {
         if (recent(pos.symbol)) continue;
@@ -995,16 +1209,56 @@ class BotRun {
     const h = { long: longHeld, short: shortHeld };
     // One-way futures net the two sides: there only the side the grid holds is compared.
     const ok = this.oneWay(input) ? (want.long >= want.short ? h.long >= (want.long - want.short) * RECONCILE_TOLERANCE : h.short >= (want.short - want.long) * RECONCILE_TOLERANCE) : h.long >= want.long * RECONCILE_TOLERANCE && h.short >= want.short * RECONCILE_TOLERANCE;
-    if (!ok) this.problem('Poziția grilei s-a schimbat în afara botului (închisă de mână, lichidată). Verifică în Tranzacții, apoi oprește sau reia botul.');
+    if (!ok) this.problem('Poziția grilei s-a schimbat în afara botului (închisă de mână, lichidată). Verifică în Tranzacții; grila merge mai departe cu ce are.', sym);
+  }
+
+  /**
+   * FD-CLOSEALL: what Sentiq closed on the account („Închide tot”): each of the bot's positions on that instrument and
+   * side, opened before the close, booked closed at the close's price (else the last known) and gone. A grid is one
+   * position over several intervals: the reconciling tells it (a problem) when the account no longer holds it.
+   */
+  private applyClosed(input: BotInput): void {
+    for (const c of this.closedByUser) {
+      if (signalStrategy(input.strategy)) {
+        const ps = this.st.premium;
+        for (const pos of [...(ps?.positions ?? [])]) {
+          if (pos.side !== c.side || pos.openedAt > c.at || !sameInstrument(pos.symbol, c.symbol, areaOf(input.market))) continue;
+          const price = c.price ?? this.st.prices[pos.symbol]?.p ?? pos.entry;
+          this.closeTrade(pos.symbol, pos.side, pos.qty, pos.entry, price, pos.fees, 0, pos.openedAt, 'external', { lev: pos.lev, sl: pos.sl, tp: pos.tp });
+          ps!.positions.splice(ps!.positions.indexOf(pos), 1);
+          this.note('exit', `Poziția ${pos.side} a fost închisă din Sentiq („Închide tot”). Socotită închisă la ${fmtP(price)}.`, pos.symbol);
+        }
+      } else if (input.strategy === 'dca') {
+        const ds = this.st.dca;
+        const deal = ds?.deal;
+        const sym = input.symbols[0] as string;
+        if (!ds || !deal || deal.side !== c.side || deal.openedAt > c.at || !sameInstrument(sym, c.symbol, areaOf(input.market))) continue;
+        const entry = deal.cost / deal.qty;
+        const price = c.price ?? this.st.prices[sym]?.p ?? entry;
+        this.closeTrade(sym, deal.side, deal.qty, entry, price, deal.fees, 0, deal.openedAt, 'external', this.dcaLevels(deal));
+        this.st.dca = afterClose(input.dca, ds, 'other', this.now);
+        this.note('exit', `Ciclul ${deal.side} a fost închis din Sentiq („Închide tot”). Socotit închis la ${fmtP(price)}.`, sym);
+      }
+    }
+    this.closedByUser = [];
   }
 
   /** Books the part closed outside the bot at the price now. */
   private external(sym: string, side: BotSide, qty: number, left: number, entry: number, fees: number, openedAt: number, levels: Levels, update: () => void): void {
-    const price = this.fresh(sym) ?? this.st.prices[sym]?.p ?? entry;
+    // FIX-BOTUNSURE: an exit the platform did not answer did go through: booked with its reason, at the price it left at.
+    const u = this.st.unsure?.[sym];
+    const mine = u && !u.purpose && u.reason && u.side === side && this.now - u.at < UNSURE_WAIT_MS ? u : null;
+    const price = mine ? mine.price : (this.fresh(sym) ?? this.st.prices[sym]?.p ?? entry);
     const gone = qty - Math.max(0, left);
-    this.closeTrade(sym, side, gone, entry, price, fees * (gone / qty), 0, openedAt, 'external', levels);
+    const exitFee = mine ? (gone * price * (this.input?.fee ?? 0)) / 100 : 0;
+    this.closeTrade(sym, side, gone, entry, price, fees * (gone / qty), exitFee, openedAt, mine?.reason ?? 'external', levels);
     update();
-    this.note('exit', `${left > 0 ? 'O parte din poziție' : 'Poziția'} ${side} nu mai e în cont (închisă din afara botului: de mână, de platformă sau lichidată). Socotită închisă la ${fmtP(price, this.fx)}.`, sym);
+    if (mine) {
+      delete this.st.unsure![sym];
+      this.note('exit', `Ieșirea de la ${hm(mine.at)} UTC a ajuns: poziția ${side} s-a închis (${TRADE_REASON_RO[mine.reason as BotTradeReason]}), socotită la ${fmtP(price)}.`, sym, { side, price });
+      return;
+    }
+    this.note('exit', `${left > 0 ? 'O parte din poziție' : 'Poziția'} ${side} nu mai e în cont (închisă din afara botului: de mână, de platformă sau lichidată). Socotită închisă la ${fmtP(price)}.`, sym);
   }
 
   /** A futures position on a symbol where the bot holds nothing (one-way: the bot would mix with it). */
@@ -1031,7 +1285,7 @@ class BotRun {
     const order = (units: number): BotOrder => ({ symbol: sym, side: units > 0 ? 'buy' : 'sell', qty: Math.abs(units) * (this.st.grid?.qty ?? 0), reduce: false, lev: this.st.grid?.lev ?? input.leverage, price: p, ...(this.st.grid?.mm ? { mm: this.st.grid.mm } : {}) });
     if (!this.st.grid) this.st.grid = await this.stepped(initGrid(cfg, input.maxAmount, input.leverage, p, this.st.refPrice, this.marginOf(input)), sym);
     let g = this.st.grid;
-    if (!(g.qty > 0)) return this.problem('Cantitatea pe interval e sub pasul platformei: grila nu poate porni. Fă una nouă cu mai puține grile sau o sumă mai mare („Duplică”).');
+    if (!(g.qty > 0)) return this.problem('Cantitatea pe interval e sub pasul platformei: grila nu poate porni. Fă una nouă cu mai puține grile sau o sumă mai mare („Duplică”).', sym);
 
     const closeAll = async (reason: BotTradeReason): Promise<boolean> => {
       if (this.separateGrids()) {
@@ -1058,7 +1312,7 @@ class BotRun {
       if (await closeAll('grid_stop')) {
         this.setStatus('ending', null);
         this.st.endAction = 'close';
-        this.st.endReason = stopped === 'below' ? `Prețul a coborât la „Oprește sub” (${fmtP(cfg.stopBelow as number, this.fx)}).` : `Prețul a urcat la „Oprește peste” (${fmtP(cfg.stopAbove as number, this.fx)}).`;
+        this.st.endReason = stopped === 'below' ? `Prețul a coborât la „Oprește sub” (${fmtP(cfg.stopBelow as number)}).` : `Prețul a urcat la „Oprește peste” (${fmtP(cfg.stopAbove as number)}).`;
         this.note('exit', this.st.endReason, sym);
       }
       return;
@@ -1066,7 +1320,7 @@ class BotRun {
     if (g.waiting) {
       if (!triggered(g, p)) return;
       this.st.grid = g = await this.stepped(initGrid({ ...cfg, trigger: null }, input.maxAmount, input.leverage, p, p, this.marginOf(input)), sym);
-      this.note('info', `Prețul de pornire (${fmtP(cfg.trigger as number, this.fx)}) a fost atins.`, sym);
+      this.note('info', `Prețul de pornire (${fmtP(cfg.trigger as number)}) a fost atins.`, sym);
     }
     if (!g.started) {
       if (!entries) return;
@@ -1074,10 +1328,10 @@ class BotRun {
       const moves = startMoves(cfg.direction, g, p);
       if (!moves.length) {
         g.started = true;
-        this.note('info', `Grila a pornit la ${fmtP(p, this.fx)}: ${g.slots.length} intervale, ${fmtQ(g.qty)} pe interval, nimic de cumpărat la pornire.`, sym);
+        this.note('info', `Grila a pornit la ${fmtP(p)}: ${g.slots.length} intervale, ${fmtQ(g.qty)} pe interval, nimic de cumpărat la pornire.`, sym);
         return;
       }
-      if (await this.moveGrid(input, cfg, g, moves, p, true)) this.note('enter', `Grila a pornit la ${fmtP(p, this.fx)}: ${moves.length} ${moves.length === 1 ? 'interval umplut' : 'intervale umplute'} la piață, ${fmtQ(g.qty)} pe interval.`, sym, { price: p, qty: g.qty * moves.length });
+      if (await this.moveGrid(input, cfg, g, moves, p, true)) this.note('enter', `Grila a pornit la ${fmtP(p)}: ${moves.length} ${moves.length === 1 ? 'interval umplut' : 'intervale umplute'} la piață, ${fmtQ(g.qty)} pe interval.`, sym, { price: p, qty: g.qty * moves.length });
       return;
     }
     // In a pause, only the grids that empty move (FD-BOT §3).
@@ -1087,7 +1341,7 @@ class BotRun {
     const closes = moves.filter((m) => !m.open).length;
     const opens = moves.length - closes;
     const ok = units === 0 && !this.separateGrids() ? (this.apply({ kind: 'g_moves', moves, start: false }, { qty: 0, price: p, fee: 0 }), true) : await this.moveGrid(input, cfg, g, moves, p, false);
-    if (ok) this.note(closes ? 'exit' : 'enter', `Grila la ${fmtP(p, this.fx)}: ${[opens ? `${opens} ${opens === 1 ? 'interval umplut' : 'intervale umplute'}` : '', closes ? `${closes} ${closes === 1 ? 'interval golit' : 'intervale golite'}` : ''].filter(Boolean).join(', ')}.`, sym, { price: p });
+    if (ok) this.note(closes ? 'exit' : 'enter', `Grila la ${fmtP(p)}: ${[opens ? `${opens} ${opens === 1 ? 'interval umplut' : 'intervale umplute'}` : '', closes ? `${closes} ${closes === 1 ? 'interval golit' : 'intervale golite'}` : ''].filter(Boolean).join(', ')}.`, sym, { price: p });
   }
 
   /** eToro keeps every position apart: a grid's moves go as separate orders (opens, closes, each side), never netted. */
@@ -1166,7 +1420,7 @@ class BotRun {
       // this base price.
       const sl = cfg.stopLoss === null ? null : cfg.direction === 'short' ? p * (1 + cfg.stopLoss / 100) : lev > 1 ? p * (1 - cfg.stopLoss / 100) : null;
       if (await this.send({ symbol: sym, side: buy, qty: (action.margin * lev) / p, reduce: false, lev, price: p, sl, ...withMm }, { kind: 'd_open', margin: action.margin, lev, ...withMm }))
-        this.note('enter', `Ciclul ${ds.cycle} a pornit: ordinul de bază la ${fmtP(p, this.fx)}.`, sym, { side: cfg.direction, price: p });
+        this.note('enter', `Ciclul ${ds.cycle} a pornit: ordinul de bază la ${fmtP(p)}.`, sym, { side: cfg.direction, price: p });
       return;
     }
     if (action.kind === 'add') {
@@ -1174,7 +1428,7 @@ class BotRun {
       if (this.entryPaused(sym)) return;
       const sl = ds.deal && (side === 'short' || lev > 1) ? dealLevels(cfg, ds.deal).sl : null;
       if (await this.send({ symbol: sym, side: buy, qty: (action.margin * lev) / p, reduce: false, lev, price: p, sl, ...withMm }, { kind: 'd_add', ks: action.ks, margin: action.margin }))
-        this.note('enter', `${action.ks.length === 1 ? `Ordinul de siguranță ${action.ks[0]}` : `Ordinele de siguranță ${action.ks.join(', ')}`} la ${fmtP(p, this.fx)}.`, sym, { side, price: p });
+        this.note('enter', `${action.ks.length === 1 ? `Ordinul de siguranță ${action.ks[0]}` : `Ordinele de siguranță ${action.ks.join(', ')}`} la ${fmtP(p)}.`, sym, { side, price: p });
       return;
     }
     const deal = ds.deal;
@@ -1183,7 +1437,7 @@ class BotRun {
     if (await this.send({ symbol: sym, side: sell, qty: deal.qty, reduce: true, lev, price: p, ...withMm }, { kind: 'd_close', reason: action.reason })) {
       const pnl = this.st.realized - pnlBefore;
       const stops = !this.switching && this.st.dca?.done && action.reason === 'sl' && cfg.slAction === 'stop';
-      this.note('exit', `${action.reason === 'tp' ? 'Take profit' : 'Stop loss'} la ${fmtP(p, this.fx)}: ciclul ${ds.cycle} s-a închis cu ${fmtSigned(pnl)}.${stops ? ' Botul se oprește (acțiunea la stop loss).' : ''}`, sym, { side, price: p, pnl });
+      this.note('exit', `${action.reason === 'tp' ? 'Take profit' : 'Stop loss'} la ${fmtP(p)}: ciclul ${ds.cycle} s-a închis cu ${fmtSigned(pnl)}.${stops ? ' Botul se oprește (acțiunea la stop loss).' : ''}`, sym, { side, price: p, pnl });
       if (this.st.dca?.done && !this.st.dca.deal && !this.switching) {
         this.setStatus('ending', null);
         this.st.endAction = 'close';
@@ -1203,7 +1457,7 @@ class BotRun {
       const ok = await this.send(closeOrder(pos, price), { kind: 'p_close', symbol: pos.symbol, side: pos.side, reason });
       if (ok) {
         const pnl = this.st.realized - before;
-        this.note('exit', `${why} Poziția ${pos.side} închisă la ${fmtP(price, this.fx)} cu ${fmtSigned(pnl)}.`, pos.symbol, { side: pos.side, price, pnl });
+        this.note('exit', `${why} Poziția ${pos.side} închisă la ${fmtP(price)} cu ${fmtSigned(pnl)}.`, pos.symbol, { side: pos.side, price, pnl });
       }
       return ok;
     };
@@ -1218,12 +1472,15 @@ class BotRun {
       return;
     }
 
-    // Exits at the price now: the stop loss, the take profit.
+    // Exits at the price now: the stop loss (FD-BOTBREAKEVEN: the one moved to the entry, its own reason), the take
+    // profit; then, with "Ieși la prețul de intrare", the stop of a position gone far enough its way moves to the entry.
     for (const pos of [...ps.positions]) {
       const p = this.fresh(pos.symbol);
       if (p === null) continue;
       const hit = exitAt(pos, p);
-      if (hit) await close(pos, hit, p, hit === 'sl' ? `Stop loss atins (${fmtP(pos.sl as number, this.fx)}).${atV1(pos)}` : `Take profit atins (${fmtP(pos.tp as number, this.fx)}).`);
+      if (hit === 'sl' && atEntryStop(pos)) await close(pos, 'breakeven', p, `Prețul a revenit la intrare (${fmtP(pos.entry)}).`);
+      else if (hit) await close(pos, hit, p, hit === 'sl' ? `Stop loss atins (${fmtP(pos.sl as number)}).${atV1(pos)}` : `Take profit atins (${fmtP(pos.tp as number)}).`);
+      else if (cfg.exitAtEntry) this.toEntry(pos, cfg, p);
       if (this.halted) return;
     }
 
@@ -1233,10 +1490,17 @@ class BotRun {
     const symbols = this.tracked(input);
     for (const sym of symbols) {
       if (this.halted) return;
+      // FIX-BOTHOURS: its market shut (another symbol's open): its bars wait for the open, nothing is sent for it.
+      if (this.shut.has(sym)) continue;
       if (this.now < (ps.nextRead[sym] ?? 0)) continue;
+      // FIX-BOT5S (the user: „vreau ca botul să aibă date să acționeze o dată la 5 secunde”): a symbol whose next bar
+      // has closed by the clock (not seen yet) is read at every look, its candles at most `BOT_WATCH_MS` old (as often
+      // as the Twelve Data plan lets the bots: `pace`); the others once a minute (FIX-LATEENTRY).
+      const awaited = ps.lastBar[sym];
+      const due = awaited !== undefined && this.now >= awaited + 2 * tfMs;
       let bar: Bar | null;
       try {
-        bar = await this.bar(input, sym);
+        bar = await this.bar(input, sym, due ? BOT_WATCH_MS - 500 : undefined);
       } catch (err) {
         this.noteOnce(sym, `read:${(err as Error).message}`, 'info', `Lumânările nu se pot citi: ${(err as Error).message}`);
         ps.nextRead[sym] = this.now + MIN;
@@ -1248,9 +1512,11 @@ class BotRun {
       }
       const seen = ps.lastBar[sym];
       // FIX-LATEENTRY (the user: „5 minute de așteptare pentru a verifica lumânările unui simbol e foarte mult. Mută la
-      // 1 minut”): every symbol read again each minute, whatever the timeframe; a bar Twelve Data has not published yet
-      // is caught a minute later, not a timeframe later.
-      ps.nextRead[sym] = this.now + MIN;
+      // 1 minut”): every symbol read again each minute, whatever the timeframe. FIX-BOT5S: from the moment its next bar
+      // closes, at every look (`pace`) until it shows.
+      const last = seen === undefined || bar.closedTime > seen ? bar.closedTime : seen;
+      const dueAt = last + 2 * tfMs;
+      ps.nextRead[sym] = dueAt <= this.now ? this.now + this.pace(input, symbols.length) : Math.min(this.now + MIN, dueAt);
       if (seen === undefined || bar.closedTime <= seen) {
         // The first look (FD-BOT §9: no bar of before the start is taken as new) or no new bar: only a signal still
         // active whose price is still good (FIX-LATEENTRY).
@@ -1265,7 +1531,227 @@ class BotRun {
     // What was kept for a symbol the bot no longer looks at.
     const kept = new Set(symbols);
     for (const marks of [ps.lastBar, ps.nextRead, this.st.noted, this.st.entryPause]) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
-    for (const marks of [ps.aiNo, ps.setupTaken, ps.signalTaken, ps.signalAiNo]) if (marks) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
+    for (const marks of [ps.aiNo, ps.setupTaken, ps.signalTaken, ps.signalAiNo, ps.cooldown]) if (marks) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
+  }
+
+  /**
+   * FD-VWAPBOT: a share's close today in New York minutes, from the market's state (an early close says so); null
+   * unknown (then 16:00, or 13:00 on the NYSE's early closes). A coin's session ends at 00:00 UTC (null).
+   */
+  private async closeToday(input: BotInput): Promise<number | null> {
+    if (input.market !== 'stock') return null;
+    if (this.d.closeToday) return this.d.closeToday(this.now);
+    const st = await this.d.stocks?.confirmedStatus().catch(() => null);
+    return st && st.closesAt !== null && nyClock(st.closesAt).day === nyClock(this.now).day ? nyClock(st.closesAt).min : null;
+  }
+
+  /**
+   * FD-VWAPBOT (2 Dec 2026): a VWAP bot's look.
+   * - At the price now: the stop loss and the take profit; with „Ieșire după bandă” the band reached; „Ieși la prețul de
+   *   intrare”.
+   * - The session: a minute before its end (a share's 16:00 / 13:00 New York, a coin's 00:00 UTC) the positions close and
+   *   nothing enters; a position from a past session closes at the first price of the new one (a share's: in its session).
+   * - Each symbol's closed candle (`onVwapBar`): the band touched, two candles the other way after it, the close back
+   *   across VWAP, the take profit moved with the band; then the candle's signals (and the late ones) are entered.
+   */
+  private async vwapRun(input: BotInput & { strategy: 'vwap' }, cfg: VwapConfig, entries: boolean, closing: boolean): Promise<void> {
+    const ps = this.premiumState();
+    const closeOrder = (pos: BotPosition, price: number): BotOrder => ({ symbol: pos.symbol, side: pos.side === 'long' ? 'sell' : 'buy', qty: pos.qty, reduce: true, lev: pos.lev, price, ...(pos.mm ? { mm: pos.mm } : {}) });
+    const close = async (pos: BotPosition, reason: BotTradeReason, price: number, why: string): Promise<boolean> => {
+      const before = this.st.realized;
+      const ok = await this.send(closeOrder(pos, price), { kind: 'p_close', symbol: pos.symbol, side: pos.side, reason });
+      if (ok) {
+        const pnl = this.st.realized - before;
+        this.note('exit', `${why} Poziția ${pos.side} închisă la ${fmtP(price)} cu ${fmtSigned(pnl)}.`, pos.symbol, { side: pos.side, price, pnl });
+      }
+      return ok;
+    };
+
+    if (closing) {
+      const reason = this.closeReason();
+      for (const pos of [...ps.positions]) {
+        const p = this.fresh(pos.symbol);
+        if (p !== null) await close(pos, reason, p, this.closeWhy());
+        if (this.halted) return;
+      }
+      return;
+    }
+
+    // The session: its end a minute ahead, or a position of a past one.
+    const todayClose = await this.closeToday(input);
+    const end = vwapSessionEnd(input.market, this.now, todayClose);
+    const inSession = input.market !== 'stock' || inRegularSession(this.now, todayClose);
+    const ending = inSession && this.now >= end - SESSION_EXIT_MS;
+    const today = vwapSessionKey(input.market, this.now);
+    if (inSession) {
+      for (const pos of [...ps.positions]) {
+        const past = vwapSessionKey(input.market, pos.openedAt) !== today;
+        if (!ending && !past) continue;
+        const p = this.fresh(pos.symbol);
+        if (p === null) continue;
+        await close(pos, 'session', p, past ? 'Poziția e dintr-o sesiune trecută: VWAP-ul a pornit din nou.' : `Sesiunea se încheie la ${hm(end)} UTC: botul închide pozițiile VWAP cu un minut înainte.`);
+        if (this.halted) return;
+      }
+    }
+
+    // Exits at the price now.
+    for (const pos of [...ps.positions]) {
+      const p = this.fresh(pos.symbol);
+      if (p === null) continue;
+      const hit = exitAt(pos, p);
+      if (hit === 'sl' && atEntryStop(pos)) await close(pos, 'breakeven', p, `Prețul a revenit la intrare (${fmtP(pos.entry)}).`);
+      else if (hit) await close(pos, hit, p, hit === 'sl' ? `Stop loss atins (${fmtP(pos.sl as number)}).` : `Take profit atins (${fmtP(pos.tp as number)}${pos.tp === pos.vwapTp ? ', banda' : ''}).`);
+      else {
+        // „Ieșire după bandă”: the band reached now, on the candle forming after the last one read.
+        if (cfg.afterBand && pos.band === undefined && pos.vwapTp !== undefined && reached(p, pos.vwapTp, pos.side === 'long')) this.bandReached(pos, (ps.lastBar[pos.symbol] ?? this.now) + tfSeconds(input.tf) * 1000, p);
+        if (cfg.exitAtEntry) this.toEntry(pos, cfg, p);
+      }
+      if (this.halted) return;
+    }
+
+    // The candles that closed since the last look (as Slingshot's: FIX-BOT5S, FIX-LATEENTRY).
+    const tfMs = tfSeconds(input.tf) * 1000;
+    const symbols = this.tracked(input);
+    const can = entries && inSession && !ending;
+    for (const sym of symbols) {
+      if (this.halted) return;
+      if (this.shut.has(sym)) continue;
+      if (this.now < (ps.nextRead[sym] ?? 0)) continue;
+      const awaited = ps.lastBar[sym];
+      const due = awaited !== undefined && this.now >= awaited + 2 * tfMs;
+      let bar: VwapBar | null;
+      try {
+        bar = await this.vbar(input, sym, todayClose, due ? BOT_WATCH_MS - 500 : undefined);
+      } catch (err) {
+        this.noteOnce(sym, `read:${(err as Error).message}`, 'info', `Lumânările nu se pot citi: ${(err as Error).message}`);
+        ps.nextRead[sym] = this.now + MIN;
+        continue;
+      }
+      if (!bar) {
+        ps.nextRead[sym] = this.now + Math.min(tfMs, 15 * MIN);
+        continue;
+      }
+      const seen = ps.lastBar[sym];
+      const last = seen === undefined || bar.closedTime > seen ? bar.closedTime : seen;
+      const dueAt = last + 2 * tfMs;
+      ps.nextRead[sym] = dueAt <= this.now ? this.now + this.pace(input, symbols.length) : Math.min(this.now + MIN, dueAt);
+      if (bar.v.noVolume) this.noteOnce(sym, 'novolume', 'info', 'Lumânările nu au volum: VWAP nu se poate calcula, botul nu are semnale pe simbol.');
+      if (seen === undefined || bar.closedTime <= seen) {
+        if (seen === undefined) ps.lastBar[sym] = bar.closedTime;
+        if (input.symbols.includes(sym)) await this.onVwapBar(input, cfg, sym, bar, can, close, true, false);
+        continue;
+      }
+      ps.lastBar[sym] = bar.closedTime;
+      await this.onVwapBar(input, cfg, sym, bar, can, close, input.symbols.includes(sym));
+    }
+    const kept = new Set(symbols);
+    for (const marks of [ps.lastBar, ps.nextRead, this.st.noted, this.st.entryPause]) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
+    for (const marks of [ps.aiNo, ps.setupTaken, ps.signalTaken, ps.signalAiNo, ps.cooldown]) if (marks) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
+  }
+
+  /** FD-VWAPBOT: the bot's candles of a symbol (the chart's: the user's exchange, a share's Twelve Data) and VWAP on them. */
+  private async vbar(input: BotInput, sym: string, todayClose: number | null, maxAge?: number): Promise<VwapBar | null> {
+    if (this.d.vwapBars) return this.d.vwapBars(this.row.user_id, input, sym, this.now);
+    const tf = input.tf;
+    const count = (await this.d.source.forUser(this.row.user_id)).candles;
+    let candles;
+    if (input.market === 'stock') {
+      const stocks = this.d.stocks;
+      if (!stocks) throw new Error('datele pentru acțiuni nu sunt disponibile');
+      const allowed = await stocks.timeframesFor(sym, this.row.user_id);
+      if (!allowed.includes(tf)) throw new Error(`timeframe-ul ${tf} cere cheia ta Twelve Data (Setări → Date acțiuni)`);
+      candles = await stocks.candles(sym, tf, count, this.row.user_id, false, 'bot', maxAge);
+    } else {
+      const exchange = await this.d.source.forSymbol(this.row.user_id, sym, tf);
+      candles = await this.d.market.candles(exchange, sym, tf, count, maxAge);
+    }
+    const closed = candles.lastClosedIndex;
+    const list = candles.candles;
+    if (closed < 0 || !list[closed]) return null;
+    const today = vwapSessionKey(input.market, this.now);
+    // FD-VWAPIND: the bands of the user's [DE] VWAP (its Bands Multiplier), as the chart draws them.
+    const mult = (await this.d.settings.forUser(this.row.user_id)).vwapInd.bandMult;
+    const v = runVwapStrategy({
+      candles: list,
+      closed,
+      mult,
+      // FD-VWAPPRE: a share's VWAP from the pre-market (04:00 New York); its signals in the regular session only, as on the chart.
+      zone: input.market === 'stock' ? SHARE_VWAP_ZONE : UTC_ZONE,
+      ...(input.market === 'stock' ? { regular: regularSessionOf(SHARE_VWAP_ZONE) } : {}),
+      sessionOver: (i) => {
+        const t = (list[i] as Candle).t;
+        return this.now >= vwapSessionEnd(input.market, t, vwapSessionKey(input.market, t) === today ? todayClose : null);
+      },
+    });
+    const bar = list[closed] as Candle;
+    return { v, closed, closedTime: bar.t, close: bar.c, high: bar.h, low: bar.l, candles: list };
+  }
+
+  /** FD-VWAPBOT: the price reached the band its way („Ieșire după bandă”): from the candle starting at `at`, out at two the other way. */
+  private bandReached(pos: BotPosition, at: number, p: number | null): void {
+    pos.band = at;
+    const long = pos.side === 'long';
+    this.note(
+      'info',
+      `Prețul a atins banda ${long ? 'de sus' : 'de jos'} (${fmtLevel(pos.vwapTp ?? null)}${p !== null ? `, acum ${fmtP(p)}` : ', pe lumânare'}): poziția ${pos.side.toUpperCase()} rămâne și iese la 2 lumânări ${long ? 'roșii' : 'verzi'} la rând (sau la o închidere înapoi ${long ? 'sub' : 'peste'} VWAP).`,
+      pos.symbol,
+      { side: pos.side },
+    );
+  }
+
+  /**
+   * FD-VWAPBOT: a VWAP bot's symbol at a closed candle (`newBar`; else a look without one: only the late signals).
+   * Each position: the band of the candle before touched (with „Ieșire după bandă” the band reached; with „VWAP” its take
+   * profit between two looks), two candles the other way after the band, the close back across VWAP; else its take
+   * profit moves to the closed candle's band (unless dragged on the chart). Then the candle's signals are entered.
+   */
+  private async onVwapBar(
+    input: BotInput & { strategy: 'vwap' },
+    cfg: VwapConfig,
+    sym: string,
+    bar: VwapBar,
+    entries: boolean,
+    close: (pos: BotPosition, reason: BotTradeReason, price: number, why: string) => Promise<boolean>,
+    listed: boolean,
+    newBar = true,
+  ): Promise<void> {
+    const ps = this.premiumState();
+    const p = this.fresh(sym) ?? bar.close;
+    for (const pos of ps.positions) if (pos.symbol === sym && pos.signalTime !== undefined) ((ps.signalTaken ??= {})[sym] ??= {})[pos.side] = pos.signalTime;
+    if (newBar) {
+      for (const pos of ps.positions.filter((x) => x.symbol === sym)) {
+        const long = pos.side === 'long';
+        const was = pos.vwapTp;
+        const touched = was !== undefined && (long ? bar.high >= was : bar.low <= was);
+        let exit: { reason: BotTradeReason; why: string } | null = null;
+        if (cfg.afterBand) {
+          if (pos.band === undefined && touched) this.bandReached(pos, bar.closedTime, null);
+          if (pos.band !== undefined && twoOpposite(bar.candles, bar.closed, pos.side, pos.band)) exit = { reason: 'reversal', why: `2 lumânări ${long ? 'roșii' : 'verzi'} la rând după bandă.` };
+        } else if (cfg.levels === 'vwap' && touched && pos.tp !== null && pos.tp === was) exit = { reason: 'tp', why: `Banda (take profit-ul, ${fmtP(was as number)}) a fost atinsă pe lumânare.` };
+        const w = bar.v.vwap[bar.closed];
+        if (!exit && w !== undefined && Number.isFinite(w) && (long ? bar.close < w : bar.close > w)) exit = { reason: 'vwap', why: `Lumânarea a închis ${long ? 'sub' : 'peste'} VWAP (${fmtP(w)}).` };
+        if (exit) {
+          await close(pos, exit.reason, p, exit.why);
+          if (this.halted) return;
+          continue;
+        }
+        // The closed candle's band: the take profit moves with it while it is still the bot's (FIX-BOTDRAG: a take
+        // profit dragged on the chart stays the user's).
+        const band = bandOf(bar.v, pos.side, bar.closed);
+        if (Number.isFinite(band)) {
+          if (cfg.levels === 'vwap' && !cfg.afterBand && pos.tp !== null && pos.tp === was) pos.tp = band;
+          pos.vwapTp = band;
+        }
+      }
+    }
+    if (!listed || !entries) return;
+    // FIX-DAYCLOSE: a share's yesterday is its last regular candle (its candles carry the pre-market and the after-hours).
+    const regular = input.market === 'stock' ? regularSessionOf(SHARE_VWAP_ZONE) : undefined;
+    const { candidates, refused } = vwapCandidates(bar.v, bar.candles, bar.closed, cfg, p, ps.signalTaken?.[sym], newBar, (x) => fmtP(x), regular);
+    for (const r of refused) this.noteOnce(sym, `day:${r.side}:${r.time}`, 'signal', `${r.side.toUpperCase()}: ${r.why}`);
+    // A late signal only without a position on the symbol (a fresh one is refused by the checks, said in the journal).
+    const held = ps.positions.some((x) => x.symbol === sym);
+    await this.enter(input, cfg, sym, bar, p, entries, candidates.filter((c) => !(c.late && held)));
   }
 
   /** The platform refused the last entry on the symbol a moment ago. */
@@ -1280,7 +1766,8 @@ class BotRun {
   }
 
   /** The candles of the bot's timeframe and Slingshot on them, as the chart has them (the user's settings and history). */
-  private async bar(input: BotInput, sym: string): Promise<Bar | null> {
+  /** `maxAge` (FIX-BOT5S): a bar awaited: the timeframe's candles at most this old. */
+  private async bar(input: BotInput, sym: string, maxAge?: number): Promise<Bar | null> {
     if (this.d.bars) return this.d.bars(this.row.user_id, input, sym, this.now);
     const settings = await this.d.settings.forUser(this.row.user_id);
     const params = settings.indicator;
@@ -1290,28 +1777,19 @@ class BotRun {
     const count = (await this.d.source.forUser(this.row.user_id)).candles;
     let candles;
     let htf = null;
-    if (input.market === 'stock' && fxKindOf(sym)) {
-      // FD-FXCOMMODITIES: a pair's or a commodity's candles from Twelve Data (the user's key), every timeframe it has.
-      const stocks = this.d.stocks;
-      if (!stocks) throw new Error('datele pentru acțiuni nu sunt disponibile');
-      // FIX-TDBOTS: the bot's reads come first in the user's Twelve Data credits.
-      candles = await stocks.fxCandles(sym, tf, count, this.row.user_id, false, 'bot');
-      if (msSec > chartSec && params.msTf) {
-        htf = (await stocks.fxCandles(sym, params.msTf as Timeframe, htfCandleCount(count, chartSec, msSec, params.msSwing), this.row.user_id, false, 'bot').catch(() => null))?.candles ?? null;
-      }
-    } else if (input.market === 'stock') {
+    if (input.market === 'stock') {
       const stocks = this.d.stocks;
       if (!stocks) throw new Error('datele pentru acțiuni nu sunt disponibile');
       const allowed = await stocks.timeframesFor(sym, this.row.user_id);
       if (!allowed.includes(tf)) throw new Error(`timeframe-ul ${tf} cere cheia ta Twelve Data (Setări → Date acțiuni)`);
-      const c = await stocks.candles(sym, tf, count, this.row.user_id, false, 'bot');
+      const c = await stocks.candles(sym, tf, count, this.row.user_id, false, 'bot', maxAge);
       candles = c;
       if (msSec > chartSec && params.msTf && allowed.includes(params.msTf as Timeframe)) {
         htf = (await stocks.candles(sym, params.msTf as Timeframe, htfCandleCount(count, chartSec, msSec, params.msSwing), this.row.user_id, false, 'bot').catch(() => null))?.candles ?? null;
       }
     } else {
       const exchange = await this.d.source.forSymbol(this.row.user_id, sym, tf);
-      candles = await this.d.market.candles(exchange, sym, tf, count);
+      candles = await this.d.market.candles(exchange, sym, tf, count, maxAge);
       if (msSec > chartSec && params.msTf) {
         htf = (await this.d.market.candles(exchange, sym, params.msTf, htfCandleCount(count, chartSec, msSec, params.msSwing)).catch(() => null))?.candles ?? null;
       }
@@ -1322,6 +1800,17 @@ class BotRun {
     const bar = candles.candles[closed];
     if (!bar) return null;
     return { r, closed, closedTime: bar.t, close: bar.c, high: bar.h, low: bar.l, candles: candles.candles };
+  }
+
+  /**
+   * FIX-BOT5S: how soon a symbol whose bar is awaited is read again: at every look (`BOT_TICK_MS`); on shares and pairs
+   * (Twelve Data, a credit a read) no faster than the plan lets the bots read all of the bot's symbols.
+   */
+  private pace(input: BotInput, symbols: number): number {
+    const cap = input.market === 'stock' && this.d.stocks ? this.d.stocks.budget(this.row.user_id).botCap() : 0;
+    const every = cap > 0 ? Math.max(BOT_WATCH_MS, Math.ceil((60_000 * symbols) / cap)) : BOT_WATCH_MS;
+    // A little under, so the look that comes after it reads it.
+    return every - 500;
   }
 
   private async onBar(
@@ -1396,8 +1885,8 @@ class BotRun {
       .map((s) => ({ side: s.side, sl: s.sl, tp: s.tp, time: s.time, late: { at: s.at, confirmTime: s.confirmTime } }));
   }
 
-  /** The candidates of a look: decided, the market's side first, the first one that passes entered. */
-  private async enter(input: BotInput & { strategy: 'premium' }, cfg: PremiumConfig, sym: string, bar: Bar, p: number, entries: boolean, candidates: Candidate[]): Promise<void> {
+  /** The candidates of a look: decided, the market's side first, the first one that passes entered. FD-VWAPBOT: VWAP's too. */
+  private async enter(input: BotInput & { strategy: 'premium' | 'vwap' }, cfg: PremiumConfig | VwapConfig, sym: string, bar: Bar | VwapBar, p: number, entries: boolean, candidates: Candidate[]): Promise<void> {
     const ps = this.premiumState();
     if (!candidates.length) return;
     // Both sides on one bar: the rules first, for each; the side the market favours is tried first, and only it asks
@@ -1424,10 +1913,14 @@ class BotRun {
       const sized = d.sized!;
       const mm = this.marginOf(input);
       const withMm = mm ? { mm } : {};
-      const setup = s.setup ? { setup: { start: s.setup.startTime, sl: d.sl!, tp: d.tp!, v1: s.setup.v1 } } : {};
+      const setup = s.setup ? { setup: { start: s.setup.startTime, sl: d.sl!, tp: d.tp as number, v1: s.setup.v1 } } : {};
+      // FD-VWAPBOT: the band its way, followed with every candle (its take profit with „VWAP”, else the band to reach).
+      // A take profit that moves with the band is the bot's to close: it is not sent to the platform (the stop is).
+      const vwap = 'v' in bar ? { vwapTp: s.tp } : {};
+      const platformTp = 'v' in bar && (cfg as VwapConfig).levels === 'vwap' ? null : (d.tp ?? null);
       const ok = await this.send(
-        { symbol: sym, side: s.side === 'long' ? 'buy' : 'sell', qty: sized.qty, reduce: false, lev: sized.lev, price: p, sl: d.sl, tp: d.tp, ...withMm },
-        { kind: 'p_open', symbol: sym, side: s.side, sl: d.sl!, tp: d.tp!, lev: sized.lev, signalTime: s.time, ...withMm, ...setup },
+        { symbol: sym, side: s.side === 'long' ? 'buy' : 'sell', qty: sized.qty, reduce: false, lev: sized.lev, price: p, sl: d.sl, tp: platformTp, ...withMm },
+        { kind: 'p_open', symbol: sym, side: s.side, sl: d.sl!, tp: d.tp ?? null, lev: sized.lev, signalTime: s.time, ...withMm, ...setup, ...vwap },
       );
       if (ok) {
         entered = true;
@@ -1439,12 +1932,16 @@ class BotRun {
         const early = s.setup
           ? ` Intrare la setup (semnalul încă în formare)${cfg.levels === 'slingshot' ? `: stop loss-ul e la ${s.side === 'short' ? 'maximul' : 'minimul'} V1, unde Slingshot anulează setup-ul; la confirmare, SL / TP-ul se mută la cele ale semnalului` : ''}.`
           : s.late
-            ? ` Intrare târzie: semnalul s-a confirmat la ${hm(s.late.confirmTime)} UTC, la ${fmtP(s.late.at, this.fx)}; prețul de acum e cel mult cu ${Math.round(LATE_TOLERANCE * 100)}% din drumul spre take profit mai rău.`
+            ? ` Intrare târzie: semnalul ${'v' in bar ? 'VWAP a fost' : 's-a confirmat'} la ${hm(s.late.confirmTime)} UTC, la ${fmtP(s.late.at)}; prețul de acum e cel mult cu ${Math.round(LATE_TOLERANCE * 100)}% din drumul spre ${'v' in bar ? 'bandă' : 'take profit'} mai rău.`
             : '';
+        // FD-VWAPBOT: what follows the position: the band moved as its take profit, or the band then two candles the other way.
+        const vwapWords = 'v' in bar ? ` ${vwapExitWords(cfg as VwapConfig, s.side)}` : '';
         // FIX-BOTBUDGET: the amount it took from the budget (and the position it makes with the leverage).
         const cur = this.currencyOf(input, sym);
         const amount = ` Suma: ${money(sized.margin, cur)} ${cur}${sized.lev > 1 ? `, poziția ${money(sized.notional, cur)} ${cur}` : ''}.`;
-        this.note('enter', `${s.side.toUpperCase()} la ${fmtP(p, this.fx)}${lev}: SL ${fmtP(d.sl!, this.fx)}, TP ${fmtP(d.tp!, this.fx)}, scor ${fmtN(d.score!.score)}.${early}${amount}${sized.notes.length ? ` ${sized.notes.join(' ')}` : ''}`, sym, { ...d.detail, qty: sized.qty, leverage: sized.lev, margin: sized.margin });
+        // FIX-PUSHREAL: on eToro the notification waits for the position eToro really opens (`takeFound`).
+        const confirm = this.exec instanceof RealExec && this.exec.etoro ? { confirm: true } : {};
+        this.note('enter', `${s.side.toUpperCase()} la ${fmtP(p)}${lev}: SL ${fmtP(d.sl!)}, TP ${d.tp === null || d.tp === undefined ? 'fără' : fmtP(d.tp)}${d.score ? `, scor ${fmtN(d.score.score)}` : ''}.${early}${vwapWords}${amount}${sized.notes.length ? ` ${sized.notes.join(' ')}` : ''}`, sym, { ...d.detail, qty: sized.qty, leverage: sized.lev, margin: sized.margin, ...confirm });
       }
     }
   }
@@ -1475,7 +1972,8 @@ class BotRun {
       // FIX-BOTV1STOP: its stop reached on the bar between two looks (the V1: the setup ended by it): out by the stop.
       const extreme = pos.side === 'short' ? bar.high : bar.low;
       if (pos.sl !== null && extreme !== undefined && reached(extreme, pos.sl, pos.side === 'short')) {
-        await close(pos, 'sl', p, `Stop loss-ul (${fmtLevel(pos.sl, this.fx)}) a fost atins pe lumânare.${atV1(pos)}`);
+        if (atEntryStop(pos)) await close(pos, 'breakeven', p, `Prețul a atins intrarea (${fmtP(pos.entry)}) pe lumânare.`);
+        else await close(pos, 'sl', p, `Stop loss-ul (${fmtLevel(pos.sl)}) a fost atins pe lumânare.${atV1(pos)}`);
         return;
       }
       // An exit the platform refused keeps the setup: the next bar tries it again.
@@ -1496,26 +1994,55 @@ class BotRun {
     }
     const was = { sl: pos.sl, tp: pos.tp };
     const kept: string[] = [];
-    if (pos.sl === setup.sl) pos.sl = s.sl;
-    else kept.push('SL-ul');
+    // FD-BOTBREAKEVEN: a stop moved to the entry stays there (the signal's would take the trade back into the loss).
+    const entryStop = atEntryStop(pos);
+    if (!entryStop) {
+      if (pos.sl === setup.sl) pos.sl = s.sl;
+      else kept.push('SL-ul');
+    }
     if (pos.tp === setup.tp) pos.tp = s.tp;
     else kept.push('TP-ul');
-    const moved = [was.sl !== pos.sl ? `SL ${fmtLevel(was.sl, this.fx)} → ${fmtLevel(pos.sl, this.fx)}` : '', was.tp !== pos.tp ? `TP ${fmtLevel(was.tp, this.fx)} → ${fmtLevel(pos.tp, this.fx)}` : ''].filter(Boolean);
-    const yours = kept.length ? ` ${kept.join(' și ')} ${kept.length > 1 ? 'mutate de tine rămân' : 'mutat de tine rămâne'}.` : '';
+    const moved = [was.sl !== pos.sl ? `SL ${fmtLevel(was.sl)} → ${fmtLevel(pos.sl)}` : '', was.tp !== pos.tp ? `TP ${fmtLevel(was.tp)} → ${fmtLevel(pos.tp)}` : ''].filter(Boolean);
+    const yours = `${kept.length ? ` ${kept.join(' și ')} ${kept.length > 1 ? 'mutate de tine rămân' : 'mutat de tine rămâne'}.` : ''}${entryStop ? ` SL-ul rămâne la prețul de intrare (${fmtP(pos.entry)}).` : ''}`;
     // The levels as they are (no R:R); a stop the liquidation would come before is said.
     const liq = this.leveraged(input) && pos.lev > 1 && pos.sl !== null && Math.abs(pos.entry - pos.sl) / pos.entry >= LIQ_SAFETY * liqDistance(pos.lev) ? ` Stop loss-ul e dincolo de distanța sigură față de lichidare (levier ${pos.lev}×).` : '';
     this.note('info', `Semnalul ${side} s-a confirmat: ${moved.length ? moved.join(', ') : 'SL / TP-ul sunt aceleași'}.${yours}${liq}`, pos.symbol, { side: pos.side, ...(pos.sl !== null ? { sl: pos.sl } : {}), ...(pos.tp !== null ? { tp: pos.tp } : {}) });
     const hit = exitAt(pos, p);
-    if (hit) await close(pos, hit, p, hit === 'sl' ? `Prețul a trecut deja de stop loss-ul semnalului (${fmtLevel(pos.sl, this.fx)}).` : `Prețul a trecut deja de take profit-ul semnalului (${fmtLevel(pos.tp, this.fx)}).`);
+    if (hit === 'sl' && entryStop) await close(pos, 'breakeven', p, `Prețul a revenit la intrare (${fmtP(pos.entry)}).`);
+    else if (hit) await close(pos, hit, p, hit === 'sl' ? `Prețul a trecut deja de stop loss-ul semnalului (${fmtLevel(pos.sl)}).` : `Prețul a trecut deja de take profit-ul semnalului (${fmtLevel(pos.tp)}).`);
+  }
+
+  /**
+   * FD-BOTBREAKEVEN: the price now `exitAtEntryPct` or more in the position's favour, the first time: its stop loss moves
+   * to the entry, unless one is there or past it already (moved on the chart). Once: a stop moved after it stays.
+   */
+  private toEntry(pos: BotPosition, cfg: Pick<PremiumConfig, 'exitAtEntryPct'>, p: number): void {
+    if (pos.atEntry !== undefined) return;
+    const long = pos.side === 'long';
+    if (!reached(p, pos.entry * (1 + ((long ? 1 : -1) * cfg.exitAtEntryPct) / 100), long)) return;
+    pos.atEntry = this.now;
+    const went = `Prețul a mers ${fmtN(cfg.exitAtEntryPct, 2)}% în favoarea poziției ${pos.side.toUpperCase()} (${fmtP(p)})`;
+    if (pos.sl !== null && (long ? pos.sl >= pos.entry : pos.sl <= pos.entry)) {
+      this.note('info', `${went}: stop loss-ul (${fmtP(pos.sl)}) e deja la intrare sau dincolo de ea, rămâne.`, pos.symbol);
+      return;
+    }
+    const was = pos.sl;
+    pos.sl = pos.entry;
+    this.note(
+      'info',
+      `${went}: stop loss-ul s-a mutat la prețul de intrare, ${fmtP(pos.entry)} (era ${fmtLevel(was)}). Dacă prețul revine acolo, poziția se închide pierzând doar comisionul.`,
+      pos.symbol,
+      { side: pos.side, sl: pos.sl, ...(pos.tp !== null ? { tp: pos.tp } : {}) },
+    );
   }
 
   /** The checks of FD-BOT §6, in their order; the first one that says no stops the entry. */
   private async decide(
-    input: BotInput & { strategy: 'premium' },
-    cfg: PremiumConfig,
+    input: BotInput & { strategy: 'premium' | 'vwap' },
+    cfg: PremiumConfig | VwapConfig,
     sym: string,
     s: Candidate,
-    bar: Bar,
+    bar: Bar | VwapBar,
     price: number,
     entries: boolean,
   ): Promise<Decision> {
@@ -1525,33 +2052,60 @@ class BotRun {
     if (cfg.direction !== 'both' && cfg.direction !== s.side) return { skip: `botul face doar ${cfg.direction}.`, kind: 'signal', detail };
     if (ps.positions.some((x) => x.symbol === sym)) return { skip: 'botul are deja o poziție pe simbol.', kind: 'signal', detail };
     if (this.entryPaused(sym)) return { skip: 'platforma a refuzat ultima intrare pe simbol: botul mai așteaptă câteva minute.', kind: 'signal', detail };
-    const lv = levelsFor(cfg, s, price);
+    // FD-VWAPBOT: VWAP's levels (the opposite band, the band its way or none) or Slingshot's.
+    const lv = 'v' in bar ? vwapLevelsFor(cfg as VwapConfig, s, price) : levelsFor(cfg as PremiumConfig, s, price);
     if ('error' in lv) return { skip: lv.error, detail };
-    Object.assign(detail, { sl: lv.sl, tp: lv.tp });
+    Object.assign(detail, { sl: lv.sl, ...(lv.tp !== null ? { tp: lv.tp } : {}) });
+    // FIX-NEARSTOP (the user: „face long când prețul este aproape de stop deja… trebuie oprită nebunia asta”): a signal's
+    // entry (on its bar, or late) only while the price has gone at most `LATE_TOLERANCE` of the way from the signal's
+    // entry (its confirming bar's close) towards its stop loss, as towards its take profit (FIX-LATEENTRY). Not at a
+    // setup (its stop is the V1) nor with „Risc / câștig” (the stop is measured from the price itself).
+    const ref = s.setup ? null : (s.late?.at ?? bar.close);
+    if (cfg.levels === 'slingshot' && ref !== null && ref > 0) {
+      const toSl = Math.abs(ref - s.sl);
+      const lost = s.side === 'short' ? price - ref : ref - price;
+      if (toSl > 0 && lost > LATE_TOLERANCE * toSl * (1 + 1e-9))
+        return { skip: `prețul (${fmtP(price)}) a parcurs deja ${Math.round((lost / toSl) * 100)}% din drumul de la intrarea semnalului (${fmtP(ref)}) spre stop loss (${fmtP(s.sl)}); botul intră doar până la ${Math.round(LATE_TOLERANCE * 100)}%.`, detail };
+    }
     if (cfg.newsWindowMin > 0) {
       const events = await highImpact(this.d.calendar, this.row.user_id, this.now - AFTER_EVENT_MS, this.now + cfg.newsWindowMin * MIN);
       const first = events[0];
       if (first) return { skip: `eveniment cu impact mare ${first.ts > this.now ? `peste ${Math.max(1, Math.round((first.ts - this.now) / MIN))} min` : 'chiar acum'}: ${first.title}.`, detail };
     }
-    const mood = this.areaFor(input, sym, await this.mood(areaOf(input.market)));
-    if (cfg.areaVeto && areaAgainst(s.side, mood.area)) return { skip: `aria ${input.market === 'stock' ? 'Acțiuni' : 'Crypto'} e ${s.side === 'long' ? 'negativă' : 'pozitivă'} (${Math.round(mood.area!.index)}).`, detail };
-    const coin = input.market === 'stock' ? sym : (sym.split('/')[0] as string);
-    const news = await readSymbolNews(this.d.daily, this.row.user_id, coin, this.now);
-    const structure = barEvents(bar.r, bar.closed).structure;
-    // FD-BOTDIR: the market's score, the same for either side; each side has its threshold.
-    const market = marketScore({ day: mood.day, area: mood.area, general: mood.general, symbol: news.score, slingshot: { structure: structure === null ? 'none' : structure === 'msBullish' ? 'up' : 'down' } }, cfg.weights);
-    const score: BotScore = { score: market.score, limit: { side: s.side, value: limitOf(s.side, cfg) }, parts: market.parts };
-    detail.score = score;
-    if (!passes(s.side, score.score, cfg))
-      return { skip: s.side === 'long' ? `scorul pieței ${fmtN(score.score)} e sub minimul pentru long (${cfg.longMin}).` : `scorul pieței ${fmtN(score.score)} e peste maximul pentru short (${cfg.shortMax}).`, detail, score };
+    // FIX-AREASCORE (the user: „dacă pornesc ține cont de scorurile setate de mine, dacă nu, le ignoră”): with „Aria
+    // trebuie să fie de acord” on, the market's score and the user's thresholds; off, neither (no score at all).
+    let score: BotScore | undefined;
+    let news: SymbolNews | undefined;
+    if (cfg.areaVeto) {
+      const mood = await this.mood(areaOf(input.market));
+      const coin = input.market === 'stock' ? sym : (sym.split('/')[0] as string);
+      news = await readSymbolNews(this.d.daily, this.row.user_id, coin, this.now);
+      // FD-BOTDIR: the market's score, the same for either side; each side has its threshold. FD-VWAPBOT: VWAP's slope
+      // in place of Slingshot's structure.
+      let tech: Pick<ScoreInputs, 'slingshot' | 'vwap'>;
+      if ('v' in bar) tech = { vwap: { slope: vwapSlope(bar.v, bar.closed) } };
+      else {
+        const structure = barEvents(bar.r, bar.closed).structure;
+        tech = { slingshot: { structure: structure === null ? 'none' : structure === 'msBullish' ? 'up' : 'down' } };
+      }
+      const market = marketScore({ day: mood.day, area: mood.area, general: mood.general, symbol: news.score, ...tech }, cfg.weights);
+      score = { score: market.score, limit: { side: s.side, value: limitOf(s.side, cfg) }, parts: market.parts };
+      detail.score = score;
+      if (!passes(s.side, score.score, cfg))
+        return { skip: s.side === 'long' ? `scorul pieței ${fmtN(score.score)} e sub minimul pentru long (${cfg.longMin}).` : `scorul pieței ${fmtN(score.score)} e peste maximul pentru short (${cfg.shortMax}).`, detail, score };
+    }
     // Room for the trade. FIX-BOTBUDGET: the open trades' maximum is at most one a symbol.
     const room = Math.min(cfg.maxOpen, input.symbols.length);
     if (ps.positions.length >= room) return { skip: `sunt deja ${ps.positions.length} tranzacții deschise (cel mult ${room}).`, detail, score };
+    // FIX-PAUSESYMBOL: the symbol's pause after a loss; one of the whole bot from before, until it ends.
+    const pause = ps.cooldown?.[sym] ?? 0;
+    if (this.now < pause) return { skip: `pauză după o pierdere pe ${sym}, până la ${new Date(pause).toISOString().slice(11, 16)} UTC.`, detail, score };
     if (this.now < ps.cooldownUntil) return { skip: `pauză după o pierdere, până la ${new Date(ps.cooldownUntil).toISOString().slice(11, 16)} UTC.`, detail, score };
     const committed = ps.positions.reduce((a, x) => a + x.margin, 0);
     // FIX-BOTBUDGET: the free budget shared among the trades still to open, at most the maximum a trade (FIX-NOMINPROFIT:
     // no least profit at the take profit).
-    const sized = sizeFor({ cfg, futures: this.leveraged(input), budget: input.maxAmount, committed, slots: room - ps.positions.length, leverage: input.leverage, price, sl: lv.sl, tp: lv.tp, feePct: input.fee });
+    // FD-VWAPBOT: without a take profit („Ieșire după bandă”), the band is what pays the commissions.
+    const sized = sizeFor({ cfg, futures: this.leveraged(input), budget: input.maxAmount, committed, slots: room - ps.positions.length, leverage: input.leverage, price, sl: lv.sl, tp: lv.tp ?? s.tp, feePct: input.fee });
     if ('error' in sized) return { skip: sized.error, detail, score };
     return { detail, score, sl: lv.sl, tp: lv.tp, sized, news };
   }
@@ -1566,7 +2120,7 @@ class BotRun {
    * than the trade asks, it goes with what is there; both before the AI, which is not asked for an entry that cannot be
    * made), then the AI's last look (once a setup: its no holds until the confirmation).
    */
-  private async confirm(input: BotInput & { strategy: 'premium' }, cfg: PremiumConfig, sym: string, s: Candidate, bar: Bar, price: number, rules: Decision): Promise<Decision> {
+  private async confirm(input: BotInput & { strategy: 'premium' | 'vwap' }, cfg: PremiumConfig | VwapConfig, sym: string, s: Candidate, bar: Bar | VwapBar, price: number, rules: Decision): Promise<Decision> {
     const ps = this.premiumState();
     let d = rules;
     if (await this.foreign(input, sym)) return { ...d, skip: `există deja o poziție pe ${perpetualOf(sym)} care nu e a botului.` };
@@ -1577,20 +2131,19 @@ class BotRun {
         const c = this.currencyOf(input, sym);
         const cur = ` ${c}`;
         const left = money(Math.max(0, free), c);
-        if (!fit) return { ...d, skip: 'în cont nu e nimic disponibil.' };
+        if (!fit) return { ...d, skip: `în cont nu sunt bani liberi pentru intrare (${left}${cur} disponibili): botul nu trimite ordinul.` };
         // The AI chooses within what the account has.
         d = { ...d, sized: { ...fit, upper: fit.margin, notes: [...fit.notes, `Suma a fost micșorată la cât e disponibil în cont (${left}${cur}).`] } };
       }
     }
     const { detail, score } = d;
-    const lv = { sl: d.sl as number, tp: d.tp as number };
-    const structure = barEvents(bar.r, bar.closed).structure;
-    // The AI can only stop an entry the rules approved.
-    if (cfg.ai === 'confirm' && score) {
+    const lv = { sl: d.sl as number, tp: d.tp ?? null };
+    // The AI can only stop an entry the rules approved (FIX-AREASCORE: also without the score).
+    if (cfg.ai === 'confirm') {
       if (s.setup && ps.aiNo?.[sym]?.[s.side] === s.setup.startTime) return { ...d, skip: 'AI-ul a spus deja nu pentru acest setup: e întrebat din nou la confirmare.' };
       // FIX-LATEENTRY: a signal the AI refused is not asked about again at the next looks.
       if (!s.setup && ps.signalAiNo?.[sym]?.[s.side] === s.time) return { ...d, skip: 'AI-ul a spus deja nu pentru acest semnal.' };
-      const mood = this.areaFor(input, sym, await this.mood(areaOf(input.market)));
+      const mood = await this.mood(areaOf(input.market));
       const news = d.news ?? (await readSymbolNews(this.d.daily, this.row.user_id, input.market === 'stock' ? sym : (sym.split('/')[0] as string), this.now));
       const day = new Date(this.now).toISOString().slice(0, 10);
       if (ps.ai.day !== day) ps.ai = { day, n: 0 };
@@ -1599,7 +2152,24 @@ class BotRun {
       else {
         ps.ai.n += 1;
         const events = await highImpact(this.d.calendar, this.row.user_id, this.now, this.now + 24 * 60 * MIN);
-        const ms = bar.r.ms;
+        // What the chart says: Slingshot's trend and structure, or VWAP's place and options (FD-VWAPBOT).
+        let chart: Pick<AiAsk, 'trend' | 'structure'> & Partial<Pick<AiAsk, 'vwap'>>;
+        if ('v' in bar) {
+          const L = bar.v.last;
+          const vc = cfg as VwapConfig;
+          chart = {
+            trend: L?.above ? 'up' : 'down',
+            structure: `VWAP ${L ? fmtP(L.vwap) : '—'}, panta: ${vwapSlope(bar.v, bar.closed) === 'up' ? 'urcă' : vwapSlope(bar.v, bar.closed) === 'down' ? 'coboară' : 'plată'}`,
+            vwap: { vwap: L?.vwap ?? null, upper: L?.upper ?? null, lower: L?.lower ?? null, sigma: L?.sigma ?? null, afterBand: vc.afterBand, dayTrend: vc.dayTrend },
+          };
+        } else {
+          const ms = bar.r.ms;
+          const structure = barEvents(bar.r, bar.closed).structure;
+          chart = {
+            trend: bar.r.uptrend[bar.closed] ? 'up' : 'down',
+            structure: `${structure === 'msBullish' ? 'ultima rupere în sus' : structure === 'msBearish' ? 'ultima rupere în jos' : 'fără rupere'}${ms?.upper ? `, rezistență ${fmtP(ms.upper.price)}` : ''}${ms?.lower ? `, suport ${fmtP(ms.lower.price)}` : ''}`,
+          };
+        }
         verdict = await askAi(
           this.d.ai,
           this.d.log,
@@ -1614,9 +2184,8 @@ class BotRun {
             sl: lv.sl,
             tp: lv.tp,
             levels: cfg.levels,
-            trend: bar.r.uptrend[bar.closed] ? 'up' : 'down',
-            structure: `${structure === 'msBullish' ? 'ultima rupere în sus' : structure === 'msBearish' ? 'ultima rupere în jos' : 'fără rupere'}${ms?.upper ? `, rezistență ${fmtP(ms.upper.price, this.fx)}` : ''}${ms?.lower ? `, suport ${fmtP(ms.lower.price, this.fx)}` : ''}`,
-            score,
+            ...chart,
+            ...(score ? { score } : {}),
             mood,
             news,
             events,
@@ -1649,14 +2218,6 @@ class BotRun {
     return d;
   }
 
-  /**
-   * FD-FXCOMMODITIES (the user: no area filter): a pair or a commodity has no area (Crypto or Acțiuni): it neither stops
-   * an entry nor counts in the score (its part "fără date").
-   */
-  private areaFor(input: BotInput, sym: string, mood: MarketMood): MarketMood {
-    return input.market === 'stock' && fxKindOf(sym) ? { ...mood, area: null } : mood;
-  }
-
   private mood(area: 'crypto' | 'stocks'): Promise<MarketMood> {
     const key = `${this.row.user_id}|${area}`;
     let m = this.moods.get(key);
@@ -1673,7 +2234,9 @@ class BotRun {
     if (!pf) return null;
     if (input.market === 'futures') return pf.totals.futuresAvailable === null ? null : pf.totals.futuresAvailable - this.spent;
     // FD-PAPER: a Paper Trading profile of shares has its money as cash (what is free of its positions and orders).
-    if (input.market === 'stock') return pf.exchange === 'paper' && pf.cash !== null ? pf.cash - this.spent : null;
+    // FIX-BOTCASH (the user: „botul a deschis 2 tranzacții fără cash disponibil… rezolvă asta”): a broker's too (eToro's
+    // free credit, in dollars): with nothing free the entry is not sent, with less it goes with what is there.
+    if (input.market === 'stock') return pf.cash !== null ? pf.cash - this.spent : null;
     const quote = sym.split('/')[1];
     const row = pf.balances.find((b) => b.asset === quote && (b.account === 'spot' || b.account === 'trade' || b.account === 'unified' || b.account === 'paper'));
     return row ? row.free - this.spent : null;
@@ -1739,7 +2302,8 @@ interface Decision {
   detail: BotEventDetail;
   score?: BotScore;
   sl?: number;
-  tp?: number;
+  /** FD-VWAPBOT: null without a take profit („Ieșire după bandă”). */
+  tp?: number | null;
   sized?: Sized;
   /** The symbol's news read for the score (the AI reads them again otherwise). */
   news?: SymbolNews;
@@ -1752,8 +2316,24 @@ const SWITCHING = 'botul aplică setările noi: întâi se termină pozițiile d
 
 const fmtN = (v: number, d = 1) => num(v, d);
 const fmtP = price;
-const fmtLevel = (v: number | null, fx: boolean) => (v === null ? '—' : fmtP(v, fx));
+const fmtLevel = (v: number | null) => (v === null ? '—' : fmtP(v));
 /** FIX-BOTV1STOP: a setup's stop at its V1 (not moved on the chart, not the user's percent): reaching it ends the setup. */
 const atV1 = (pos: BotPosition): string => (pos.setup?.v1 !== undefined && pos.sl === pos.setup.v1 ? ` E ${pos.side === 'short' ? 'maximul' : 'minimul'} V1: setup-ul ${pos.side.toUpperCase()} s-a invalidat.` : '');
+/** FIX-BOTWEEKDAYS: Monday to Friday, New York time (a share's trading days; a holiday is the platform's to refuse). */
+const nyWeekday = (t: number): boolean => {
+  const d = new Date(`${dayKey(t, 'America/New_York')}T12:00:00Z`).getUTCDay();
+  return d >= 1 && d <= 5;
+};
+/** FD-BOTBREAKEVEN: the stop "Ieși la prețul de intrare" moved to the entry, not moved since (reached: out at the entry). */
+const atEntryStop = (pos: BotPosition): boolean => pos.atEntry !== undefined && pos.sl === pos.entry;
+/** FD-VWAPBOT: what follows a VWAP position after its entry, in the journal. */
+function vwapExitWords(cfg: Pick<VwapConfig, 'levels' | 'afterBand'>, side: BotSide): string {
+  const long = side === 'long';
+  const band = long ? 'de sus' : 'de jos';
+  const back = `iese și la o închidere ${long ? 'sub' : 'peste'} VWAP, iar cu un minut înainte de sfârșitul sesiunii închide.`;
+  if (cfg.afterBand) return `Fără TP: după ce prețul atinge banda ${band}, iese la 2 lumânări ${long ? 'roșii' : 'verzi'} la rând; ${back}`;
+  if (cfg.levels === 'vwap') return `TP-ul e banda ${band}, mutată la fiecare lumânare; ${back}`;
+  return `Botul ${back}`;
+}
 const fmtQ = qty;
 const fmtSigned = signed;

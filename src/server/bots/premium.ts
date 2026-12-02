@@ -104,7 +104,8 @@ export function levelsFor(cfg: PremiumConfig, signal: Pick<SlingshotSignal, 'sid
 }
 
 export interface SizeIn {
-  cfg: PremiumConfig;
+  /** FD-VWAPBOT: Slingshot's or VWAP's (the same field). */
+  cfg: Pick<PremiumConfig, 'maxPerTrade'>;
   /** Leverage and margin apply (futures; a Paper Trading profile's every market). */
   futures: boolean;
   /** FIX-BOTBUDGET: the bot's budget (its maximum amount, in margin) and the margin of its open trades. */

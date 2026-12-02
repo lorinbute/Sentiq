@@ -260,7 +260,8 @@ export function AccountWizard({ onClose, onDone }: { onClose: () => void; onDone
   const list = useMemo(() => {
     const f = q.trim().toLowerCase();
     // FD-PAPER: Paper Trading first, in every filter (a profile is crypto or shares, chosen in its form).
-    const all = [...PROVIDERS.filter((p) => p.paper), ...PROVIDERS.filter((p) => !p.paper)];
+    // FIX-STOCKSFIRST: then the brokers (shares), then the exchanges (crypto).
+    const all = [...PROVIDERS.filter((p) => p.paper), ...PROVIDERS.filter((p) => !p.paper && p.kind === 'stocks'), ...PROVIDERS.filter((p) => !p.paper && p.kind !== 'stocks')];
     return all.filter((p) => (filter === 'all' || p.paper || p.kind === filter) && (!f || p.name.toLowerCase().includes(f)));
   }, [filter, q]);
 
@@ -347,7 +348,7 @@ export function AccountWizard({ onClose, onDone }: { onClose: () => void; onDone
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="seg" role="group" aria-label="Tip">
-                  {(['all', 'crypto', 'stocks'] as const).map((f) => (
+                  {(['all', 'stocks', 'crypto'] as const).map((f) => (
                     <button key={f} type="button" aria-pressed={filter === f} onClick={() => setFilter(f)}>
                       {f === 'all' ? 'Toate' : KIND_RO[f]}
                     </button>

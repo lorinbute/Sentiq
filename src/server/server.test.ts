@@ -357,8 +357,10 @@ describe('settings API', () => {
   });
   it('remembers the chart settings and the LMA inputs (FD-CHARTUX)', async () => {
     const s = (await app.inject({ method: 'GET', url: '/api/settings', headers: H })).json();
-    expect(s.charts).toEqual({ symbol: '', showPositions: true, showLma: true, showSlingshot: true, slingshotHidden: false, lmaHidden: false, legendCollapsed: false, lmaPane: 0.25, logScale: false, listId: null });
+    // FD-VWAPIND: [DE] VWAP off until added.
+    expect(s.charts).toEqual({ symbol: '', showPositions: true, showLma: true, showSlingshot: true, slingshotHidden: false, lmaHidden: false, showVwap: false, vwapHidden: false, legendCollapsed: false, lmaPane: 0.25, paneOrder: [], logScale: false, listId: null });
     expect(s.lma).toMatchObject({ preset: 'Default', period: 100, steepness: 2.5, maType: 'EMA', smooth: 10, colorBars: true });
+    expect(s.vwapInd).toMatchObject({ showLong: true, showShort: true, bandMult: 1, levels: 'VWAP Bands' });
     const r = await app.inject({
       method: 'PUT',
       url: '/api/settings',
@@ -367,7 +369,7 @@ describe('settings API', () => {
     });
     expect(r.statusCode).toBe(200);
     // Both indicators off: a chart with candles only (FD-CHARTFAV §1). The price scale stays logarithmic (FD-CHARTTV §4).
-    expect(r.json().charts).toEqual({ symbol: 'SOL/USDT', showPositions: true, showLma: false, showSlingshot: false, slingshotHidden: false, lmaHidden: false, legendCollapsed: true, lmaPane: 0.25, logScale: true, listId: null });
+    expect(r.json().charts).toEqual({ symbol: 'SOL/USDT', showPositions: true, showLma: false, showSlingshot: false, slingshotHidden: false, lmaHidden: false, showVwap: false, vwapHidden: false, legendCollapsed: true, lmaPane: 0.25, paneOrder: [], logScale: true, listId: null });
     expect(r.json().market.defaultTf).toBe('4h');
     expect(r.json().lma).toMatchObject({ preset: 'Scalping', maType: 'VWMA', period: 100 });
     for (const bad of [
@@ -673,6 +675,10 @@ describe('accounts & portfolio', () => {
     expect(p.totals.spotValue).toBeCloseTo(0.5 * 82000 + 100, 6);
     // FD-TRADESTATS: the free USDT of the futures account.
     expect(p.totals.futuresAvailable).toBe(250);
+    // FD-AIADVICE §5: kept for an AI view whose own read fails, as the order form reads it: the futures' free USDT; on
+    // spot the trade account's (none here), never the main account's 100 USDT.
+    expect(ctx.accounts.freeMoney.latest(acc.id, 'futures', 'USDT')).toMatchObject({ value: 250, currency: 'USDT' });
+    expect(ctx.accounts.freeMoney.latest(acc.id, 'spot', 'USDT')).toBeNull();
     const stats = (await app.inject({ method: 'GET', url: `/api/portfolio/${acc.id}/stats?period=7d`, headers: H })).json();
     expect(stats).toMatchObject({ period: '7d', supported: true, wins: 2, losses: 1, breakeven: 1, successRate: 66.7, netPartial: false, error: null });
     expect(stats.net).toBeCloseTo(12.5 - 4 + 0.001 * 82000, 6);
@@ -859,6 +865,18 @@ describe('Paper Trading profiles (FD-PAPER)', () => {
     const basis = await app.inject({ method: 'PUT', url: `/api/portfolio/${a.id}/cost-basis/BTC`, headers: M, payload: { avgPrice: 90 } });
     expect(basis.statusCode).toBe(400);
     expect(basis.json().error.message).toBe('Un profil Paper Trading își știe prețul mediu din execuții.');
+
+    // FD-PAPERBUDGET: a new budget from the settings, its difference in the money, the position kept, read again at once.
+    const more = await app.inject({ method: 'PUT', url: `/api/accounts/${a.id}/paper`, headers: M, payload: { label: 'Paper 2', budget: 6000, commissionType: 'percent', commissionValue: 0.05 } });
+    expect(more.statusCode, more.body).toBe(200);
+    expect(more.json().paper.budget).toBe(6000);
+    expect(more.json().paper.cash).toBeCloseTo(6000 - 0.5, 9);
+    pf = (await app.inject({ method: 'GET', url: `/api/portfolio/${a.id}`, headers: M })).json();
+    expect(pf.positions).toMatchObject([{ symbol: 'BTC/USDT', size: 10 }]);
+    expect(pf.totals.futuresAvailable).toBeCloseTo(6000 - 0.5 - 1000, 9);
+    const less = await app.inject({ method: 'PUT', url: `/api/accounts/${a.id}/paper`, headers: M, payload: { label: 'Paper 2', budget: 1000, commissionType: 'percent', commissionValue: 0.05 } });
+    expect(less.statusCode).toBe(400);
+    expect(less.json().error.message).toBe('Bugetul poate scădea cel mult până la 1.000,5 USD: restul banilor e ținut de pozițiile și ordinele deschise.');
 
     const reset = await app.inject({ method: 'POST', url: `/api/accounts/${a.id}/paper/reset`, headers: M, payload: { budget: 2000 } });
     expect(reset.statusCode, reset.body).toBe(200);
@@ -1981,37 +1999,13 @@ describe('presence API (FD-KEYIDLE)', () => {
     expect((await health()).twelveData).toMatchObject({ users: 1, active: 1 });
   });
 
-  it('FD-FXCOMMODITIES: a forex pair and a commodity added to a list with the user\'s key, checked in Twelve Data\'s lists; without a key refused', async () => {
-    setFetchImpl((async (input: string | URL | Request) => {
-      const u = new URL(String(input));
-      if (u.pathname === '/forex_pairs') return new Response(JSON.stringify({ data: [{ symbol: 'EUR/USD', currency_group: 'Major', currency_base: 'Euro', currency_quote: 'US Dollar' }], status: 'ok' }));
-      if (u.pathname === '/commodities') return new Response(JSON.stringify({ data: [{ symbol: 'XAU/USD', name: 'Gold Spot', category: 'Precious Metal' }], status: 'ok' }));
-      if (u.pathname === '/api_usage') return new Response(JSON.stringify({ current_usage: 0, plan_limit: 55, plan_category: 'grow', timestamp: 'x' }));
-      throw new Error(`unexpected request ${u}`);
-    }) as typeof fetch);
+  it('FD-NOFX: a forex pair or a commodity is refused in a list (forex and commodities are out of Sentiq)', async () => {
     const list = (await app.inject({ method: 'GET', url: '/api/watchlists', headers: H })).json().lists[0].id as number;
     const add = (payload: object) => app.inject({ method: 'POST', url: `/api/watchlists/${list}/items`, headers: M, payload });
-    // Without a key: hidden, refused.
-    expect((await app.inject({ method: 'GET', url: '/api/fx/info', headers: H })).json()).toEqual({ available: false });
-    const noKey = await add({ kind: 'forex', coin: 'EUR/USD' });
-    expect(noKey.statusCode).toBe(400);
-    expect(noKey.body).toMatch(/cer cheia ta Twelve Data/);
-    await ctx.settings.setTwelveDataKey(1, 'a'.repeat(32));
-    expect((await app.inject({ method: 'GET', url: '/api/fx/info', headers: H })).json()).toEqual({ available: true });
-    expect((await app.inject({ method: 'GET', url: '/api/fx/search?kind=forex&q=eur', headers: H })).json()).toEqual([{ symbol: 'EUR/USD', name: 'Euro / US Dollar', group: 'Major' }]);
-    expect((await add({ kind: 'forex', coin: 'eur/usd' })).statusCode).toBe(200);
-    expect((await add({ kind: 'commodity', coin: 'XAU/USD' })).statusCode).toBe(200);
-    const unknown = await add({ kind: 'forex', coin: 'EUR/XYZ' });
-    expect(unknown.statusCode).toBe(400);
-    expect(unknown.body).toMatch(/Twelve Data nu are perechea EUR\/XYZ/);
-    const items = (await app.inject({ method: 'GET', url: '/api/watchlist', headers: H })).json() as { coin: string; kind: string; quote: string; name: string | null; aliases: string[] }[];
-    expect(items.find((i) => i.coin === 'EUR/USD')).toMatchObject({ kind: 'forex', quote: 'USD', name: 'Euro / US Dollar', aliases: ['EUR/USD', 'EURUSD'] });
-    expect(items.find((i) => i.coin === 'XAU/USD')).toMatchObject({ kind: 'commodity', quote: 'USD', name: 'Aur', aliases: ['gold', 'aur'] });
-    // Already there as a pair; removed by its address ("/" encoded).
-    expect((await add({ kind: 'forex', coin: 'EUR/USD' })).statusCode).toBe(409);
-    expect((await app.inject({ method: 'DELETE', url: '/api/watchlist/EUR%2FUSD', headers: M })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'DELETE', url: '/api/watchlist/XAU%2FUSD', headers: M })).statusCode).toBe(200);
-    expect(((await app.inject({ method: 'GET', url: '/api/watchlist', headers: H })).json() as { coin: string }[]).map((i) => i.coin)).not.toContain('EUR/USD');
+    expect((await add({ kind: 'forex', coin: 'EUR/USD' })).statusCode).toBe(400);
+    expect((await add({ kind: 'commodity', coin: 'XAU/USD' })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: '/api/fx/info', headers: H })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/market/candles?asset=forex&symbol=EUR%2FUSD&tf=1h', headers: H })).statusCode).toBe(400);
   });
 
   it('the Twelve Data plan is read only for a user in the app, at most every 6 hours', async () => {

@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, NavLink, Route, Routes, useLocation } from 'react-router';
+import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
-import { Activity, CalendarDays, ChartCandlestick, Gauge, Landmark, ListChecks, LogOut, Moon, Newspaper, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Users, Wallet } from 'lucide-react';
+import { Activity, Bot, CalendarDays, ChartCandlestick, Gauge, Landmark, ListChecks, LogOut, Moon, Newspaper, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Users, Wallet } from 'lucide-react';
 import type { AccountRequest, PublicUser } from '../shared/api-types.ts';
 import { api, errorMessage } from './api.ts';
 import { AUTH_KEY, AUTH_PATHS, clearAfterSignIn, landAfterSignOut, REQUESTS_KEY, SIGNED_OUT_EVENT, TWO_FACTOR_EVENT, useAuthChange, useAuthState, useEnrolment } from './auth.ts';
@@ -28,6 +28,7 @@ const CalendarPage = lazy(() => import('./pages/Calendar.tsx'));
 const EconomyPage = lazy(() => import('./pages/Economy.tsx'));
 const ChartsPage = lazy(() => import('./pages/Charts.tsx'));
 const TradesPage = lazy(() => import('./pages/Trades.tsx'));
+const BotsPage = lazy(() => import('./pages/Bots.tsx'));
 const WatchlistsPage = lazy(() => import('./pages/Watchlists.tsx'));
 const SettingsPage = lazy(() => import('./pages/Settings.tsx'));
 const AdminSettingsPage = lazy(() => import('./pages/SettingsAdmin.tsx'));
@@ -43,6 +44,8 @@ const NAV = [
   { to: '/calendar', label: 'Calendar', icon: CalendarDays },
   { to: '/economy', label: 'Economie', icon: Landmark },
   { to: '/charts', label: 'Grafice', icon: ChartCandlestick },
+  // FD-BOTSPAGE: the bots' page, as the iOS app's Boți (the user: right after Grafice).
+  { to: '/bots', label: 'Boți', icon: Bot },
   { to: '/trades', label: 'Tranzacții', icon: Wallet },
   { to: '/watchlists', label: 'Liste de urmărire', icon: ListChecks },
   { to: '/settings', label: 'Setări', icon: SettingsIcon },
@@ -359,10 +362,12 @@ function SignedInApp({ user }: { user: PublicUser }) {
               {/* Case-sensitive: /charts/S/USDT is the Sonic pair, /charts/s/AAPL a stock, /charts/i/SPX an index. */}
               <Route path="/charts/s/:ticker" caseSensitive element={<ChartsPage />} />
               <Route path="/charts/i/:index" caseSensitive element={<ChartsPage />} />
-              {/* FD-FXCOMMODITIES: a forex pair and a commodity ("-" for the "/" of the symbol). */}
-              <Route path="/charts/f/:forex" caseSensitive element={<ChartsPage />} />
-              <Route path="/charts/m/:commodity" caseSensitive element={<ChartsPage />} />
+              {/* FD-NOFX: a forex pair's or a commodity's old address opens the charts, never as a crypto pair. */}
+              <Route path="/charts/f/:forex" caseSensitive element={<Navigate to="/charts" replace />} />
+              <Route path="/charts/m/:commodity" caseSensitive element={<Navigate to="/charts" replace />} />
               <Route path="/charts/:base/:quote" element={<ChartsPage />} />
+              <Route path="/bots" element={<BotsPage />} />
+              <Route path="/bots/:id" element={<BotsPage />} />
               <Route path="/trades" element={<TradesPage />} />
               <Route path="/watchlists" element={<WatchlistsPage />} />
               <Route path="/settings" element={<SettingsPage />} />

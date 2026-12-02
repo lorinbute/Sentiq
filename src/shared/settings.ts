@@ -2,9 +2,10 @@
 import { z } from 'zod';
 import { slingshotParamsSchema } from './indicator/params.ts';
 import { lmaParamsSchema } from './indicator/lma-params.ts';
+import { vwapIndParamsSchema } from './indicator/vwap-params.ts';
 import { TIMEFRAMES } from './time.ts';
 import { AI_MODEL_RE, AI_PROVIDERS, type AiProvider } from './ai.ts';
-import { studiesSchema, studyFavoritesSchema, studyMemorySchema } from './studies.ts';
+import { STUDY_MAX, studiesSchema, studyFavoritesSchema, studyMemorySchema } from './studies.ts';
 import { orderTicketMemorySchema } from './trading.ts';
 import { stockNewsSchema } from './stock-indices.ts';
 import { chartLinesSchemaFor, hlineStyleSchema } from './hlines.ts';
@@ -16,14 +17,22 @@ export type MarketExchange = (typeof MARKET_EXCHANGES)[number];
 /** The timeframes of the Slingshot signals on Today (FD-MARKETSRC §2): every price exchange has them. */
 // FD-MOBILESYM §6: as many as fit a phone's row (nine at 390 px).
 export const SCANNER_TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d'] as const;
+/**
+ * FD-DEFSTRAT (2 Dec 2026, the user: „vreau în setări să pot să-mi selectez strategia… care va dicta… în pagina de azi
+ * semnalele”): the strategy of the app's signals (Today, the scanner, the day's summary); bots keep their own.
+ */
+export const SIGNAL_STRATEGIES = ['slingshot', 'vwap'] as const;
+export type SignalStrategy = (typeof SIGNAL_STRATEGIES)[number];
+export const SIGNAL_STRATEGY_RO: Record<SignalStrategy, string> = { slingshot: 'Slingshot', vwap: 'VWAP' };
+/** FD-DEFSTRAT: VWAP's timeframes (the session's VWAP has one candle a day on 1d). */
+export const VWAP_SIGNAL_TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h'] as const;
 export const IMPACTS = ['High', 'Medium', 'Low', 'Holiday'] as const;
 export type Impact = (typeof IMPACTS)[number];
 export const CALENDAR_CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'AUD', 'NZD', 'CHF', 'ALL'] as const;
 export const CANDLE_COUNTS = [1500, 3000, 5000] as const;
 
 /** The pair of a crypto chart ("BTC/USDT"), since FD-SENTIQ a stock ("stock:AAPL"), since FD-INDICES an index ("index:SPX"). */
-// FD-FXCOMMODITIES: "forex:EUR/USD", "commodity:XAU/USD" or "commodity:HG1" too.
-export const CHART_SYMBOL_RE = /^(?:[A-Z0-9][A-Z0-9._-]{0,29}\/[A-Z0-9]{1,15}|stock:[A-Z][A-Z0-9.-]{0,9}|index:[A-Z]{2,6}|(?:forex|commodity):[A-Z0-9]{1,10}(?:\/[A-Z]{3})?)$/;
+export const CHART_SYMBOL_RE = /^(?:[A-Z0-9][A-Z0-9._-]{0,29}\/[A-Z0-9]{1,15}|stock:[A-Z][A-Z0-9.-]{0,9}|index:[A-Z]{2,6})$/;
 
 export const settingsSchema = z.object({
   timezone: z.string().min(1).max(64).default('UTC'),
@@ -56,7 +65,7 @@ export const settingsSchema = z.object({
       candles: z.union([z.literal(1500), z.literal(3000), z.literal(5000)]).default(1500),
     })
     .prefault({}),
-  scanner: z.object({ tf: z.enum(TIMEFRAMES).default('1h') }).prefault({}),
+  scanner: z.object({ tf: z.enum(TIMEFRAMES).default('1h'), strategy: z.enum(SIGNAL_STRATEGIES).default('slingshot') }).prefault({}),
   calendar: z
     .object({
       impacts: z.array(z.enum(IMPACTS)).max(IMPACTS.length).default(['High', 'Medium']),
@@ -67,6 +76,8 @@ export const settingsSchema = z.object({
     .prefault({}),
   indicator: slingshotParamsSchema.prefault({}),
   lma: lmaParamsSchema.prefault({}),
+  /** FD-VWAPIND: the inputs of [DE] VWAP (its signals in Azi and the VWAP bots' bands read its multiplier too). */
+  vwapInd: vwapIndParamsSchema.prefault({}),
   /** What the Charts page remembers (FD-CHARTUX §2); the timeframe is `market.defaultTf`. */
   charts: z
     .object({
@@ -78,10 +89,21 @@ export const settingsSchema = z.object({
       /** On the chart but not drawn, hidden with the legend's eye (FD-PREMIUMHIDE). */
       slingshotHidden: z.boolean().default(false),
       lmaHidden: z.boolean().default(false),
+      /** FD-VWAPIND: [DE] VWAP on the chart (added from the Premium list), and hidden with the legend's eye. */
+      showVwap: z.boolean().default(false),
+      vwapHidden: z.boolean().default(false),
       /** The price pane's list of indicators folded under the status line; they stay drawn (FD-LEGENDCOLLAPSE). */
       legendCollapsed: z.boolean().default(false),
       /** Share of the chart height given to the LMA pane. */
       lmaPane: z.number().min(0.1).max(0.7).default(0.25),
+      /**
+       * The panes below the price in the order set with the legend's ↑ / ↓ (FD-PANEORDER): 'lma' and the uids of the
+       * indicators with a pane of their own; the ones not listed follow in the default order. Empty: never moved.
+       */
+      paneOrder: z
+        .array(z.string().regex(/^(lma|[a-z0-9]{6,24})$/))
+        .max(STUDY_MAX + 1)
+        .default([]),
       /** The price scale is logarithmic ("L" under it, FD-CHARTTV §4). */
       logScale: z.boolean().default(false),
       /** The watch list the symbol panel shows (FD-WATCHLISTS §4); null, or one deleted since: the first. */

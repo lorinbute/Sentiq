@@ -20,13 +20,14 @@ import type { ClientFactory, Portfolio } from '../exchange/accounts.ts';
 import type { TradeHistory } from '../exchange/trade-history.ts';
 import { MIGRATIONS } from '../db/schema.ts';
 import type { TraderFactory } from '../exchange/trading/service.ts';
-import { TradingError, type Trader } from '../exchange/trading/types.ts';
+import { TradingError, UNKNOWN_OUTCOME_MESSAGE, type Trader } from '../exchange/trading/types.ts';
 import type { MarketData } from '../market/market.ts';
 import type { Candle, SlingshotResult, SlingshotSetup, SlingshotSignal } from '../../shared/indicator/slingshot.ts';
 import { ETORO_LEVERAGE_TEXT, type OrderTicket } from '../../shared/trading.ts';
-import { ETORO_COMMODITY_TEXT, FX_ACCOUNT_TEXT, FX_KEY_TEXT } from '../../shared/fx.ts';
-import { DEFAULT_WEIGHTS, LEVERAGE_FUTURES, type BotCheck, type BotDetail, type BotInput, type BotLevel, type BotView } from '../../shared/bot.ts';
-import { BotEngine, commandLeft, type Bar } from './engine.ts';
+import { DEFAULT_VWAP_WEIGHTS, DEFAULT_WEIGHTS, LEVERAGE_FUTURES, type BotCheck, type BotDetail, type BotInput, type BotLevel, type BotView } from '../../shared/bot.ts';
+import { BotEngine, commandLeft, type Bar, type VwapBar } from './engine.ts';
+import { runVwapStrategy } from '../../shared/indicator/vwap-strategy.ts';
+import { UTC_ZONE } from '../../shared/indicator/vwap.ts';
 import type { BotState } from './state.ts';
 import { tfSeconds } from '../../shared/time.ts';
 
@@ -49,13 +50,15 @@ let placed: OrderTicket[];
 let placeError: Error | null;
 /** What the simulated platform says is wrong with an order (it refuses it). */
 let normalizeErrors: string[];
+/** FIX-CONTRACTROUND: the platform's own rounding of an amount (none: as asked). */
+let normalizeAmount: ((amount: number) => number) | null;
 /** FIX-BOTMARGIN: the futures margin modes the account takes (undefined: not said). */
 let marginModes: ('isolated' | 'cross')[] | null | undefined;
 let positions: Portfolio['positions'];
 /** FIX-BOTSHORTS: the futures account's free USDT. */
 let futuresFree: number | null;
 /** What Slingshot says on each closed bar (an hour each); null: no bar. */
-let barSpec: { signals: Partial<SlingshotSignal>[]; alerts?: SlingshotResult['alerts']; setups?: Partial<SlingshotSetup>[]; range?: { high: number; low: number }; candles?: Bar['candles'] } | null;
+let barSpec: { signals: Partial<SlingshotSignal>[]; alerts?: SlingshotResult['alerts']; setups?: Partial<SlingshotSetup>[]; range?: { high: number; low: number }; candles?: Bar['candles']; close?: number } | null;
 const HOUR = 60 * MIN;
 let mood: { index: number; area: number; areaCount: number; stocks?: number };
 let aiAnswer: { decision: 'enter' | 'skip'; confidence: number; reason: string; risks: string[]; amount?: number } | null;
@@ -63,6 +66,27 @@ let aiAnswer: { decision: 'enter' | 'skip'; confidence: number; reason: string; 
 let aiAsked: { system: string; prompt: string }[] = [];
 let keyN = 0;
 let engine: BotEngine;
+/** FD-VWAPBOT: the closes of a VWAP bot's 1-minute candles up to the closed one (the last), relative to the clock; null: no candle. */
+let vcloses: number[] | null = null;
+/** FD-VWAPBOT: candles whose open differs from the close before (a red / green candle); by index. */
+let vopens: Record<number, number> = {};
+/** FD-VWAPBOT: a share's close today in New York minutes (the test's market state). */
+let closeTodayMin: number | null = null;
+/** FD-VWAPBOT: the 1-minute candles ending at the minute before `now`, and the VWAP strategy on them. */
+function vwapBarAt(now: number): VwapBar | null {
+  if (!vcloses) return null;
+  const list = vcloses;
+  const end = Math.floor(now / MIN) * MIN;
+  const n = list.length;
+  const candles = list.map((c, i) => {
+    const o = vopens[i] ?? (i ? (list[i - 1] as number) : c);
+    return { t: end - (n - i) * MIN, o, h: Math.max(o, c) + 0.01, l: Math.min(o, c) - 0.01, c, v: 1000 };
+  });
+  const closed = n - 1;
+  const v = runVwapStrategy({ candles, closed, zone: UTC_ZONE });
+  const b = candles[closed]!;
+  return { v, closed, closedTime: b.t, close: b.c, high: b.h, low: b.l, candles };
+}
 
 const candles = (p: number): Candle[] => [
   { t: clock - 2 * MIN, o: p, h: p, l: p, c: p, v: 1 },
@@ -95,12 +119,24 @@ const fakeClients: ClientFactory = () => ({
 });
 /** FD-BOT §10: the shares held at the simulated brokers, and eToro's positions (each apart, with its id). */
 let shares: Record<string, number>;
-let etoroPositions: { id: string; units: number; isBuy: boolean; openedAt: number }[];
+let etoroPositions: { id: string; units: number; isBuy: boolean; openedAt: number; openRate?: number | null }[];
+/** FIX-PRICECHECK: eToro's own price of a symbol when it differs from the market's (`px`). */
+let etoroPx: Record<string, number> = {};
+/** FIX-ETOROUNITS: eToro opens this share of the units asked, at `etoroOpenRate` (none: as asked, no rate). */
+let etoroUnits = 1;
+/** FIX-BOTCASH: a broker account's free cash (eToro's credit); null: not said. */
+let brokerCash: number | null = null;
+/** FIX-BOTSTRAY: eToro's orders still waiting (their ids), and those cancelled. */
+let etoroWaiting: string[] = [];
+let cancelled: string[] = [];
+let etoroOpenRate: number | null = null;
 /** eToro shows a new position only at the next reading (the order still being processed). */
 let etoroLate: boolean;
 let etoroLateList: typeof etoroPositions;
 /** FIX-ETOROPENDING: how eToro answers an opening (filled, refused, still waiting), and each order's state now. */
 let etoroAnswer: 'filled' | 'rejected' | 'pending';
+/** FIX-BOTUNSURE: eToro does not answer the next opening (a timeout), having opened it ('opened') or not ('none'). */
+let etoroLost: 'opened' | 'none' | null = null;
 let etoroStates: Record<string, 'filled' | 'rejected' | 'cancelled' | 'pending'>;
 let etoroN = 0;
 const t212Trader = (): Trader => ({
@@ -129,7 +165,7 @@ const etoroTrader = (): Trader => ({
   instrument: async (market, symbol) => {
     // What was opened while "processing" shows once eToro is done with it.
     if (!etoroLate) etoroPositions.push(...etoroLateList.splice(0));
-    return { market, symbol, ref: '1001', name: null, currency: 'USD', base: symbol, last: px[symbol] ?? null, amountStep: null, minAmount: null, minCost: null, priceStep: null, contractSize: null, maxLeverage: null, availableQuote: 10_000, availableBase: etoroPositions.filter((p) => p.isBuy).reduce((a, p) => a + p.units, 0), position: null, positions: etoroPositions.map((p) => ({ ...p, openRate: null, pnl: null, invested: null, leverage: 1 })) };
+    return { market, symbol, ref: '1001', name: null, currency: 'USD', base: symbol, last: px[symbol] ?? null, amountStep: null, minAmount: null, minCost: null, priceStep: null, contractSize: null, maxLeverage: null, availableQuote: 10_000, availableBase: etoroPositions.filter((p) => p.isBuy).reduce((a, p) => a + p.units, 0), position: null, positions: etoroPositions.map((p) => ({ ...p, openRate: p.openRate ?? null, pnl: null, invested: null, leverage: 1 })) };
   },
   normalize: async (ticket) => {
     const errors: string[] = [];
@@ -152,16 +188,27 @@ const etoroTrader = (): Trader => ({
       etoroPositions = etoroPositions.filter((x) => x.units > 1e-9);
     } else {
       const oid = `o${placed.length}`;
+      if (etoroLost) {
+        const lost = etoroLost;
+        etoroLost = null;
+        if (lost === 'opened') etoroPositions.push({ id: `e${++etoroN}`, units: t.amount, isBuy: t.side === 'buy', openedAt: clock });
+        throw new TradingError('UNKNOWN_OUTCOME', UNKNOWN_OUTCOME_MESSAGE);
+      }
       if (etoroAnswer === 'rejected') return { status: 'rejected', orderId: oid, message: 'Refuzat de eToro: levier nepermis', followUps: [] };
       if (etoroAnswer === 'pending') {
         etoroStates[oid] = 'pending';
         return { status: 'pending', orderId: oid, message: 'Primit de eToro', followUps: [] };
       }
-      (etoroLate ? etoroLateList : etoroPositions).push({ id: `e${++etoroN}`, units: t.amount, isBuy: t.side === 'buy', openedAt: clock });
+      (etoroLate ? etoroLateList : etoroPositions).push({ id: `e${++etoroN}`, units: t.amount * etoroUnits, isBuy: t.side === 'buy', openedAt: clock, openRate: etoroOpenRate });
     }
     return { status: 'filled', orderId: `o${placed.length}`, message: null, followUps: [] };
   },
-  price: async (symbol) => px[symbol] ?? null,
+  price: async (symbol) => etoroPx[symbol] ?? px[symbol] ?? null,
+  cancel: async (input) => {
+    cancelled.push(input.orderId);
+    etoroWaiting = etoroWaiting.filter((id) => id !== input.orderId);
+    return { status: 'cancelled', orderId: input.orderId, message: null, followUps: [] };
+  },
   lookup: async (orderId) => {
     const st = etoroStates[orderId] ?? 'filled';
     return { status: st, message: st === 'rejected' ? 'Refuzat de eToro: levier nepermis' : st === 'cancelled' ? 'Anulat la eToro.' : null };
@@ -172,7 +219,7 @@ const cryptoTrader = () => {
   const t: Trader = {
     symbols: async () => [],
     instrument: async (market, symbol) => ({ market, symbol, ref: null, name: null, currency: 'USDT', base: 'BTC', last: px['BTC/USDT'] ?? 100, amountStep: 0.0001, minAmount: 0.0001, minCost: 1, priceStep: 0.01, contractSize: null, maxLeverage: 50, availableQuote: 10_000, availableBase: 10, position: null, ...(marginModes !== undefined ? { marginModes } : {}) }),
-    normalize: async (ticket) => ({ ticket, displaySymbol: ticket.symbol, amount: ticket.amount, contracts: null, price: null, triggerPrice: null, last: 100, value: ticket.amount * 100, margin: null, available: 10_000, currency: 'USDT', env: 'live', warnings: [], errors: [...normalizeErrors] }),
+    normalize: async (ticket) => ({ ticket, displaySymbol: ticket.symbol, amount: normalizeAmount ? normalizeAmount(ticket.amount) : ticket.amount, contracts: null, price: null, triggerPrice: null, last: 100, value: ticket.amount * 100, margin: null, available: 10_000, currency: 'USDT', env: 'live', warnings: [], errors: [...normalizeErrors] }),
     place: async (p) => {
       // The bot's key is saved before the order leaves (TD-BOT §4).
       const row = await ctx.db.get<{ state: string }>('SELECT TOP (1) state FROM bots ORDER BY id DESC');
@@ -197,18 +244,13 @@ const cryptoTrader = () => {
   return t;
 };
 
-/** A simulated US market, open (FIX-ETOROPENDING: closed when `marketClosed`). */
+/** A simulated US market, open (FIX-ETOROPENDING: closed when `marketClosed`; FIX-BOTWEEKDAYS: its pre-market on `marketPre`). */
 let marketClosed = false;
-/** FD-FXCOMMODITIES: the forex week, closed over the weekend when set. */
-let fxClosed = false;
+let marketPre = false;
+/** FIX-BOTWEEKDAYS: a weekend day (a share's market shut for a real bot). */
+let weekend = false;
 const fakeStocks = {
-  /** FD-FXCOMMODITIES: a pair's or a commodity's Twelve Data quote. */
-  fxQuote: async (_userId: number, sym: string) => {
-    const p = px[sym];
-    if (p === undefined) throw new Error(`fără ${sym}`);
-    return { symbol: sym, last: p, change: null, changePct: null, open: !fxClosed, fetchedAt: clock };
-  },
-  confirmedStatus: async () => (marketClosed ? { state: 'closed', label: 'Închisă', opensAt: null, closesAt: null, fetchedAt: clock } : { state: 'open', label: 'Deschisă', opensAt: null, closesAt: null, fetchedAt: clock }),
+  confirmedStatus: async () => (marketClosed ? { state: 'closed', label: 'Închisă', opensAt: null, closesAt: null, fetchedAt: clock } : marketPre ? { state: 'pre', label: 'Pre-market', opensAt: null, closesAt: null, fetchedAt: clock } : { state: 'open', label: 'Deschisă', opensAt: null, closesAt: null, fetchedAt: clock }),
   quote: async (sym: string) => {
     const p = px[sym];
     if (p === undefined) throw new Error(`fără ${sym}`);
@@ -320,6 +362,7 @@ beforeEach(async () => {
   placed = [];
   placeError = null;
   normalizeErrors = [];
+  normalizeAmount = null;
   marginModes = undefined;
   shares = {};
   etoroPositions = [];
@@ -327,12 +370,24 @@ beforeEach(async () => {
   etoroLateList = [];
   etoroAnswer = 'filled';
   etoroStates = {};
+  etoroLost = null;
+  etoroPx = {};
+  etoroUnits = 1;
+  etoroOpenRate = null;
+  brokerCash = null;
+  etoroWaiting = [];
+  cancelled = [];
   marketClosed = false;
+  marketPre = false;
+  weekend = false;
   etoroN = 0;
   positions = [];
   futuresFree = 10_000;
   closedHistory = [];
   barSpec = null;
+  vcloses = null;
+  vopens = {};
+  closeTodayMin = null;
   mood = { index: 50, area: 50, areaCount: 20 };
   aiAnswer = null;
   aiAsked = [];
@@ -343,14 +398,18 @@ beforeEach(async () => {
     now: () => clock,
     uuid: () => `0f3c2a1e-5b6d-4c7e-8f90-${String(++keyN).padStart(12, '0')}`,
     stocks: fakeStocks as never,
+    tradingDay: () => !weekend,
+    vwapBars: async (_u, _input, _sym, now) => vwapBarAt(now),
+    closeToday: () => closeTodayMin,
     // The closed bar of the bot's timeframe (an hour, a day for shares without a Twelve Data key).
-    bars: async (_u, input, _s, now) => {
+    bars: async (_u, input, sym, now) => {
       const tf = tfSeconds(input.tf) * 1000;
-      return barSpec ? { ...slingshot(barSpec.signals, barSpec.alerts, Math.floor(now / tf) * tf - tf, barSpec.setups), ...(barSpec.range ?? {}), ...(barSpec.candles ? { candles: barSpec.candles } : {}) } : null;
+      // The closed bar's close: the symbol's price (FIX-NEARSTOP measures from it), unless the spec says another.
+      return barSpec ? { ...slingshot(barSpec.signals, barSpec.alerts, Math.floor(now / tf) * tf - tf, barSpec.setups), ...(barSpec.range ?? {}), ...(barSpec.candles ? { candles: barSpec.candles } : {}), close: barSpec.close ?? px[sym] ?? px['BTC/USDT'] ?? 100 } : null;
     },
     accounts: Object.assign(Object.create(Object.getPrototypeOf(d.accounts)), d.accounts, {
       // FD-PAPER: a Paper Trading profile's portfolio is its own (the engine's); the other accounts are simulated here.
-      portfolio: async (id: number) => ((await ctx.accounts.isPaper(id)) ? d.accounts.portfolio(id) : ({ accountId: id, exchange: 'kucoin', kind: 'crypto', currency: 'USDT', cash: null, asOf: null, mode: 'classic', balances: [{ asset: 'USDT', account: 'trade', total: 10_000, free: 10_000, used: 0, price: 1, value: 10_000, avgPrice: null, avgSource: null, pnl: null, pnlPct: null }, ...Object.entries(shares).map(([asset, total]) => ({ asset, account: 'invest', total, free: total, used: 0, price: null, value: null, avgPrice: null, avgSource: null, pnl: null, pnlPct: null })), ...(etoroPositions.some((p) => p.isBuy) ? [{ asset: 'AAPL', account: 'etoro', total: etoroPositions.filter((p) => p.isBuy).reduce((a, p) => a + p.units, 0), free: 0, used: 0, price: null, value: null, avgPrice: null, avgSource: null, pnl: null, pnlPct: null }] : [])] as never, positions: [...positions, ...etoroPositions.filter((p) => !p.isBuy).map((p) => ({ symbol: 'AAPL/USD', side: 'short', contracts: p.units, size: p.units, entryPrice: null, markPrice: null, unrealizedPnl: null, percentage: null, liquidationPrice: null, leverage: 1, marginMode: null, notional: null }))], orders: [], fills: [], totals: { spotValue: 0, unrealizedPnl: 0, futuresAvailable: futuresFree }, errors: {}, stale: {}, fetchedAt: clock }) as Portfolio),
+      portfolio: async (id: number) => ((await ctx.accounts.isPaper(id)) ? d.accounts.portfolio(id) : ({ accountId: id, exchange: 'kucoin', kind: 'crypto', currency: 'USDT', cash: brokerCash, asOf: null, mode: 'classic', balances: [{ asset: 'USDT', account: 'trade', total: 10_000, free: 10_000, used: 0, price: 1, value: 10_000, avgPrice: null, avgSource: null, pnl: null, pnlPct: null }, ...Object.entries(shares).map(([asset, total]) => ({ asset, account: 'invest', total, free: total, used: 0, price: null, value: null, avgPrice: null, avgSource: null, pnl: null, pnlPct: null })), ...(etoroPositions.some((p) => p.isBuy) ? [{ asset: 'AAPL', account: 'etoro', total: etoroPositions.filter((p) => p.isBuy).reduce((a, p) => a + p.units, 0), free: 0, used: 0, price: null, value: null, avgPrice: null, avgSource: null, pnl: null, pnlPct: null }] : [])] as never, positions: [...positions, ...etoroPositions.filter((p) => !p.isBuy).map((p) => ({ symbol: 'AAPL/USD', side: 'short', contracts: p.units, size: p.units, entryPrice: null, markPrice: null, unrealizedPnl: null, percentage: null, liquidationPrice: null, leverage: 1, marginMode: null, notional: null }))], orders: etoroWaiting.map((id) => ({ id, market: 'spot', symbol: 'AAPL', type: 'market', side: 'buy', price: null, triggerPrice: null, amount: null, filled: null, status: 'open', timestamp: clock, reduceOnly: false, stop: null })) as never, fills: [], totals: { spotValue: 0, unrealizedPnl: 0, futuresAvailable: futuresFree }, errors: {}, stale: {}, fetchedAt: clock }) as Portfolio),
     }),
     daily: Object.assign(Object.create(Object.getPrototypeOf(d.daily)), d.daily, {
       scopeFor: async () => null,
@@ -433,7 +492,8 @@ describe('a grid on a Paper Trading profile, end to end (FD-BOT §4, FD-PAPER)',
     // The profile holds what the bot holds: nothing once it closed everything.
     const pf = await ctx.accounts.portfolio(paperCrypto);
     expect(pf.positions).toEqual([]);
-    expect((await put(`/api/bots/${bot.id}`, { name: 'x', endsAt: null, endAction: 'close', dailyLoss: null, lossStop: null, fee: 0.1 })).statusCode).toBe(409);
+    // FIX-BOTEDITSTOPPED: a stopped bot's settings change (it restarts with them).
+    expect((await put(`/api/bots/${bot.id}`, { name: 'x', endsAt: null, endAction: 'close', dailyLoss: null, lossStop: null, fee: 0.1 })).statusCode).toBe(200);
     expect((await del(`/api/bots/${bot.id}`)).json()).toEqual({ ok: true });
     expect((await get('/api/bots')).json()).toEqual([]);
   });
@@ -508,13 +568,14 @@ describe('DCA, the period, the pause and the loss limits (FD-BOT §3, §5)', () 
     expect(d.dca?.cycle).toBe(2);
   });
 
-  it('no price for 10 minutes is a problem that passes by itself when the price is back', async () => {
+  it('FIX-BOTNEVERSTOP: no price for 10 minutes is said once, the bot keeps running; the price back is said', async () => {
     const bot = await make({ strategy: 'dca', ...common, dca });
     await look();
     delete px['BTC/USDT'];
-    for (let i = 0; i < 21; i++) await look();
+    for (let i = 0; i < 25; i++) await look();
     let d = await detail(bot.id);
-    expect(d).toMatchObject({ status: 'problem', statusReason: 'Prețul nu se poate citi de 10 minute.' });
+    expect(d.status).toBe('running');
+    expect(d.events.filter((e) => /^Prețul nu se poate citi de 10 minute/.test(e.message))).toHaveLength(1);
     px['BTC/USDT'] = 101;
     await look();
     d = await detail(bot.id);
@@ -587,21 +648,37 @@ describe('real orders (FD-BOT §2, §8, §9)', () => {
     expect((await get('/api/trading/log')).json().filter((r: { action: string }) => r.action === 'order').map((r: { status: string }) => r.status).sort()).toEqual(['error', 'sent']);
   });
 
-  it('an order whose fate is unknown is a problem; "Reia" forgets it; a deleted account ends the bot', async () => {
+  it('FIX-BOTUNSURE, FIX-BOTNEVERSTOP: an order whose fate is unknown is said, never a stop; the symbol waits 15 minutes; a deleted account ends the bot', async () => {
     const bot = await make({ strategy: 'dca', ...common, exec: 'real', accountId: account, market: 'futures', leverage: 2, dca });
     placeError = new TradingError('UNKNOWN_OUTCOME', 'Nu știm sigur dacă ordinul a ajuns.');
     await look();
     let d = await detail(bot.id);
-    expect(d).toMatchObject({ status: 'problem', statusReason: expect.stringMatching(/Nu știm sigur/) });
+    expect(d.status).toBe('running');
+    expect(d.events[0]?.message).toMatch(/^Platforma n-a răspuns la ordinul de la \d\d:\d\d UTC \(Nu știm sigur dacă ordinul a ajuns\)\. Botul merge mai departe/);
     await look();
     expect(placed).toHaveLength(0);
-    expect((await post(`/api/bots/${bot.id}/resume`)).json().status).toBe('running');
-    await look();
+    await look(15 * MIN);
     expect(placed).toHaveLength(1);
     await ctx.db.run('DELETE FROM exchange_accounts WHERE id = ?', [account]);
     await look();
     d = await detail(bot.id);
     expect(d).toMatchObject({ status: 'ended', statusReason: expect.stringMatching(/Contul a fost șters/), account: null });
+  });
+
+  it('FIX-CONTRACTROUND: the bot books what the platform placed after its rounding, so nothing seems closed outside it', async () => {
+    const bot = await make({ strategy: 'dca', ...common, exec: 'real', accountId: account, market: 'futures', leverage: 2, dca });
+    // The platform cuts the amount by one of its steps (as KuCoin cut 3,8 SOL to 37 contracts).
+    normalizeAmount = (a) => Number((a - 0.0001).toFixed(4));
+    await look();
+    expect(placed).toHaveLength(1);
+    const left = Number(((placed[0]?.amount as number) - 0.0001).toFixed(4));
+    expect((await detail(bot.id)).dca?.deal?.qty).toBeCloseTo(left, 9);
+    // The account holds what was placed: the bot sees its own position, not a part closed outside it.
+    positions = [{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: left, size: left, entryPrice: 101, markPrice: 101, unrealizedPnl: 0, percentage: null, liquidationPrice: null, leverage: 2, marginMode: 'cross', notional: 101 * left }];
+    await look(2 * MIN);
+    const d = await detail(bot.id);
+    expect(d.history).toHaveLength(0);
+    expect(d.events.some((e) => /nu mai e în cont/.test(e.message))).toBe(false);
   });
 
   it('a position closed outside the bot is booked "din afară"; a foreign position keeps the bot out', async () => {
@@ -627,7 +704,7 @@ describe('real orders (FD-BOT §2, §8, §9)', () => {
     expect(d.events.some((e) => /nu mai e în cont/.test(e.message))).toBe(true);
   });
 
-  it('a refused entry waits 5 minutes, said once; a problem sends nothing and cannot be paused', async () => {
+  it('a refused entry waits 5 minutes, said once; FIX-BOTNEVERSTOP: an order error is said once and the bot goes on', async () => {
     const bot = await make({ strategy: 'dca', ...common, exec: 'real', accountId: account, market: 'futures', leverage: 2, dca });
     normalizeErrors = ['Fonduri insuficiente.'];
     await look();
@@ -644,21 +721,20 @@ describe('real orders (FD-BOT §2, §8, §9)', () => {
     expect(placed).toHaveLength(1);
     const q = placed[0]?.amount as number;
     positions = [{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: q, size: q, entryPrice: 101, markPrice: 101, unrealizedPnl: 0, percentage: null, liquidationPrice: null, leverage: 2, marginMode: 'cross', notional: 101 * q }];
-    // A problem: no order, not even the take profit, until "Reia"; "Pauză" is not offered.
+    // The safety order fails (the key's rights): said once, the bot keeps running; the take profit goes out after.
     placeError = new TradingError('PERMISSION', 'Cheia nu are dreptul de tranzacționare.');
     px['BTC/USDT'] = 96;
     await look();
-    expect((await detail(bot.id)).status).toBe('problem');
-    expect((await post(`/api/bots/${bot.id}/pause`)).statusCode).toBe(409);
+    d = await detail(bot.id);
+    expect(d.status).toBe('running');
+    expect(d.events.filter((e) => e.kind === 'problem')).toHaveLength(1);
+    expect(d.events.find((e) => e.kind === 'problem')?.message).toMatch(/^Ordinul n-a mers: Cheia nu are dreptul de tranzacționare\. .* Botul mai încearcă peste 5 minute\.$/);
     px['BTC/USDT'] = 110;
-    await look();
-    expect(placed).toHaveLength(1);
-    expect((await detail(bot.id)).events.filter((e) => e.kind === 'problem')).toHaveLength(1);
-    await post(`/api/bots/${bot.id}/resume`);
     await look();
     d = await detail(bot.id);
     expect(placed).toHaveLength(2);
     expect(d.history[0]?.reason).toBe('tp');
+    expect(d.status).toBe('running');
   });
 
   it("a real grid's unit is whole steps of the platform, so the account holds what the bot thinks", async () => {
@@ -854,18 +930,137 @@ describe('real bots on shares (FD-BOT §10)', () => {
     expect(d.events.map((e) => e.message).join(' ')).toMatch(/eToro nu a deschis poziția long \(Refuzat de eToro: levier nepermis\)/);
   });
 
-  it('FIX-BOT24: a bot on eToro runs while the US market is closed, at eToro\'s price: it enters and exits at its levels', async () => {
-    marketClosed = true;
+  it('FIX-BOTWEEKDAYS: a real bot on eToro trades Monday to Friday at every hour (the session closed too), at eToro\'s price; on a weekend it sends nothing', async () => {
     const bot = await make({ ...stock, accountId: etoro });
     await firstBar();
+    // A weekend: the signal waits, nothing sent, nothing noted as open.
+    weekend = true;
     await nextBar({ signals: [{ entry: 195, sl: 190, tp: 230 }] });
+    expect(placed).toEqual([]);
+    expect((await detail(bot.id)).positions).toEqual([]);
+    // Monday at night (the session closed, Nasdaq says so): the signal still holds, it enters at eToro's price.
+    weekend = false;
+    marketClosed = true;
+    await look();
     expect(placed[0]).toMatchObject({ side: 'buy', stopLoss: 190, takeProfit: 230 });
+    // Its take profit reached at night: out at once.
     px.AAPL = 231;
     await look();
     expect(placed[1]).toMatchObject({ side: 'sell', close: { positionIds: ['e1'] } });
     expect((await detail(bot.id)).history.map((t) => t.reason)).toEqual(['tp']);
     // The check says it.
-    expect((await post('/api/bots/check', { ...stock, accountId: etoro })).json().warnings.join(' ')).toMatch(/rulează non-stop/);
+    expect((await post('/api/bots/check', { ...stock, accountId: etoro })).json().warnings.join(' ')).toMatch(/de luni până vineri, la orice oră \(pre-market, sesiunea, after-hours și noaptea\), la prețul eToro/);
+  });
+
+  it('FIX-BOTWEEKDAYS: elsewhere (Trading 212) a real bot trades while there is a live price: the pre-market too; at night nothing', async () => {
+    const bot = await make({ ...stock, accountId: t212 });
+    await firstBar();
+    marketClosed = true;
+    await nextBar({ signals: [{ entry: 195, sl: 190, tp: 230 }] });
+    expect(placed).toEqual([]);
+    // The pre-market: its price, the entry.
+    marketClosed = false;
+    marketPre = true;
+    await look();
+    expect(placed[0]).toMatchObject({ side: 'buy', market: 'stock', symbol: 'AAPL' });
+    expect((await detail(bot.id)).positions).toHaveLength(1);
+    expect((await post('/api/bots/check', { ...stock, accountId: t212 })).json().warnings.join(' ')).toMatch(/de luni până vineri, cât are un preț live: pre-market, sesiunea și after-hours \(04:00–20:00/);
+  });
+
+  it('FIX-BOTUNSURE: eToro does not answer an opening: the bot goes on; the position that shows is its own; none within 15 minutes: let go', async () => {
+    const bot = await make({ ...stock, accountId: etoro });
+    await firstBar();
+    etoroLost = 'opened';
+    await nextBar({ signals: [{ entry: 195, sl: 190, tp: 230 }] });
+    let d = await detail(bot.id);
+    expect(d.status).toBe('running');
+    expect(d.positions).toHaveLength(1);
+    // The next look finds it at eToro: the bot's (its exit closes it by id).
+    await look();
+    px.AAPL = 231;
+    await look();
+    expect(placed.at(-1)).toMatchObject({ side: 'sell', close: { positionIds: ['e1'] } });
+    expect((await detail(bot.id)).history.map((t) => t.reason)).toEqual(['tp']);
+
+    // Another one eToro never opened: kept as on its way, let go after 15 minutes, no problem, no result.
+    px.AAPL = 200;
+    etoroLost = 'none';
+    await nextBar({ signals: [{ time: 11_000, entry: 195, sl: 190, tp: 230 }] });
+    expect((await detail(bot.id)).positions).toHaveLength(1);
+    await look(10 * MIN);
+    expect((await detail(bot.id)).positions).toHaveLength(1);
+    await look(6 * MIN);
+    d = await detail(bot.id);
+    expect(d.status).toBe('running');
+    expect(d.positions).toEqual([]);
+    expect(d.history).toHaveLength(1);
+    expect(d.events.map((e) => e.message).join(' ')).toMatch(/eToro nu a deschis poziția long \(eToro nu a răspuns la ordin, iar după 15 minute nu arată nicio poziție deschisă de el\)/);
+  });
+
+  it('FIX-PRICECHECK, FIX-ETOROUNITS: an eToro price far from the market\'s is not taken (no false stop loss); the units and price eToro opened with are the bot\'s', async () => {
+    const bot = await make({ ...stock, accountId: etoro, leverage: 5 });
+    await firstBar();
+    // eToro opens 94,6% of the units asked, at 201.
+    etoroUnits = 0.946;
+    etoroOpenRate = 201;
+    await nextBar({ signals: [{ entry: 199, sl: 190, tp: 230 }] });
+    let d = await detail(bot.id);
+    const asked = placed[0]?.amount as number;
+    await look();
+    d = await detail(bot.id);
+    expect(d.positions[0]?.qty).toBeCloseTo(asked * 0.946, 9);
+    expect(d.positions[0]?.entry).toBe(201);
+    expect(d.events.some((e) => /^LONG deschis la eToro: [\d,.]+ unități la 201, suma [\d,.]+ USD \(5×\); botul notase [\d,.]+ la 200 \(eToro a deschis altfel, de obicei din lipsă de bani liberi în cont\): botul le ia pe acestea\.$/.test(e.message))).toBe(true);
+    // FIX-PUSHREAL: the entry waits for eToro (no notification from it); the position found carries the real sum.
+    expect(d.events.find((e) => e.kind === 'enter')?.detail).toMatchObject({ confirm: true });
+    expect(d.events.find((e) => e.detail?.opened)?.detail).toMatchObject({ opened: true, price: 201, leverage: 5 });
+    // eToro says 178 (the dollar in euro) while the market is at 200: no stop loss, said once.
+    etoroPx.AAPL = 178;
+    await look();
+    await look();
+    d = await detail(bot.id);
+    expect(d.positions).toHaveLength(1);
+    expect(d.history).toEqual([]);
+    expect(d.events.filter((e) => e.message.startsWith('eToro a dat pentru AAPL 178, departe de prețul pieței (200)'))).toHaveLength(1);
+    // The market itself falls under the stop loss: out, at the market's price.
+    etoroPx = {};
+    px.AAPL = 189;
+    await look();
+    d = await detail(bot.id);
+    expect(d.history[0]).toMatchObject({ reason: 'sl', exit: 189 });
+    expect(d.history[0]?.qty).toBeCloseTo(asked * 0.946, 9);
+  });
+
+  it('FIX-BOTCASH: no free cash at eToro: the entry is not sent, said why; with cash it goes', async () => {
+    const bot = await make({ ...stock, accountId: etoro });
+    await firstBar();
+    brokerCash = 0;
+    await nextBar({ signals: [{ entry: 199, sl: 190, tp: 230 }] });
+    let d = await detail(bot.id);
+    expect(placed).toEqual([]);
+    expect(d.positions).toEqual([]);
+    expect(d.events[0]?.message).toBe('LONG: în cont nu sunt bani liberi pentru intrare (0,00 USD disponibili): botul nu trimite ordinul.');
+    brokerCash = 1000;
+    await nextBar({ signals: [{ time: 9500, entry: 199, sl: 190, tp: 230 }] });
+    d = await detail(bot.id);
+    expect(placed).toHaveLength(1);
+    expect(d.positions).toHaveLength(1);
+  });
+
+  it('FIX-BOTSTRAY: an opening eToro refused but keeps waiting is cancelled by the bot at its next look, said', async () => {
+    const bot = await make({ ...stock, accountId: etoro });
+    await firstBar();
+    etoroAnswer = 'rejected';
+    await nextBar({ signals: [{ entry: 199, sl: 190, tp: 230 }] });
+    expect((await detail(bot.id)).positions).toEqual([]);
+    // eToro lists it waiting all the same (its id: the order's).
+    etoroWaiting = ['o1'];
+    await look();
+    expect(cancelled).toEqual(['o1']);
+    expect((await detail(bot.id)).events.some((e) => /^eToro refuzase intrarea de la \d\d:\d\d UTC, dar o ținea în așteptare \(ordinul o1\): botul a anulat-o\.$/.test(e.message))).toBe(true);
+    // Not again.
+    await look();
+    expect(cancelled).toEqual(['o1']);
   });
 
   it('FIX-ETOROLEV3: at eToro the leverage is 1×, 2× or 5×: another one is refused by the check, and a bot that has one sends nothing', async () => {
@@ -1011,7 +1206,7 @@ describe('Slingshot Premium (FD-BOT §6)', () => {
   });
 
   it('FD-BOTDIR: the market score is low for a negative market: a short enters under its maximum, a long stays out under its minimum; the other way round when positive', async () => {
-    const bot = await make({ strategy: 'premium', ...common, market: 'futures', leverage: 3, premium: { ...premium, direction: 'both', longMin: 55, shortMax: 45, areaVeto: false } });
+    const bot = await make({ strategy: 'premium', ...common, market: 'futures', leverage: 3, premium: { ...premium, direction: 'both', longMin: 55, shortMax: 45, areaVeto: true } });
     await firstBar();
     // 50 + 50 × (20 × −0.6 + 30 × −0.4 + 15 × −0.6) / 85 (no news about the symbol, no break of structure) = 30.6.
     mood = { index: 20, area: 30, areaCount: 20 };
@@ -1043,7 +1238,7 @@ describe('Slingshot Premium (FD-BOT §6)', () => {
   });
 
   it('FD-BOTDIR: two signals on one bar, both within their thresholds: the side the market favours first, only it asks the AI; the check says the thresholds', async () => {
-    const bot = await make({ strategy: 'premium', ...common, market: 'futures', leverage: 3, premium: { ...premium, direction: 'both', longMin: 0, shortMax: 100, areaVeto: false, ai: 'confirm' } });
+    const bot = await make({ strategy: 'premium', ...common, market: 'futures', leverage: 3, premium: { ...premium, direction: 'both', longMin: 0, shortMax: 100, areaVeto: true, ai: 'confirm' } });
     await firstBar();
     mood = { index: 20, area: 30, areaCount: 20 };
     aiAnswer = { decision: 'enter', confidence: 70, reason: 'Piața e negativă.', risks: [] };
@@ -1066,7 +1261,34 @@ describe('Slingshot Premium (FD-BOT §6)', () => {
     expect((await say({ direction: 'long', longMin: 94, shortMax: 5 })).warnings.filter((w) => w.includes('niciodată'))).toEqual([]);
   });
 
-  it('the area against, a short on a long-only bot: no entry, with the reason; a signal before the start is not taken', async () => {
+  it('FIX-AREASCORE: „Aria trebuie să fie de acord” off: no score, no thresholds; the AI without the score; the check says so', async () => {
+    const futures = { strategy: 'premium', ...common, market: 'futures', leverage: 3 };
+    const bot = await make({ ...futures, premium: { ...premium, direction: 'both', longMin: 55, shortMax: 45, areaVeto: false, ai: 'confirm' } });
+    await firstBar();
+    // A positive market (64,1 with the score on, above the short's 45): the short still enters.
+    mood = { index: 80, area: 55, areaCount: 20 };
+    aiAnswer = { decision: 'enter', confidence: 70, reason: 'Semnal curat.', risks: [] };
+    await nextBar({ signals: [{ side: 'short', time: 9000, sl: 110, tp: 90 }] });
+    const d = await detail(bot.id);
+    expect(d.positions[0]).toMatchObject({ side: 'short' });
+    const enter = d.events.find((e) => e.kind === 'enter');
+    expect(enter?.message).toMatch(/^SHORT la 101 3×: SL 110, TP 90\. Suma: /);
+    expect(enter?.detail?.score).toBeUndefined();
+    expect(aiAsked).toHaveLength(1);
+    expect(aiAsked[0]?.prompt).toContain('Botul nu folosește scorul pieței (utilizatorul l-a oprit).');
+    expect(aiAsked[0]?.prompt).not.toContain('Scorul pieței (0–100');
+    const c = (await post('/api/bots/check', { ...futures, premium: { ...premium, direction: 'both', longMin: 95, shortMax: 5, areaVeto: false } })).json() as BotCheck;
+    expect(c.summary.join(' ')).toContain('Intră la setup-ul Slingshot long și short de pe 1h, la închiderea primei lumânări cu setup-ul în formare, fără filtrul scorului pieței („Aria trebuie să fie de acord” e oprită)');
+    expect(c.warnings.filter((w) => w.includes('niciodată'))).toEqual([]);
+    // FIX-WEIGHTS100: the weights are percents, 100 together while the score is used.
+    const heavy = { ...DEFAULT_WEIGHTS, day: 30 };
+    const on = (await post('/api/bots/check', { ...futures, premium: { ...premium, weights: heavy } })).json() as BotCheck;
+    expect(on.errors).toContain('Ponderile scorului trebuie să facă împreună 100% (acum 110%).');
+    const off = (await post('/api/bots/check', { ...futures, premium: { ...premium, weights: heavy, areaVeto: false } })).json() as BotCheck;
+    expect(off.errors.filter((e) => e.startsWith('Ponderile'))).toEqual([]);
+  });
+
+  it('the market score against, a short on a long-only bot: no entry, with the reason; a signal before the start is not taken', async () => {
     const bot = await make({ strategy: 'premium', ...common, premium });
     clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
     // The bar closed before the bot's first look: noted, not taken.
@@ -1078,7 +1300,7 @@ describe('Slingshot Premium (FD-BOT §6)', () => {
     const d = await detail(bot.id);
     expect(d.positions).toEqual([]);
     const msgs = d.events.map((e) => e.message);
-    expect(msgs).toContain('LONG: aria Crypto e negativă (30).');
+    expect(msgs.some((m) => /^LONG: scorul pieței [\d,]+ e sub minimul pentru long \(50\)\.$/.test(m))).toBe(true);
     expect(msgs).toContain('SHORT: botul face doar long.');
   });
 
@@ -1760,6 +1982,8 @@ describe('FD-TRADES: the trades a bot made, in the account\'s history', () => {
     const h = await history(account);
     expect(h.rows).toEqual([expect.objectContaining({ source: 'bot', bot: { id: bot.id, name: 'Test' }, market: 'spot', leverage: 1, entry: 100, exit: 105, tp: 105, sl: null, reason: 'grilă', pnl: 4.8 })]);
     expect(h.rows[0]?.pnlPct).toBeCloseTo(4.8, 9);
+    // FD-TRADEDETAIL: the bot's fees (its result is after them), no funding.
+    expect(h.rows[0]).toMatchObject({ fee: 0.2, funding: null });
     // FIX-HISTAMOUNT: a spot trade's amount is its cost.
     expect(h.rows[0]?.margin).toBeCloseTo(100, 9);
     // Somebody else's account: not found.
@@ -2454,7 +2678,7 @@ describe('FIX-BOTSHORTS: the entry at the setup, its levels at the confirmation,
     await nextBar({ signals: [], setups: [{ v2Bar: 10, v2Time: 10_000 }] });
     let d = await detail(bot.id);
     expect(d.positions).toEqual([]);
-    expect(d.events.filter((e) => e.message === 'LONG (în formare): aria Crypto e negativă (30).')).toHaveLength(1);
+    expect(d.events.filter((e) => /^LONG \(în formare\): scorul pieței [\d,]+ e sub minimul pentru long \(50\)\.$/.test(e.message))).toHaveLength(1);
     mood.area = 50;
     await nextBar({ signals: [], setups: [{ v2Bar: 10, v2Time: 10_000 }] });
     d = await detail(bot.id);
@@ -2509,7 +2733,7 @@ describe('FIX-BOTSHORTS: the entry at the setup, its levels at the confirmation,
     futuresFree = 0;
     await nextBar({ signals: [], setups: [{}] });
     expect(placed).toEqual([]);
-    expect((await msgs(bot.id)).filter((x) => x === 'LONG (în formare): în cont nu e nimic disponibil.')).toHaveLength(2);
+    expect((await msgs(bot.id)).filter((x) => x === 'LONG (în formare): în cont nu sunt bani liberi pentru intrare (0,00 USDT disponibili): botul nu trimite ordinul.')).toHaveLength(2);
     // BTC: 100 of margin and 0,3 of fee fit in 150; ETH: what is left (49,7), less its fee, at 3×.
     futuresFree = 150;
     await nextBar({ signals: [], setups: [{}] });
@@ -2536,82 +2760,6 @@ describe('FIX-BOTSHORTS: the entry at the setup, its levels at the confirmation,
     expect(pos?.signalTime).toBeUndefined();
     await look(4 * HOUR);
     expect((await detail(bot.id)).positions).toHaveLength(1);
-  });
-});
-
-describe('FD-FXCOMMODITIES: bots on forex and commodities (Twelve Data, in USD; eToro forex only, a Paper profile both)', () => {
-  let t212: number;
-  let etoro: number;
-  const fxBot = { strategy: 'premium', ...common, exec: 'real', market: 'stock', symbols: ['EUR/USD'], tf: '1h', premium: { ...premium, amount: 1000 } };
-  const firstBar = async () => {
-    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
-    barSpec = { signals: [] };
-    await look(1);
-  };
-  const nextBar = async (spec: NonNullable<typeof barSpec>) => {
-    barSpec = spec;
-    await look(HOUR);
-  };
-  beforeEach(async () => {
-    fxClosed = false;
-    px['EUR/USD'] = 1.1;
-    px['XAU/USD'] = 3600;
-    // The user's Twelve Data key and its catalog, for the check (the engine's data are the simulated ones).
-    const td = ctx.stocks as unknown as Record<string, unknown>;
-    td.hasKey = async () => true;
-    td.fxEntry = async (_u: number, kind: string, symbol: string) => (['EUR/USD', 'XAU/USD'].includes(symbol) ? { symbol, name: symbol, group: kind === 'forex' ? 'Major' : 'Precious Metal' } : null);
-    td.timeframesFor = async () => ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w'];
-    td.fxQuote = fakeStocks.fxQuote;
-    t212 = (await ctx.accounts.create(1, { exchange: 'trading212', label: 'T212', credentials: { apiKey: 'k1234567', secret: 's1234567' } })).id;
-    await ctx.accounts.setTrading(t212, ['stock']);
-    etoro = (await ctx.accounts.create(1, { exchange: 'etoro', label: 'eToro', credentials: { publicKey: 'pub-12345678', userKey: 'usr-12345678' } })).id;
-    await ctx.accounts.setTrading(etoro, ['stock']);
-  });
-
-  it('the check: the Twelve Data key, a symbol Twelve Data has, forex only on eToro, none on Trading 212', async () => {
-    const errs = async (body: Record<string, unknown>) => (await post('/api/bots/check', body)).json().errors as string[];
-    expect(await errs({ ...fxBot, accountId: paperStocks })).toEqual([]);
-    expect(await errs({ ...fxBot, accountId: paperStocks, symbols: ['XAU/USD'] })).toEqual([]);
-    expect(await errs({ ...fxBot, accountId: etoro })).toEqual([]);
-    expect(await errs({ ...fxBot, accountId: etoro, symbols: ['EUR/USD', 'XAU/USD'] })).toContain(`XAU/USD: ${ETORO_COMMODITY_TEXT}`);
-    expect(await errs({ ...fxBot, accountId: t212 })).toContain(FX_ACCOUNT_TEXT);
-    // FIX-ETOROFX: the yen is USD/JPY at eToro (the other way round): taken, traded through it.
-    expect((await errs({ ...fxBot, accountId: etoro, symbols: ['EUR/USD', 'JPY/USD'] })).join(' ')).not.toMatch(/JPY\/USD: eToro/);
-    expect(await errs({ ...fxBot, accountId: paperStocks, symbols: ['AUD/USD'] })).toContain('Twelve Data nu are perechea AUD/USD.');
-    (ctx.stocks as unknown as Record<string, unknown>).hasKey = async () => false;
-    expect(await errs({ ...fxBot, accountId: paperStocks })).toContain(FX_KEY_TEXT);
-  });
-
-  it('a Paper profile: EUR/USD entered on a signal at Twelve Data\'s price, kept as EURUSD; no area (a negative Acțiuni area does not stop it); out at its stop loss', async () => {
-    // The Acțiuni area against a long: a share would be stopped by it, a pair is not.
-    mood = { index: 50, area: 50, areaCount: 20, stocks: 20 };
-    const bot = await make({ ...fxBot, accountId: paperStocks });
-    await firstBar();
-    await nextBar({ signals: [{ entry: 1.1, sl: 1.09, tp: 1.13 }] });
-    let d = await detail(bot.id);
-    expect(d.positions[0]).toMatchObject({ symbol: 'EUR/USD', side: 'long', entry: 1.1, sl: 1.09, tp: 1.13 });
-    const parts = d.events.find((e) => e.kind === 'enter')?.detail?.score?.parts ?? [];
-    expect(parts.find((p) => p.key === 'area')).toMatchObject({ value: null });
-    // The profile holds it in eToro's compact form.
-    const pf = await ctx.accounts.portfolio(paperStocks, true);
-    expect(pf.positions.map((p) => p.symbol)).toEqual(['EURUSD/USD']);
-    // Over the weekend nothing moves (a profile trades the open week).
-    fxClosed = true;
-    px['EUR/USD'] = 1.08;
-    await look();
-    expect((await detail(bot.id)).positions).toHaveLength(1);
-    fxClosed = false;
-    await look();
-    d = await detail(bot.id);
-    expect(d.positions).toEqual([]);
-    expect(d.history[0]).toMatchObject({ symbol: 'EUR/USD', reason: 'sl' });
-  });
-
-  it('eToro: the order goes on the chart\'s pair with both levels (eToro\'s connector names it EURUSD)', async () => {
-    await make({ ...fxBot, accountId: etoro });
-    await firstBar();
-    await nextBar({ signals: [{ entry: 1.1, sl: 1.09, tp: 1.13 }] });
-    expect(placed[0]).toMatchObject({ market: 'stock', symbol: 'EUR/USD', side: 'buy', stopLoss: 1.09, takeProfit: 1.13 });
   });
 });
 
@@ -2654,3 +2802,647 @@ describe('FIX-LATEENTRY: a signal still active, caught late at a price still goo
     expect((await detail(bot.id)).positions).toHaveLength(0);
   });
 });
+
+describe('FD-CLOSEALL: positions closed from Sentiq leave the account’s bots at once', () => {
+  const kucoin = async (n: number) => {
+    const id = (await ctx.accounts.create(1, { exchange: 'kucoin', label: `KuCoin ${n}`, credentials: { apiKey: `k${n}234567`, secret: `s${n}234567`, password: `p${n}234567` } })).id;
+    await ctx.accounts.setTrading(id, ['spot', 'futures']);
+    return id;
+  };
+  const stateOf = async (id: number) => JSON.parse((await ctx.db.get<{ state: string }>('SELECT state FROM bots WHERE id = ?', [id]))!.state) as BotState;
+  const commandOf = async (id: number) => (await ctx.db.get<{ command: string | null }>('SELECT command FROM bots WHERE id = ?', [id]))?.command ?? null;
+  const journal = async (id: number) => (await ctx.db.all<{ message: string }>('SELECT message FROM bot_events WHERE bot_id = ? ORDER BY id', [id])).map((e) => e.message);
+
+  it('taken out at the next look while the platform still lists them, at the close’s price; not one opened after; only that account’s bots', async () => {
+    const account = await kucoin(1);
+    const other = await kucoin(2);
+    const bot = await make({ strategy: 'premium', ...common, name: 'Crypto', exec: 'real', accountId: account, market: 'futures', leverage: 3, premium });
+    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+    barSpec = { signals: [{}] };
+    await look(HOUR);
+    const pos = (await stateOf(bot.id)).premium?.positions[0];
+    expect(pos).toMatchObject({ symbol: 'BTC/USDT', side: 'long' });
+    barSpec = { signals: [] };
+    // A bot on another account (made now: the simulated platform checks the newest bot's order key).
+    const elsewhere = await make({ strategy: 'premium', ...common, name: 'Altul', exec: 'real', accountId: other, market: 'futures', leverage: 3, premium });
+    // The platform still lists it (it does for a few seconds after a close).
+    positions = [{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: 100, size: pos!.qty, entryPrice: 101, markPrice: 101, unrealizedPnl: 0, percentage: null, liquidationPrice: null, leverage: 3, marginMode: 'isolated', notional: 10_100 }];
+    const sent = placed.length;
+
+    // A close from before the position opened: not this position.
+    expect(await ctx.bots.closedOutside(1, account, [{ symbol: 'BTC/USDT:USDT', side: 'long', price: 99, at: pos!.openedAt - 1 }])).toBe(1);
+    await look();
+    expect((await stateOf(bot.id)).premium?.positions).toHaveLength(1);
+    expect(await commandOf(bot.id)).toBeNull();
+
+    // „Închide tot” on the account: this bot told (not the other account's), the position out at the next look.
+    const close = { symbol: 'BTC/USDT:USDT', side: 'long' as const, price: 99, at: clock };
+    expect(await ctx.bots.closedOutside(1, account, [close])).toBe(1);
+    expect(JSON.parse((await commandOf(bot.id)) ?? '{}')).toEqual({ closed: [close] });
+    expect(await commandOf(elsewhere.id)).toBeNull();
+    await look();
+    expect((await stateOf(bot.id)).premium?.positions).toEqual([]);
+    expect((await detail(bot.id)).history[0]).toMatchObject({ symbol: 'BTC/USDT', side: 'long', reason: 'external', exit: 99 });
+    expect((await journal(bot.id)).at(-1)).toMatch(/^Poziția long a fost închisă din Sentiq \(„Închide tot”\)\. Socotită închisă la 99/);
+    expect(await commandOf(bot.id)).toBeNull();
+    // The bot sent nothing for it (the close was Sentiq's).
+    expect(placed.slice(sent).filter((t) => t.accountId === account)).toEqual([]);
+  });
+});
+
+describe('FD-BOTBREAKEVEN: „Ieși la prețul de intrare”', () => {
+  const firstBar = async () => {
+    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+  };
+  const nextBar = async (spec: NonNullable<typeof barSpec>) => {
+    barSpec = spec;
+    await look(HOUR);
+  };
+  const stateOf = async (id: number) => JSON.parse((await ctx.db.get<{ state: string }>('SELECT state FROM bots WHERE id = ?', [id]))!.state) as BotState;
+  const posOf = async (id: number) => (await stateOf(id)).premium?.positions[0];
+  const msgs = async (id: number) => (await detail(id)).events.map((e) => e.message);
+  const kucoin = async () => {
+    const id = (await ctx.accounts.create(1, { exchange: 'kucoin', label: 'KuCoin', credentials: { apiKey: 'k1234567', secret: 's1234567', password: 'p1234567' } })).id;
+    await ctx.accounts.setTrading(id, ['spot', 'futures']);
+    return id;
+  };
+  /** The futures position the simulated platform holds (else the reconciling takes it as closed by hand). */
+  const held = (qty: number) => {
+    positions = [{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: qty, size: qty, entryPrice: 101, markPrice: 101, unrealizedPnl: 0, percentage: null, liquidationPrice: null, leverage: 3, marginMode: 'isolated', notional: 101 * qty }];
+  };
+  const on = { ...premium, exitAtEntry: true, exitAtEntryPct: 0.5 };
+
+  it('a long: the stop moves to the entry once the price is 0,5% its way, once; back at the entry it is out, the fees its loss', async () => {
+    const bot = await make({ strategy: 'premium', ...common, premium: on });
+    expect(bot.input).toMatchObject({ premium: { exitAtEntry: true, exitAtEntryPct: 0.5 } });
+    await firstBar();
+    await nextBar({ signals: [{}] });
+    expect(await posOf(bot.id)).toMatchObject({ entry: 101, sl: 90, tp: 115 });
+    // 0,4% its way: not yet.
+    px['BTC/USDT'] = 101.4;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 90 });
+    expect((await posOf(bot.id))?.atEntry).toBeUndefined();
+    // 0,5% (101,505) and more: the stop at the entry; the bot's window has it.
+    px['BTC/USDT'] = 101.51;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 101, tp: 115, atEntry: clock });
+    expect((await detail(bot.id)).positions[0]).toMatchObject({ sl: 101, tp: 115 });
+    expect(await msgs(bot.id)).toContain('Prețul a mers 0,5% în favoarea poziției LONG (101,51): stop loss-ul s-a mutat la prețul de intrare, 101 (era 90). Dacă prețul revine acolo, poziția se închide pierzând doar comisionul.');
+    // Just above the entry: still open; higher again: it does not move a second time.
+    px['BTC/USDT'] = 101.05;
+    await look();
+    px['BTC/USDT'] = 103;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 101 });
+    expect((await msgs(bot.id)).filter((m) => m.startsWith('Prețul a mers'))).toHaveLength(1);
+    // Back at the entry: out at the price of the look.
+    px['BTC/USDT'] = 101;
+    await look();
+    const d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.history[0]).toMatchObject({ reason: 'breakeven', entry: 101, exit: 101 });
+    expect(d.history[0]!.pnl).toBeLessThan(0);
+    expect(d.history[0]!.pnl).toBeCloseTo(-d.history[0]!.fees, 9);
+    expect(d.events.some((e) => e.kind === 'exit' && /^Prețul a revenit la intrare \(101\)\. Poziția long închisă la 101 cu −0,\d\d\.$/.test(e.message))).toBe(true);
+  });
+
+  it('a short: mirrored; off, the stop never moves', async () => {
+    const bot = await make({ strategy: 'premium', ...common, premium: { ...on, direction: 'short', areaVeto: false } });
+    await firstBar();
+    await nextBar({ signals: [{ side: 'short', entry: 105, sl: 110, tp: 85 }] });
+    expect(await posOf(bot.id)).toMatchObject({ side: 'short', entry: 101, sl: 110, tp: 85 });
+    // 101 × 0,995 = 100,495: 100,5 is not there yet.
+    px['BTC/USDT'] = 100.5;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 110 });
+    px['BTC/USDT'] = 100.49;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 101 });
+    expect(await msgs(bot.id)).toContain('Prețul a mers 0,5% în favoarea poziției SHORT (100,49): stop loss-ul s-a mutat la prețul de intrare, 101 (era 110). Dacă prețul revine acolo, poziția se închide pierzând doar comisionul.');
+    px['BTC/USDT'] = 101.02;
+    await look();
+    expect((await detail(bot.id)).history[0]).toMatchObject({ reason: 'breakeven', side: 'short', exit: 101.02 });
+
+    const off = await make({ strategy: 'premium', ...common, symbols: ['ETH/USDT'], premium: { ...premium, amount: 1000 } });
+    expect(off.input).toMatchObject({ premium: { exitAtEntry: false, exitAtEntryPct: 0.5 } });
+    barSpec = { signals: [] };
+    await look(1);
+    await nextBar({ signals: [{ entry: 1990, sl: 1900, tp: 2300 }] });
+    expect(await posOf(off.id)).toMatchObject({ entry: 2000, sl: 1900 });
+    px['ETH/USDT'] = 2100;
+    await look();
+    px['ETH/USDT'] = 2000;
+    await look();
+    expect(await posOf(off.id)).toMatchObject({ sl: 1900 });
+    expect((await posOf(off.id))?.atEntry).toBeUndefined();
+  });
+
+  it('once: a stop dragged on the chart after it stays the user’s; one dragged past the entry before it is not pulled back', async () => {
+    const account = await kucoin();
+    const bot = await make({ strategy: 'premium', ...common, exec: 'real', accountId: account, market: 'futures', leverage: 3, premium: on });
+    await firstBar();
+    await nextBar({ signals: [{}] });
+    let pos = (await posOf(bot.id))!;
+    held(pos.qty);
+    px['BTC/USDT'] = 102;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 101 });
+    // Dragged back below the entry: the user's, never moved again.
+    expect((await post(`/api/bots/${bot.id}/levels`, { symbol: 'BTC/USDT', side: 'long', openedAt: pos.openedAt, sl: 100 })).statusCode).toBe(200);
+    await look();
+    px['BTC/USDT'] = 103;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 100 });
+    px['BTC/USDT'] = 101;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 100 });
+    px['BTC/USDT'] = 99.9;
+    await look();
+    expect((await detail(bot.id)).history[0]).toMatchObject({ reason: 'sl', exit: 99.9 });
+
+    // A new position: its stop dragged to 101,2 (past its entry, 101) before 0,5%: it stays there.
+    positions = [];
+    px['BTC/USDT'] = 101;
+    await nextBar({ signals: [{ time: 11_000 }] });
+    pos = (await posOf(bot.id))!;
+    expect(pos).toMatchObject({ entry: 101, sl: 90 });
+    held(pos.qty);
+    px['BTC/USDT'] = 101.3;
+    await look();
+    expect((await post(`/api/bots/${bot.id}/levels`, { symbol: 'BTC/USDT', side: 'long', openedAt: pos.openedAt, sl: 101.2 })).statusCode).toBe(200);
+    await look();
+    px['BTC/USDT'] = 101.6;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 101.2, atEntry: clock });
+    expect(await msgs(bot.id)).toContain('Prețul a mers 0,5% în favoarea poziției LONG (101,6): stop loss-ul (101,2) e deja la intrare sau dincolo de ea, rămâne.');
+    px['BTC/USDT'] = 101.2;
+    await look();
+    expect((await detail(bot.id)).history[0]).toMatchObject({ reason: 'sl', exit: 101.2 });
+  });
+
+  it('at the setup: the stop stays at the entry at the confirmation (the take profit moves); a cancelled setup whose bar reached the entry is out by it', async () => {
+    const bot = await make({ strategy: 'premium', ...common, premium: on });
+    await firstBar();
+    await nextBar({ signals: [], setups: [{}] });
+    expect(await posOf(bot.id)).toMatchObject({ entry: 101, sl: 90, tp: 112, setup: { sl: 90, tp: 112 } });
+    px['BTC/USDT'] = 101.6;
+    await look();
+    expect(await posOf(bot.id)).toMatchObject({ sl: 101 });
+    await nextBar({ signals: [{ time: 9000, sl: 91, tp: 113 }] });
+    const pos = await posOf(bot.id);
+    expect(pos).toMatchObject({ sl: 101, tp: 113 });
+    expect(pos?.setup).toBeUndefined();
+    expect(await msgs(bot.id)).toContain('Semnalul LONG s-a confirmat: TP 112 → 113. SL-ul rămâne la prețul de intrare (101).');
+
+    // Another setup on ETH: armed, then it ends without a signal, its bar down to the entry between two looks.
+    const eth = await make({ strategy: 'premium', ...common, symbols: ['ETH/USDT'], premium: { ...on, amount: 1000 } });
+    barSpec = { signals: [] };
+    await look(1);
+    await nextBar({ signals: [], setups: [{ entry: 1990, sl: 1950, tp: 2300, v1: 1900 }] });
+    expect(await posOf(eth.id)).toMatchObject({ entry: 2000, sl: 1900 });
+    px['ETH/USDT'] = 2011;
+    await look();
+    expect(await posOf(eth.id)).toMatchObject({ sl: 2000 });
+    px['ETH/USDT'] = 2002;
+    await nextBar({ signals: [], range: { high: 2012, low: 1999 } });
+    const d = await detail(eth.id);
+    expect(d.positions).toEqual([]);
+    expect(d.history[0]).toMatchObject({ reason: 'breakeven', exit: 2002 });
+    expect(d.events.some((e) => e.message.startsWith('Prețul a atins intrarea (2.000) pe lumânare. Poziția long închisă la 2.002'))).toBe(true);
+  });
+
+  it('the checks: a threshold at or past "Risc / câștig"’s take profit is refused (on only); a bot saved before it reads as off', async () => {
+    const pct = { ...premium, levels: 'percent', slPct: 1, tpPct: 2 };
+    let r = await post('/api/bots', { strategy: 'premium', ...common, premium: { ...pct, exitAtEntry: true, exitAtEntryPct: 2 } });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.message).toContain('Profitul după care iese la intrare (2%) trebuie să fie sub take profit (2%): altfel take profit-ul închide tranzacția înainte.');
+    r = await post('/api/bots', { strategy: 'premium', ...common, premium: { ...pct, exitAtEntry: false, exitAtEntryPct: 2 } });
+    expect(r.statusCode, r.body).toBe(200);
+    r = await post('/api/bots', { strategy: 'premium', ...common, premium: { ...on, exitAtEntryPct: 0.05 } });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.message).toContain('Profitul după care iese la intrare: cel puțin 0,1');
+    // Saved before FD-BOTBREAKEVEN: neither field.
+    const bot = await make({ strategy: 'premium', ...common, symbols: ['ETH/USDT'], premium });
+    const row = await ctx.db.get<{ config: string }>('SELECT config FROM bots WHERE id = ?', [bot.id]);
+    const old = JSON.parse(row!.config);
+    delete old.premium.exitAtEntry;
+    delete old.premium.exitAtEntryPct;
+    await ctx.db.run('UPDATE bots SET config = ? WHERE id = ?', [JSON.stringify(old), bot.id]);
+    expect((await detail(bot.id)).input).toMatchObject({ premium: { exitAtEntry: false, exitAtEntryPct: 0.5 } });
+  });
+});
+
+describe('FIX-PAUSESYMBOL: the pause after a loss is the symbol’s', () => {
+  const nextBar = async (spec: NonNullable<typeof barSpec>) => {
+    barSpec = spec;
+    await look(HOUR);
+  };
+  it('a loss on BTC pauses BTC only: ETH enters meanwhile; BTC enters again once its pause is over', async () => {
+    px['ETH/USDT'] = 101;
+    const bot = await make({ strategy: 'premium', ...common, symbols: ['BTC/USDT', 'ETH/USDT'], premium: { ...premium, maxOpen: 2, cooldownMin: 120 } });
+    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+    await nextBar({ signals: [{}] });
+    expect((await detail(bot.id)).positions.map((p) => p.symbol).sort()).toEqual(['BTC/USDT', 'ETH/USDT']);
+    // ETH at its take profit (a profit: no pause), then BTC at its stop loss (a loss: BTC's pause, 120 min).
+    px['ETH/USDT'] = 115.1;
+    await look();
+    px['BTC/USDT'] = 89.9;
+    await look();
+    const lossAt = clock;
+    let d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.history.map((t) => [t.symbol, t.reason])).toEqual([['BTC/USDT', 'sl'], ['ETH/USDT', 'tp']]);
+    // An hour on, a new signal on both: ETH enters, BTC waits.
+    px['BTC/USDT'] = 101;
+    px['ETH/USDT'] = 101;
+    await nextBar({ signals: [{ time: 11_000 }] });
+    d = await detail(bot.id);
+    expect(d.positions.map((p) => p.symbol)).toEqual(['ETH/USDT']);
+    const until = new Date(lossAt + 120 * MIN).toISOString().slice(11, 16);
+    expect(d.events.some((e) => e.symbol === 'BTC/USDT' && e.message === `LONG: pauză după o pierdere pe BTC/USDT, până la ${until} UTC.`)).toBe(true);
+    // Two hours on: BTC's pause is over.
+    await nextBar({ signals: [{ time: 12_000 }] });
+    expect((await detail(bot.id)).positions.map((p) => p.symbol).sort()).toEqual(['BTC/USDT', 'ETH/USDT']);
+  });
+  it('shares too (the user: „pentru toți boții”): on a Paper shares profile, AAPL out at its entry pauses AAPL only; NVDA enters', async () => {
+    const DAY = 24 * HOUR;
+    px.AAPL = 101;
+    px.NVDA = 101;
+    const bot = await make({ strategy: 'premium', ...common, accountId: paperStocks, market: 'stock', symbols: ['AAPL', 'NVDA'], tf: '1d', premium: { ...premium, maxOpen: 2, cooldownMin: 2000, exitAtEntry: true, exitAtEntryPct: 0.5 } });
+    clock = Math.ceil(clock / DAY) * DAY + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+    barSpec = { signals: [{}] };
+    await look(DAY);
+    expect((await detail(bot.id)).positions.map((p) => p.symbol).sort()).toEqual(['AAPL', 'NVDA']);
+    // NVDA at its take profit; AAPL 0,6% its way (the stop at the entry), then back there: out at the entry, a loss of
+    // the fees, AAPL's pause (2.000 min).
+    px.NVDA = 115.1;
+    await look();
+    px.AAPL = 101.6;
+    await look();
+    expect((await detail(bot.id)).positions[0]).toMatchObject({ symbol: 'AAPL', sl: 101 });
+    px.AAPL = 101;
+    await look();
+    let d = await detail(bot.id);
+    expect(d.history.map((t) => [t.symbol, t.reason])).toEqual([['AAPL', 'breakeven'], ['NVDA', 'tp']]);
+    expect(d.history[0]!.pnl).toBeLessThan(0);
+    // The next day's signal: NVDA enters, AAPL waits; the day after, AAPL enters too.
+    px.NVDA = 101;
+    barSpec = { signals: [{ time: 11_000 }] };
+    await look(DAY);
+    d = await detail(bot.id);
+    expect(d.positions.map((p) => p.symbol)).toEqual(['NVDA']);
+    expect(d.events.some((e) => e.symbol === 'AAPL' && e.message.startsWith('LONG: pauză după o pierdere pe AAPL, până la '))).toBe(true);
+    barSpec = { signals: [{ time: 12_000 }] };
+    await look(DAY);
+    expect((await detail(bot.id)).positions.map((p) => p.symbol).sort()).toEqual(['AAPL', 'NVDA']);
+  });
+});
+
+describe('FIX-BOTUNSURE: an order the platform did not answer is looked for on the account', () => {
+  const kucoin = async () => {
+    const id = (await ctx.accounts.create(1, { exchange: 'kucoin', label: 'KuCoin', credentials: { apiKey: 'k1234567', secret: 's1234567', password: 'p1234567' } })).id;
+    await ctx.accounts.setTrading(id, ['spot', 'futures']);
+    return id;
+  };
+  const held = (qty: number) => {
+    positions = [{ symbol: 'BTC/USDT:USDT', side: 'long', contracts: qty, size: qty, entryPrice: 101, markPrice: 101, unrealizedPnl: 0, percentage: null, liquidationPrice: null, leverage: 3, marginMode: 'isolated', notional: 101 * qty }];
+  };
+  const unknown = () => new TradingError('UNKNOWN_OUTCOME', UNKNOWN_OUTCOME_MESSAGE);
+
+  it('futures: an opening without an answer that shows on the account is the bot\'s; an exit without one whose position is gone is booked with its reason', async () => {
+    const account = await kucoin();
+    const bot = await make({ strategy: 'premium', ...common, exec: 'real', accountId: account, market: 'futures', leverage: 3, premium });
+    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+    placeError = unknown();
+    barSpec = { signals: [{}] };
+    await look(HOUR);
+    let d = await detail(bot.id);
+    expect(d.status).toBe('running');
+    expect(d.positions).toEqual([]);
+    expect(d.events[0]?.message).toMatch(/^Platforma n-a răspuns la intrarea de la \d\d:\d\d UTC \(Nu știm sigur dacă ordinul a ajuns/);
+    // It did go through: the account has it at the next look; the bot's from then on.
+    const qty = 100 * 3 / 101;
+    held(qty);
+    barSpec = { signals: [] };
+    await look(2 * MIN);
+    d = await detail(bot.id);
+    expect(d.positions[0]).toMatchObject({ side: 'long', sl: 90, tp: 115 });
+    expect(d.events.some((e) => /^Intrarea LONG de la \d\d:\d\d UTC a ajuns: poziția e în cont și e a botului\.$/.test(e.message))).toBe(true);
+
+    // Its take profit: the close is not answered either, and it went through (the account no longer has the position).
+    placeError = unknown();
+    px['BTC/USDT'] = 115.5;
+    await look();
+    expect((await detail(bot.id)).status).toBe('running');
+    positions = [];
+    await look(2 * MIN);
+    d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.history[0]).toMatchObject({ reason: 'tp', exit: 115.5 });
+    expect(d.events.some((e) => /^Ieșirea de la \d\d:\d\d UTC a ajuns: poziția long s-a închis \(take profit\), socotită la 115,5\.$/.test(e.message))).toBe(true);
+  });
+
+  it('futures: an opening without an answer that never shows is let go after 15 minutes; an exit still open is sent again', async () => {
+    const account = await kucoin();
+    const bot = await make({ strategy: 'premium', ...common, exec: 'real', accountId: account, market: 'futures', leverage: 3, premium });
+    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+    placeError = unknown();
+    barSpec = { signals: [{}] };
+    await look(HOUR);
+    barSpec = { signals: [] };
+    await look(16 * MIN);
+    let d = await detail(bot.id);
+    expect(d.status).toBe('running');
+    expect(d.events.some((e) => /^Intrarea LONG de la \d\d:\d\d UTC nu a ajuns: nicio poziție după 15 minute\.$/.test(e.message))).toBe(true);
+    // A position of the bot whose exit is not answered and is still open: sent again at the next look.
+    barSpec = { signals: [{ time: 11_000 }] };
+    await look(HOUR);
+    const qty = (await detail(bot.id)).positions[0]?.qty as number;
+    expect(qty).toBeGreaterThan(0);
+    held(qty);
+    placeError = unknown();
+    px['BTC/USDT'] = 89.5;
+    barSpec = { signals: [] };
+    await look();
+    const sent = placed.length;
+    await look(2 * MIN);
+    expect(placed.length).toBe(sent + 1);
+    expect(placed.at(-1)).toMatchObject({ side: 'sell', reduceOnly: true });
+    positions = [];
+    await look(2 * MIN);
+    d = await detail(bot.id);
+    expect(d.history[0]).toMatchObject({ reason: 'sl' });
+    expect(d.status).toBe('running');
+  });
+});
+
+describe('FIX-BOT5S: the bot looks every 5 s; an awaited bar is read at every look', () => {
+  it('a 1m bar: read at the first look after it closed (5 s), the bot enters then; the looks after do not take it again', async () => {
+    const bot = await make({ strategy: 'premium', ...common, tf: '1m', premium });
+    clock = Math.ceil(clock / MIN) * MIN + 10_000;
+    barSpec = { signals: [] };
+    await look(1);
+    barSpec = { signals: [{}] };
+    // Looks every 5 s while the bar forms: nothing new.
+    for (let i = 0; i < 9; i++) await look(5_000);
+    expect((await detail(bot.id)).positions).toEqual([]);
+    // It closes: the next looks read it, the bot enters at once (not a minute later).
+    await look(5_000);
+    await look(5_000);
+    let d = await detail(bot.id);
+    expect(d.positions).toHaveLength(1);
+    expect(d.events.find((e) => e.kind === 'enter')?.message).toMatch(/^LONG la 101/);
+    await look(5_000);
+    await look(5_000);
+    d = await detail(bot.id);
+    expect(d.events.filter((e) => e.kind === 'enter')).toHaveLength(1);
+  });
+});
+
+describe('FIX-BOTNEVERSTOP: a bot never stops on an error', () => {
+  it('a bot left in „Problemă” before goes on by itself at its next look', async () => {
+    const bot = await make({ strategy: 'dca', ...common, dca });
+    await look();
+    await ctx.db.run("UPDATE bots SET status = N'problem', status_reason = N'Nu știm sigur dacă ordinul a ajuns.' WHERE id = ?", [bot.id]);
+    await look();
+    const d = await detail(bot.id);
+    expect(d.status).toBe('running');
+    expect(d.events.some((e) => e.message === 'Botul merge mai departe: o eroare nu-l mai oprește, doar se scrie în jurnal.')).toBe(true);
+  });
+});
+
+describe('FIX-NEARSTOP: no entry once the price went more than 10% of the way to the signal’s stop loss', () => {
+  it('on its bar: 18% of the way (99, from 101 towards 90) is not entered, said why; 9% (100) is', async () => {
+    const bot = await make({ strategy: 'premium', ...common, premium });
+    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+    px['BTC/USDT'] = 99;
+    barSpec = { signals: [{}], close: 101 };
+    await look(HOUR);
+    let d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.events[0]?.message).toBe('LONG: prețul (99) a parcurs deja 18% din drumul de la intrarea semnalului (101) spre stop loss (90); botul intră doar până la 10%.');
+    px['BTC/USDT'] = 100;
+    barSpec = { signals: [{ time: 9500 }], close: 101 };
+    await look(HOUR);
+    d = await detail(bot.id);
+    expect(d.positions[0]).toMatchObject({ side: 'long', entry: 100, sl: 90 });
+  });
+});
+
+describe('FIX-BOTRESTART: a stopped bot runs again', () => {
+  it('stopped, then restarted: running, its history kept, an end passed taken off, no old bar taken as new; refused while running or with another bot on its symbols', async () => {
+    const bot = await make({ strategy: 'premium', ...common, premium });
+    clock = Math.ceil(clock / HOUR) * HOUR + 10 * MIN;
+    barSpec = { signals: [] };
+    await look(1);
+    barSpec = { signals: [{}] };
+    await look(HOUR);
+    expect((await detail(bot.id)).positions).toHaveLength(1);
+    expect((await post(`/api/bots/${bot.id}/restart`)).statusCode).toBe(409);
+    expect((await post(`/api/bots/${bot.id}/stop`, { action: 'close' })).statusCode).toBe(200);
+    await look();
+    let d = await detail(bot.id);
+    expect(d.status).toBe('ended');
+    expect(d.history).toHaveLength(1);
+    // Its end in the past (as a bot that ended by its period): taken off at the restart.
+    const row = await ctx.db.get<{ config: string }>('SELECT config FROM bots WHERE id = ?', [bot.id]);
+    // (The service's clock is the real one.)
+    await ctx.db.run('UPDATE bots SET config = ? WHERE id = ?', [JSON.stringify({ ...JSON.parse(row!.config), endsAt: Date.now() - MIN }), bot.id]);
+    // Another bot on BTC/USDT on the same profile meanwhile: refused, said why.
+    const other = await make({ strategy: 'premium', ...common, name: 'Altul', premium });
+    let r = await post(`/api/bots/${bot.id}/restart`);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().error.message).toContain('Botul „Altul” tranzacționează deja BTC/USDT');
+    await del(`/api/bots/${other.id}`).catch(() => undefined);
+    await ctx.db.run("UPDATE bots SET status = N'ended' WHERE id = ?", [other.id]);
+    r = await post(`/api/bots/${bot.id}/restart`);
+    expect(r.statusCode, r.body).toBe(200);
+    d = await detail(bot.id);
+    expect(d.status).toBe('running');
+    expect(d.endsAt).toBeNull();
+    expect(d.history).toHaveLength(1);
+    expect(d.events[0]?.message).toBe('Repornit (sfârșitul programat trecuse: botul merge fără sfârșit).');
+    // The same signal still on the bar: its first look only notes the bar (nothing old taken as new).
+    await look();
+    expect((await detail(bot.id)).positions).toEqual([]);
+    // A new one after: entered.
+    barSpec = { signals: [{ time: 9500 }] };
+    await look(HOUR);
+    expect((await detail(bot.id)).positions).toHaveLength(1);
+  });
+
+  it('FIX-BOTEDITSTOPPED: a stopped bot\'s settings change (checked as a new bot\'s), and it restarts with them; its strategy and its area stay', async () => {
+    const bot = await make({ strategy: 'premium', ...common, premium });
+    expect((await post(`/api/bots/${bot.id}/stop`, { action: 'close' })).statusCode).toBe(200);
+    await look();
+    expect((await detail(bot.id)).status).toBe('ended');
+    const input = { strategy: 'premium', ...common, name: 'Nou', symbols: ['ETH/USDT'], tf: '4h', premium: { ...premium, exitAtEntry: true } };
+    expect((await post(`/api/bots/${bot.id}/check`, { input })).json().errors).toEqual([]);
+    let r = await put(`/api/bots/${bot.id}`, { input });
+    expect(r.statusCode, r.body).toBe(200);
+    let d = await detail(bot.id);
+    expect(d).toMatchObject({ status: 'ended', name: 'Nou', tf: '4h', symbols: ['ETH/USDT'], input: { premium: { exitAtEntry: true } } });
+    expect(d.events[0]?.message).toBe('Setările au fost schimbate (botul e oprit: pornește cu ele la „Repornește”).');
+    // Another strategy, another area: refused.
+    expect((await put(`/api/bots/${bot.id}`, { input: { strategy: 'dca', ...common, dca } })).statusCode).toBe(400);
+    expect((await put(`/api/bots/${bot.id}`, { input: { ...input, accountId: paperStocks, market: 'stock', symbols: ['AAPL'], tf: '1d' } })).statusCode).toBe(400);
+    // Restarted: with the new settings.
+    r = await post(`/api/bots/${bot.id}/restart`);
+    expect(r.statusCode, r.body).toBe(200);
+    d = await detail(bot.id);
+    expect(d).toMatchObject({ status: 'running', name: 'Nou', tf: '4h', symbols: ['ETH/USDT'] });
+    // FIX-RESTARTSTART: its settings keep the start, and an edit while it runs is saved (the production error: „Cannot
+    // insert the value NULL into column 'starts_at'”).
+    const saved = await ctx.db.get<{ config: string; starts_at: number }>('SELECT config, starts_at FROM bots WHERE id = ?', [bot.id]);
+    expect(JSON.parse(saved!.config).startsAt).toBe(saved!.starts_at);
+    r = await put(`/api/bots/${bot.id}`, { input: { ...input, name: 'Nou 2' } });
+    expect(r.statusCode, r.body).toBe(200);
+    // A bot restarted before the fix (its settings without the start): edited too, the start taken from the row.
+    await ctx.db.run('UPDATE bots SET config = ? WHERE id = ?', [JSON.stringify({ ...JSON.parse(saved!.config), startsAt: null }), bot.id]);
+    r = await put(`/api/bots/${bot.id}`, { input: { ...input, name: 'Nou 3' } });
+    expect(r.statusCode, r.body).toBe(200);
+    const after = await ctx.db.get<{ config: string; starts_at: number }>('SELECT config, starts_at FROM bots WHERE id = ?', [bot.id]);
+    expect(after!.starts_at).toBe(saved!.starts_at);
+    expect(JSON.parse(after!.config).startsAt).toBe(saved!.starts_at);
+    expect((await detail(bot.id)).name).toBe('Nou 3');
+  });
+});
+
+describe('FD-VWAPBOT: the VWAP bot on a Paper Trading profile', () => {
+  const vwapCfg = {
+    direction: 'long',
+    maxPerTrade: 250,
+    levels: 'vwap',
+    slPct: 1,
+    tpPct: 2,
+    afterBand: false,
+    dayTrend: false,
+    exitAtEntry: false,
+    exitAtEntryPct: 0.5,
+    longMin: 50,
+    shortMax: 50,
+    areaVeto: false,
+    newsWindowMin: 0,
+    weights: DEFAULT_VWAP_WEIGHTS,
+    ai: 'off',
+    aiFallback: 'skip',
+    maxOpen: 1,
+    cooldownMin: 0,
+  };
+  /** A minute later, with the candle closed at `close` (its open `open`, else the close before). */
+  const minute = async (close: number, open?: number) => {
+    if (open !== undefined) vopens[vcloses!.length] = open;
+    vcloses = [...vcloses!, close];
+    px['BTC/USDT'] = close;
+    await look(MIN);
+  };
+  const start = async (cfg: Record<string, unknown> = {}) => {
+    // Noon UTC: the session (the UTC day) is far from its end.
+    clock = Date.UTC(2026, 11, 2, 12, 0, 5);
+    vcloses = [100, 99, 98];
+    px['BTC/USDT'] = 98;
+    const bot = await make({ strategy: 'vwap', ...common, tf: '1m', vwap: { ...vwapCfg, ...cfg } });
+    await look(0);
+    return bot;
+  };
+
+  it('enters on the close above VWAP after one below it, with the opposite band as stop and the band as take profit; the take profit moves with the band; out on the close back below VWAP', async () => {
+    const bot = await start();
+    expect(placed).toEqual([]);
+    await minute(99.2);
+    let d = await detail(bot.id);
+    expect(d.positions).toHaveLength(1);
+    const pos = d.positions[0]!;
+    const v = vwapBarAt(clock)!.v;
+    expect(pos.sl).toBeCloseTo(v.lower[3]!, 8);
+    expect(pos.tp).toBeCloseTo(v.upper[3]!, 8);
+    expect(d.events.some((e) => e.kind === 'enter' && /TP-ul e banda de sus, mutată la fiecare lumânare/.test(e.message))).toBe(true);
+    await minute(99.3);
+    d = await detail(bot.id);
+    expect(d.positions[0]!.tp).toBeCloseTo(vwapBarAt(clock)!.v.upper[4]!, 8);
+    expect(d.positions[0]!.tp).not.toBeCloseTo(pos.tp!, 8);
+    // Below VWAP (≈ 99,13) but above the stop (the lower band at the signal, ≈ 98,50).
+    await minute(98.9);
+    d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.history[0]?.reason).toBe('vwap');
+    expect(d.events.some((e) => /Lumânarea a închis sub VWAP/.test(e.message))).toBe(true);
+  });
+
+  it('„Ieșire după bandă”: no take profit; the band reached, then out at two red candles in a row (a doji breaks the run)', async () => {
+    const bot = await start({ afterBand: true });
+    await minute(99.2);
+    let d = await detail(bot.id);
+    expect(d.positions[0]?.tp).toBeNull();
+    const band = vwapBarAt(clock)!.v.upper[3]!;
+    // Up through the band: said once, the position stays.
+    await minute(band + 0.5);
+    d = await detail(bot.id);
+    expect(d.positions).toHaveLength(1);
+    expect(d.events.some((e) => /Prețul a atins banda de sus/.test(e.message))).toBe(true);
+    const top = band + 0.5;
+    // A red candle, a doji, a red one: not two in a row.
+    await minute(top - 0.05, top);
+    await minute(top - 0.05, top - 0.05);
+    await minute(top - 0.1, top - 0.05);
+    expect((await detail(bot.id)).positions).toHaveLength(1);
+    await minute(top - 0.15, top - 0.1);
+    d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.history[0]?.reason).toBe('reversal');
+  });
+
+  it('the session’s end: a minute before 00:00 UTC the position closes and nothing enters', async () => {
+    const bot = await start();
+    await minute(99.2);
+    expect((await detail(bot.id)).positions).toHaveLength(1);
+    clock = Date.UTC(2026, 11, 2, 23, 59, 10);
+    await look(0);
+    const d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.history[0]?.reason).toBe('session');
+  });
+
+  it('„Doar în direcția zilei”: a LONG below yesterday’s close is refused, said once', async () => {
+    const bot = await make({ strategy: 'vwap', ...common, tf: '1m', vwap: { ...vwapCfg, dayTrend: true } });
+    clock = Date.UTC(2026, 11, 2, 0, 3, 5);
+    // Yesterday closed at 200 (the candle before 00:00); today's session opens at 100 (no gap in its first candle).
+    vcloses = [200, 100, 99, 98];
+    vopens = { 1: 100 };
+    px['BTC/USDT'] = 98;
+    await look(0);
+    await minute(99.2);
+    const d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(d.events.filter((e) => /Doar în direcția zilei/.test(e.message))).toHaveLength(1);
+  });
+
+  it('the check: a forex pair has no volume, 1d has no session VWAP; the summary says the rule (no backtest warning, the user’s choice)', async () => {
+    const r1 = await post('/api/bots/check', { strategy: 'vwap', ...common, tf: '1d', vwap: vwapCfg });
+    expect(r1.statusCode).toBe(400);
+    expect(r1.body).toContain('timeframe de cel mult 4h');
+    const r2 = await post('/api/bots/check', { strategy: 'vwap', ...common, accountId: paperStocks, market: 'stock', symbols: ['EUR/USD'], tf: '1m', vwap: vwapCfg });
+    expect(r2.statusCode).toBe(400);
+    expect(r2.body).toContain('VWAP are nevoie de volum');
+    const ok = (await post('/api/bots/check', { strategy: 'vwap', ...common, tf: '1m', vwap: vwapCfg })).json() as BotCheck;
+    expect(ok.errors).toEqual([]);
+    expect(ok.summary.join(' ')).toContain('semnalele VWAP de pe 1m');
+    expect(ok.warnings.join(' ')).not.toMatch(/backtest/i);
+  });
+});
+

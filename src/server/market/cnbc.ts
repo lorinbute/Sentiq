@@ -31,6 +31,21 @@ export interface CnbcQuote {
   day: string | null;
   /** CNBC marks real-time quotes. */
   realTime: boolean;
+  /** FD-EXTHOURS: 0 when CNBC knows the symbol. */
+  code: number;
+  name: string | null;
+  /** REG_MKT, PRE_MKT, POST_MKT… as CNBC says it. */
+  status: string | null;
+  /** FD-EXTHOURS: the last price outside the regular session (`ExtendedMktQuote`), its change from the session's close. */
+  ext: CnbcExtended | null;
+}
+
+export interface CnbcExtended {
+  /** PRE_MKT, POST_MKT… */
+  type: string;
+  last: number;
+  change: number | null;
+  changePct: number | null;
 }
 
 /** "7,700.70", "-1.34%", "UNCH" → number or null. */
@@ -61,16 +76,30 @@ export function parseCnbcQuotes(json: unknown): CnbcQuote[] {
         at: Number.isFinite(t) ? t : null,
         day,
         realTime: String(q.realTime) === 'true',
+        code: Number(q.code ?? 0) || 0,
+        name: typeof q.name === 'string' && q.name.trim() ? q.name.trim() : null,
+        status: typeof q.curmktstatus === 'string' ? q.curmktstatus : null,
+        ext: parseExtended(q.ExtendedMktQuote),
       };
     });
 }
 
+/** FD-EXTHOURS: a quote's `ExtendedMktQuote`, when it has a price. */
+function parseExtended(v: unknown): CnbcExtended | null {
+  if (!v || typeof v !== 'object') return null;
+  const e = v as Record<string, unknown>;
+  const last = num(e.last);
+  if (last === null || !(last > 0)) return null;
+  return { type: typeof e.type === 'string' ? e.type : '', last, change: num(e.change), changePct: num(e.change_pct) };
+}
+
 /**
  * CNBC's bars → candles at their own start (`tradeTimeinMills`). Intraday: only the regular session (a bar that starts
- * before 16:00 and ends after 9:30, New York time, read from `tradeTime`), so the flat after-hours prints are left out.
- * Bars without a full positive OHLC are skipped.
+ * before 16:00 and ends after 9:30, New York time, read from `tradeTime`), so the flat after-hours prints of an index are
+ * left out; `extended` (FD-EXTHOURS, a share): every bar, the pre-market and after-hours too. Bars without a full
+ * positive OHLC are skipped.
  */
-export function parseCnbcBars(json: unknown, interval: CnbcInterval): Candle[] {
+export function parseCnbcBars(json: unknown, interval: CnbcInterval, extended = false): Candle[] {
   const bars = ((json as { barData?: { priceBars?: unknown } })?.barData?.priceBars ?? []) as Record<string, unknown>[];
   if (!Array.isArray(bars)) return [];
   const minutes = CNBC_MINUTES[interval];
@@ -82,13 +111,13 @@ export function parseCnbcBars(json: unknown, interval: CnbcInterval): Candle[] {
     const l = num(b.low);
     const c = num(b.close);
     if (!Number.isFinite(t) || o === null || h === null || l === null || c === null || o <= 0 || h <= 0 || l <= 0 || c <= 0) continue;
-    if (interval !== '1D') {
+    if (interval !== '1D' && !extended) {
       const m = /^\d{8}(\d{2})(\d{2})/.exec(String(b.tradeTime ?? ''));
       if (!m) continue;
       const start = Number(m[1]) * 60 + Number(m[2]);
       if (start >= CLOSE_MIN || start + minutes <= OPEN_MIN) continue;
     }
-    out.push({ t, o, h, l, c, v: 0 });
+    out.push({ t, o, h, l, c, v: extended ? (num(b.volume) ?? 0) : 0 });
   }
   return out.sort((a, b) => a.t - b.t);
 }
@@ -118,11 +147,16 @@ export class CnbcClient {
     return parseCnbcQuotes(await this.get(`${QUOTE_URL}?${qs.toString()}`));
   }
 
-  /** Bars between two New York days (`toDay` included). */
-  async bars(symbol: string, interval: CnbcInterval, fromDay: string, toDay: string): Promise<Candle[]> {
+  /**
+   * Bars between two New York days (`toDay` included); `extended`: with the hours outside the session (a share).
+   * `fresh` (FD-CNBCBARS): a query of its own, past CNBC's cache. Measured on 2 Dec 2026 (CRWV, every 5 s for 3 minutes):
+   * a minute's bar comes 9–39 s after it ends with it, 34–159 s by the same address each time, which even went back a
+   * minute. A 1-minute bar is never the minute running; a 5- or 30-minute one is (so far).
+   */
+  async bars(symbol: string, interval: CnbcInterval, fromDay: string, toDay: string, extended = false, fresh = false): Promise<Candle[]> {
     // The end is exclusive at CNBC: the day after `toDay`.
-    const json = await this.get(`${BARS_URL}/${encodeURIComponent(symbol)}/${interval}/${stamp(fromDay)}/${stamp(addDays(toDay, 1))}/adjusted/EST5EDT.json`);
+    const json = await this.get(`${BARS_URL}/${encodeURIComponent(symbol)}/${interval}/${stamp(fromDay)}/${stamp(addDays(toDay, 1))}/adjusted/EST5EDT.json${fresh ? `?_=${Date.now()}` : ''}`);
     if (!(json as { barData?: unknown })?.barData) throw new MarketError('EXCHANGE_ERROR', 'CNBC: răspuns fără lumânări');
-    return parseCnbcBars(json, interval);
+    return parseCnbcBars(json, interval, extended);
   }
 }

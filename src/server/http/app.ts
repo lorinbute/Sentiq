@@ -18,6 +18,7 @@ import { ConflictError, NotFoundError } from './errors.ts';
 import { UserError, UserMissingError } from '../auth/users.ts';
 import { PasskeyError } from '../auth/passkeys.ts';
 import { SummaryCooldownError, SummaryFailedError, SummaryUnavailableError } from '../summary/service.ts';
+import { AdviceCooldownError, AdviceFailedError, AdviceUnavailableError } from '../advice/service.ts';
 import { DbUnavailableError } from '../db/database.ts';
 import { TradingError } from '../exchange/trading/types.ts';
 
@@ -56,6 +57,10 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
     if (err instanceof SummaryUnavailableError) return reply.code(400).send({ error: { code: 'NO_AI_KEY', message: err.message } });
     if (err instanceof SummaryCooldownError) return reply.code(429).send({ error: { code: 'TOO_SOON', message: err.message, details: { retryAt: err.retryAt } } });
     if (err instanceof SummaryFailedError) return reply.code(502).send({ error: { code: 'SUMMARY_FAILED', message: err.message } });
+    // FD-AIADVICE: as the summary's.
+    if (err instanceof AdviceUnavailableError) return reply.code(400).send({ error: { code: 'NO_AI_KEY', message: err.message } });
+    if (err instanceof AdviceCooldownError) return reply.code(429).send({ error: { code: 'TOO_SOON', message: err.message, details: { retryAt: err.retryAt } } });
+    if (err instanceof AdviceFailedError) return reply.code(502).send({ error: { code: 'ADVICE_FAILED', message: err.message } });
     if (err instanceof NotFoundError) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: err.message } });
     // FD-TRADING: a trading failure, with the platform's words; an order whose fate is unknown is a 502.
     if (err instanceof TradingError) {

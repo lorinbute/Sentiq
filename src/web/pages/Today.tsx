@@ -1,26 +1,26 @@
 // The Today page as a cockpit (FD-REDESIGN): one screen of tiles at 1440 × 900, fewer columns below.
-import { isFxItem } from '../fx.ts';
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { clsx } from 'clsx';
-import type { CalendarResponse, DaySentiment, HistoryPoint, MarketContext, NewsPage, ScanResult, ScanRow, WatchItem } from '../../shared/api-types.ts';
+import type { CalendarResponse, DaySentiment, HistoryPoint, MarketContext, NewsPage, ScanResult, ScanRow, SubIndex, WatchItem } from '../../shared/api-types.ts';
 import { dayBounds, dayKey, type Timeframe } from '../../shared/time.ts';
 import { INDEX_DELAY_NOTE, plainSymbol } from '../../shared/indices.ts';
-import { SCANNER_TFS } from '../../shared/settings.ts';
+import { SCANNER_TFS, SIGNAL_STRATEGY_RO, VWAP_SIGNAL_TFS, type SignalStrategy } from '../../shared/settings.ts';
+import { VWAP_IND_OUTCOME_RO as VWAP_OUTCOME_RO } from '../../shared/indicator/vwap-indicator.ts';
 import { api, errorMessage, qs } from '../api.ts';
-import { confidenceLabel, fmtAgo, fmtCountdown, fmtDate, fmtPct, fmtPrice, fmtTime, fmtWeekday, indexLabel, indexTone, type Tone } from '../format.ts';
+import { confidenceLabel, fmtAgo, fmtCountdown, fmtDate, fmtDateTime, fmtPct, fmtPrice, fmtTime, fmtWeekday, indexLabel, indexTone, type Tone } from '../format.ts';
 import { useNextHighImpact, useNow, useSaveSettings, useSettings, useStockSet, useTz, useWatchlist } from '../hooks.ts';
 import { Sparkline, useSparks, useStockQuotes, useStockSparks } from '../components/MarketStrip.tsx';
 import { chartPathOf } from '../chart/paths.ts';
 import { byDay, chartScale, cnnDay, cryptoDay, daySlots, fearGreedLabel, joined, segments } from '../history-chart.ts';
 import { sparkChange } from '../spark.ts';
-import { cardLevels } from '../card-levels.ts';
+import { cardLevels, sigmaText, vwapErrorText, vwapLevels, vwapWhen } from '../card-levels.ts';
 import { ErrorNote, fmtScore, Loading } from '../components/ui.tsx';
 import { CoinLogo, EventIcon, TopicIcon } from '../components/icons.tsx';
 import { aiNameOf, ScoreWhy } from '../components/ScoreWhy.tsx';
 import { effectLine, weighLine } from '../why-text.ts';
-import { marketLine, marketShown } from '../market-text.ts';
+import { marketLine, marketShown, partShown, partSource } from '../market-text.ts';
 import { IndexExplain } from '../components/IndexExplain.tsx';
 import { CalendarClock, Flame, Gauge, History, Radio, TrendingDown, TrendingUp, type LucideIcon } from 'lucide-react';
 
@@ -139,7 +139,8 @@ function DayChart({ s, tz }: { s: DaySentiment; tz: string }) {
   const [box, W] = useWidth<HTMLDivElement>(640);
   const H = 120;
   const { start, end } = dayBounds(s.day, tz);
-  const pts = [{ t: start, index: 50 }, ...s.intraday];
+  // FIX-MARKETFIRST: the series starts at the day's start (where the markets put it); an older server's, at 50.
+  const pts = s.intraday[0]?.t === start ? s.intraday : [{ t: start, index: 50 }, ...s.intraday];
   const values = pts.map((p) => p.index);
   // Zoom to the day's range (at least 45–55, so 50 is always visible), with a little headroom.
   const lo = Math.max(0, Math.floor(Math.min(45, ...values) - 3));
@@ -207,6 +208,12 @@ function SentimentTile() {
                 {scored} știri, {confidenceLabel[s.confidence]}: <span className="text-bull">{s.counts.positive}</span> / <span className="text-muted">{s.counts.neutral}</span> /{' '}
                 <span className="text-bear">{s.counts.negative}</span>
               </>
+            ) : s.market || s.crypto ? (
+              // FIX-MARKETFIRST: no news yet, the index from the markets' reactions.
+              'încă nicio știre azi: indicele vine din reacția piețelor'
+            ) : s.prior !== null && s.prior !== undefined ? (
+              // FIX-CARRY: no news yet, the index where the day before left it.
+              'încă nicio știre azi: indicele e cel de ieri'
             ) : (
               'încă nu sunt știri analizate azi'
             )}
@@ -235,24 +242,26 @@ function SentimentTile() {
               )}
             </div>
           </div>
-          <Spectrum index={scored ? s.index : null} />
+          <Spectrum index={scored || s.market || s.crypto || (s.prior !== null && s.prior !== undefined) ? s.index : null} />
           <DayChart s={s} tz={tz} />
           <div className="grid grid-cols-2 gap-2 @lg:grid-cols-4 @lg:gap-2.5">
             {(
               [
-                ['Crypto', s.breakdown.crypto],
-                // Days saved before FD-SENTIQ have no stocks part.
+                // FIX-STOCKSFIRST (the user: „mută cardul de acțiuni pe prima poziție… al doilea să fie crypto”). Days saved
+                // before FD-SENTIQ have no stocks part.
                 ['Acțiuni', s.breakdown.stocks ?? { index: 50, raw: 0, weight: 0, count: 0 }],
+                ['Crypto', s.breakdown.crypto],
                 ['Macro', s.breakdown.macro],
                 ['Geopolitică', s.breakdown.geopolitics],
               ] as const
-            ).map(([label, b]) => (
+            ).map(([label, b]: readonly [string, SubIndex]) => (
               <div key={label} className="min-w-0 rounded-xl border border-line-soft bg-panel-2 px-3 py-2.5 sm:px-3.5">
                 <div className="truncate text-[12px] text-muted">
                   {label}
-                  <span className="@max-sm:hidden">, {b.count} știri</span>
+                  {/* FIX-MARKETFIRST: a part without news yet is the market's reaction; FIX-CARRY: else the day before's. */}
+                  <span className="@max-sm:hidden">, {partSource(b)}</span>
                 </div>
-                <div className={clsx('num-display mt-0.5 text-[22px] font-semibold', b.count ? TONE_TEXT[indexTone(b.index)] : 'text-faint')}>{b.count ? b.index.toFixed(1) : '—'}</div>
+                <div className={clsx('num-display mt-0.5 text-[22px] font-semibold', partShown(b) ? TONE_TEXT[indexTone(b.index)] : 'text-faint')}>{partShown(b) ? b.index.toFixed(1) : '—'}</div>
               </div>
             ))}
           </div>
@@ -428,8 +437,9 @@ function signalLine(r: ScanRow, tz: string) {
 /** A TP / SL row's label or price (FIX-CARDROWS): grows, never breaks, switches lines at the card's `--need`. */
 const LEVEL_PART = 'grow basis-[calc((var(--need)+0.6em-100%)*999)] whitespace-nowrap';
 
-function ScanLines({ r, digits, tf }: { r: ScanRow | undefined; digits: number; tf: string }) {
+function ScanLines({ r, digits, tf, strategy }: { r: ScanRow | undefined; digits: number; tf: string; strategy: SignalStrategy }) {
   const tz = useTz();
+  if (strategy === 'vwap') return <VwapLines r={r} digits={digits} tf={tf} />;
   if (r && !r.ok) return <span className="text-[12px] text-bear">{r.error}</span>;
   if (!r) return <span className="text-[12px] text-faint">Slingshot pe {tf}: se calculează…</span>;
   const levels = cardLevels(r).map((l) => ({ ...l, price: fmtPrice(l.value, digits) }));
@@ -459,15 +469,64 @@ function ScanLines({ r, digits, tf }: { r: ScanRow | undefined; digits: number; 
   );
 }
 
-/** FD-MARKETSRC §2: the timeframe of the Slingshot signals on the cards, chosen here where they are seen. */
-function SignalTimeframe({ tf }: { tf: Timeframe }) {
+const VWAP_TONE: Record<string, string> = { active: 'text-text', tp: 'text-bull', sl: 'text-bear', vwap: 'text-bear', reversal: 'text-faint', eod: 'text-faint' };
+
+/**
+ * FD-VWAPSIG: a VWAP card: the last signal (this session's or the one before) with the distance from VWAP in bands on
+ * its right, then the three levels, always (the card's height does not change), laid out as Slingshot's TP / SL rows.
+ */
+function VwapLines({ r, digits, tf }: { r: ScanRow | undefined; digits: number; tf: string }) {
+  const tz = useTz();
+  if (r && !r.ok) {
+    const e = vwapErrorText(r.error);
+    return <span className={clsx('text-[12px]', e.quiet ? 'text-faint' : 'text-bear')}>{e.text}</span>;
+  }
+  const v = r?.vwap;
+  if (!v) return <span className="text-[12px] text-faint">VWAP pe {tf}: se calculează…</span>;
+  const levels = vwapLevels(v).map((l) => ({ ...l, price: fmtPrice(l.value, digits) }));
+  const need = Math.max(0, ...levels.map((l) => l.label.length + l.price.length));
+  const s = v.last;
+  const side = s?.side === 'short' ? 'SHORT' : 'LONG';
+  return (
+    <div className="flex flex-col gap-0.5 text-[12px] text-muted">
+      <div className="flex justify-between gap-2">
+        {s ? (
+          <span title={`${side} ${fmtDateTime(s.time, tz)}, ${fmtAgo(s.time)}, la ${fmtPrice(s.entry, digits)}`}>
+            {side} {vwapWhen(s.time, Date.now(), tz, fmtTime, fmtDateTime)}, <span className={VWAP_TONE[s.outcome]}>{VWAP_OUTCOME_RO[s.outcome]}</span>
+          </span>
+        ) : (
+          <span className="text-faint">fără semnal</span>
+        )}
+        {v.sigma !== null && (
+          <span className={clsx('num shrink-0', v.above ? 'text-bull' : 'text-bear')} title="Distanța de la VWAP, în benzi (σ)">
+            {sigmaText(v.sigma)}
+          </span>
+        )}
+      </div>
+      {levels.map((l) => (
+        <span key={l.key} className="flex flex-wrap gap-x-[0.6em] font-mono tabular-nums" style={{ '--need': `${need}ch` } as CSSProperties}>
+          <span className={LEVEL_PART}>{l.label}</span>
+          <span className={clsx(LEVEL_PART, 'text-right', l.tone === 'bull' ? 'text-bull' : l.tone === 'bear' ? 'text-bear' : 'text-text')}>{l.price}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * FD-MARKETSRC §2: the timeframe of the signals on the cards, chosen here where they are seen. FD-DEFSTRAT: of the
+ * strategy chosen in Settings (VWAP: 1m – 4h; a timeframe saved before stays on the switch until another is chosen).
+ */
+function SignalTimeframe({ tf, strategy }: { tf: Timeframe; strategy: SignalStrategy }) {
   const save = useSaveSettings();
-  // A timeframe saved before (e.g. 30m) stays on the switch until another one is chosen.
-  const options: Timeframe[] = (SCANNER_TFS as readonly Timeframe[]).includes(tf) ? [...SCANNER_TFS] : [...SCANNER_TFS, tf];
+  const tfs: readonly Timeframe[] = strategy === 'vwap' ? VWAP_SIGNAL_TFS : SCANNER_TFS;
+  const options: Timeframe[] = tfs.includes(tf) ? [...tfs] : [...tfs, tf];
   return (
     // FD-MOBILESYM §6: on a phone the label above and the switch across the whole row.
     <div className="flex flex-wrap items-center justify-end gap-2.5 text-[12.5px] text-muted max-sm:flex-col max-sm:items-stretch max-sm:gap-1.5">
-      <span id="signal-tf">Semnale Slingshot pe</span>
+      <span id="signal-tf" title={strategy === 'vwap' ? `LONG: o lumânare închide peste VWAP după una sub el (SHORT: invers); TP la bandă; ieșire la închiderea înapoi.` : undefined}>
+        Semnale {SIGNAL_STRATEGY_RO[strategy]} pe
+      </span>
       <div className="seg max-sm:row-fill" role="group" aria-labelledby="signal-tf">
         {options.map((t) => (
           <button key={t} type="button" aria-pressed={t === tf} disabled={save.isPending} onClick={() => t !== tf && save.mutate({ scanner: { tf: t } })} className="max-sm:px-1.5">
@@ -480,9 +539,12 @@ function SignalTimeframe({ tf }: { tf: Timeframe }) {
   );
 }
 
-/** The Slingshot trend on a card (FD-UIPOLISH): an arrow, green up or red down; the word in its tooltip and label. */
-function TrendArrow({ up }: { up: boolean }) {
-  const label = up ? 'Uptrend (Slingshot)' : 'Downtrend (Slingshot)';
+/**
+ * The Slingshot trend on a card (FD-UIPOLISH): an arrow, green up or red down; the word in its tooltip and label.
+ * FD-VWAPSIG: with VWAP, the last close above or below it.
+ */
+function TrendArrow({ up, strategy }: { up: boolean; strategy: SignalStrategy }) {
+  const label = strategy === 'vwap' ? (up ? 'Peste VWAP' : 'Sub VWAP') : up ? 'Uptrend (Slingshot)' : 'Downtrend (Slingshot)';
   const Icon = up ? TrendingUp : TrendingDown;
   return (
     <span className={clsx('inline-flex shrink-0', up ? 'text-bull' : 'text-bear')} title={label} role="img" aria-label={label}>
@@ -494,9 +556,8 @@ function TrendArrow({ up }: { up: boolean }) {
 function CoinsTile() {
   const settings = useSettings();
   const watchlist = useWatchlist();
-  // FIX-TDBOTS: pairs and commodities are not on Today (their prices cost the user's Twelve Data credits; they stay in
-  // the lists and on their charts). Shares and indices (FD-INDICES) share the stock card and its data; the rest are coins.
-  const all = (watchlist.data ?? []).filter((w) => !isFxItem(w));
+  // Shares and indices (FD-INDICES) share the stock card and its data; the rest are coins.
+  const all = watchlist.data ?? [];
   const coins = all.filter((w) => w.kind === 'crypto');
   const stocks = all.filter((w) => w.kind === 'stock' || w.kind === 'index');
   const sparks = useSparks(coins.map((w) => `${w.coin}/${w.quote}`));
@@ -504,8 +565,10 @@ function CoinsTile() {
   const quotes = useStockQuotes(stockSymbols);
   const stockSparks = useStockSparks(stockSymbols);
   const scan = useQuery({ queryKey: ['scanner'], queryFn: () => api.get<ScanResult | { computedAt: null; rows: [] }>('/api/scanner'), refetchInterval: 60_000 });
-  const rows = new Map(scan.data?.rows.map((r) => [r.symbol, r]) ?? []);
   const tf = settings.data?.scanner.tf ?? '1h';
+  // FD-DEFSTRAT: the rows of the strategy chosen in Settings (one of the other, from before a change, waits for the scan).
+  const strategy: SignalStrategy = settings.data?.scanner.strategy ?? 'slingshot';
+  const rows = new Map(scan.data?.rows.filter((r) => (r.strategy ?? 'slingshot') === strategy).map((r) => [r.symbol, r]) ?? []);
   const card = 'panel flex flex-col gap-2 px-5 py-4 text-text no-underline transition-colors hover:border-accent hover:bg-hover-soft hover:no-underline';
   const coinCard = (w: WatchItem, i: number) => {
     const sym = `${w.coin}/${w.quote}`;
@@ -526,7 +589,7 @@ function CoinsTile() {
               <span className="font-normal text-faint">/{w.quote}</span>
             </span>
           </span>
-          {r?.ok && <TrendArrow up={Boolean(r.uptrend)} />}
+          {r?.ok && <TrendArrow up={Boolean(r.uptrend)} strategy={strategy} />}
         </div>
         {/* FIX-CARDPRICE: the change goes under the price, on the right, when the card is too narrow for both. */}
         <div className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -534,7 +597,7 @@ function CoinsTile() {
           {change !== null && <span className={clsx('num ml-auto text-[12.5px]', change >= 0 ? 'text-bull' : 'text-bear')}>{fmtPct(change)}</span>}
         </div>
         <Sparkline values={closes} width={200} height={40} className="h-10 w-full" change={change} />
-        <ScanLines r={r} digits={digits} tf={tf} />
+        <ScanLines r={r} digits={digits} tf={tf} strategy={strategy} />
       </Link>
     );
   };
@@ -555,7 +618,7 @@ function CoinsTile() {
             <span className="shrink-0">{plainSymbol(w.coin)}</span>
             {w.name && <span className="truncate text-[12.5px] font-normal text-faint">{w.name}</span>}
           </span>
-          {r?.ok && <TrendArrow up={Boolean(r.uptrend)} />}
+          {r?.ok && <TrendArrow up={Boolean(r.uptrend)} strategy={strategy} />}
         </div>
         {/* FIX-CARDPRICE: as on a coin's card. */}
         <div className="flex flex-wrap items-baseline justify-between gap-x-2">
@@ -568,7 +631,7 @@ function CoinsTile() {
           </span>
         </div>
         <Sparkline values={closes} width={200} height={40} className="h-10 w-full" change={change} />
-        <ScanLines r={r} digits={digits} tf={tf} />
+        <ScanLines r={r} digits={digits} tf={tf} strategy={strategy} />
       </Link>
     );
   };
@@ -577,7 +640,7 @@ function CoinsTile() {
       <h2 id="tile-coins" className="sr-only">
         Simbolurile urmărite
       </h2>
-      {all.length > 0 && <SignalTimeframe tf={tf} />}
+      {all.length > 0 && <SignalTimeframe tf={tf} strategy={strategy} />}
       {watchlist.data && all.length === 0 ? (
         <div className="panel flex h-full flex-col items-start justify-center gap-3 px-5 py-4 text-[13.5px] text-muted">
           Nu urmărești încă nicio monedă sau acțiune.
@@ -667,7 +730,8 @@ const SERIES: Record<SeriesKey, { label: string; source: string; color: string; 
   // CNN's index is the US stock market's only (S&P 500, NYSE highs / lows, VIX, put / call, junk bonds…): not global.
   cnn: { label: 'Stocks F&G', source: 'Fear & Greed al bursei americane (CNN)', color: 'var(--color-muted)', width: 1.5, dash: '4 4' },
 };
-const SERIES_KEYS: SeriesKey[] = ['sentiq', 'crypto', 'cnn'];
+// FIX-STOCKSFIRST: the shares' (CNN) before the coins'.
+const SERIES_KEYS: SeriesKey[] = ['sentiq', 'cnn', 'crypto'];
 
 /** Width and height of an element, kept up to date. */
 function useSize<T extends HTMLElement>(fallback: { w: number; h: number }): [React.RefObject<T | null>, { w: number; h: number }] {

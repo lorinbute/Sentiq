@@ -222,8 +222,15 @@ export function AiSection({ s }: { s: SettingsView }) {
                 {`${fmtNum(usage.bot.calls, 0)} ${usage.bot.calls === 1 ? 'verificare' : 'verificări'}, ${tokens(usage.bot)}${usage.bot.model ? `, cu ${usage.bot.model}` : ''}.`}
               </li>
             )}
+            {/* FD-AIADVICE: the views asked on the chart (older servers send no such row). */}
+            {usage?.advice && usage.advice.calls > 0 && (
+              <li>
+                <span className="text-text">Analizele de pe grafic</span>:{' '}
+                {`${fmtNum(usage.advice.calls, 0)} ${usage.advice.calls === 1 ? 'analiză' : 'analize'}, ${tokens(usage.advice)}${usage.advice.model ? `, cu ${usage.advice.model}` : ''}.`}
+              </li>
+            )}
           </ul>
-          <p className="text-faint">Prețul în dolari îl arată consola furnizorului. Se trimit doar titlurile știrilor (pentru scor) și datele zilei din Sentiq (pentru Rezumat: sentimentul, știrile, calendarul, indicatorii, contextul pieței, simbolurile tale urmărite; pentru Traduceri: descrierea companiei sau a monedei; pentru Boți: semnalul, nivelurile lui, sentimentul, știrile simbolului, calendarul și rezultatele botului în procente), niciodată conturile, cheile, sumele sau portofoliile. Boții cu „AI confirmă” folosesc cheia și când Sentiq e închis.</p>
+          <p className="text-faint">Prețul în dolari îl arată consola furnizorului. Se trimit doar titlurile știrilor (pentru scor) și datele zilei din Sentiq (pentru Rezumat: sentimentul, știrile, calendarul, indicatorii, contextul pieței, simbolurile tale urmărite; pentru Traduceri: descrierea companiei sau a monedei; pentru Boți: semnalul, nivelurile lui, sentimentul, știrile simbolului, calendarul și rezultatele botului în procente; pentru Părerea AI: graficul simbolului cu VWAP-ul, sentimentul, știrile, calendarul, piața și, din contul în care s-ar face tranzacția, platforma, banii liberi, valoarea totală a pozițiilor (doar suma), levierul maxim, costul și poziția de pe simbol), niciodată cheile, numele sau identificatorii conturilor ori portofoliul întreg. Boții cu „AI confirmă” folosesc cheia și când Sentiq e închis.</p>
         </section>
 
         {aiScoring && (

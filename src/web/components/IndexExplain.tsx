@@ -11,7 +11,7 @@ import { Modal } from './Modal.tsx';
 import { ScoreWhy } from './ScoreWhy.tsx';
 import { PremiumBadge } from './IndicatorPicker.tsx';
 import { fmtPoints } from '../why-text.ts';
-import { marketMoves, marketRarity, marketShown, marketWhen, sharePct, signedPct } from '../market-text.ts';
+import { coinsMean, marketLine, marketMoves, marketRarity, marketShown, marketWhen, normalDay, partShown, sharePct, signedPct, underPeak, withinNormal } from '../market-text.ts';
 import { ErrorNote, fmtScore, Loading } from './ui.tsx';
 
 const CAT: Record<string, string> = { crypto: 'Crypto', stocks: 'Acțiuni', macro: 'Macro', geopolitics: 'Geopolitică' };
@@ -54,10 +54,24 @@ function Summary({ e }: { e: TodayExplain }) {
   const c = e.counts;
   const n = c.positive + c.neutral + c.negative;
   if (n === 0) {
+    // FIX-MARKETFIRST: no news yet: the index is the markets' reactions (50 without them).
+    const markets = [e.crypto, e.market].filter(marketShown);
     return (
       <section aria-labelledby="ix-short" className="flex flex-col gap-1.5">
         <h3 id="ix-short" className="panel-title">Pe scurt</h3>
-        <p className="text-[13.5px] text-muted">Încă nu sunt știri analizate azi: indicele stă la 50.</p>
+        {markets.length ? (
+          <ul className="flex list-disc flex-col gap-1 pl-5 text-[13.5px] text-muted">
+            <li>Încă nicio știre azi: indicele ({e.total.index.toFixed(1)}) vine din reacția piețelor.</li>
+            {markets.map((m) => (
+              <li key={m.area}>{marketLine(m, e.tz, e.asOf)}</li>
+            ))}
+          </ul>
+        ) : e.news?.prior !== null && e.news?.prior !== undefined ? (
+          // FIX-CARRY: no news yet: the index where the day before left it.
+          <p className="text-[13.5px] text-muted">Încă nicio știre azi: indicele ({e.total.index.toFixed(1)}) e cel de ieri, până la primele știri.</p>
+        ) : (
+          <p className="text-[13.5px] text-muted">Încă nu sunt știri analizate azi: indicele stă la 50.</p>
+        )}
       </section>
     );
   }
@@ -90,12 +104,18 @@ function Summary({ e }: { e: TodayExplain }) {
             Cele mai multe știri vin de la {most.name}: {most.count}, cu {pct(t.weight > 0 ? most.weight / t.weight : 0)} din pondere{mostCut ? `, tăiată de plafonul de ${pct(e.params.sourceCap)}` : ''}.
           </li>
         )}
-        {[e.crypto, e.market].filter(marketShown).map((m) => (
-          <li key={m.area}>
-            {marketWhen(m, e.tz, e.asOf)}: {marketMoves(m)}, {marketRarity(m)}. Reacția pieței intră la {m.area === 'crypto' ? 'Crypto' : 'Acțiuni'} cu {sharePct(m.share)} din scorul lor și{' '}
-            {sharePct(m.dayShare)} din ziua întreagă.
-          </li>
-        ))}
+        {[e.crypto, e.market].filter(marketShown).map((m) =>
+          withinNormal(m) ? (
+            <li key={m.area}>
+              {marketWhen(m, e.tz, e.asOf)}: {marketMoves(m)}, {marketRarity(m)}: reacția pieței nu contează.
+            </li>
+          ) : (
+            <li key={m.area}>
+              {marketWhen(m, e.tz, e.asOf)}: {marketMoves(m)}, {marketRarity(m)}. Reacția pieței intră la {m.area === 'crypto' ? 'Crypto' : 'Acțiuni'} cu {sharePct(m.share)} din scorul lor și{' '}
+              {sharePct(m.dayShare)} din ziua întreagă.
+            </li>
+          ),
+        )}
         <li>
           Media ponderată a scorurilor{e.market || e.crypto ? ', cu reacția piețelor,' : ''} iese {signed(t.raw)}, deci indicele {t.index.toFixed(1)}: {indexLabel(t.index).toLowerCase()}.
         </li>
@@ -116,27 +136,57 @@ function MarketBlock({ m, e }: { m: MarketPart; e: TodayExplain }) {
   return (
     <div className="mt-3 flex flex-col gap-1">
       <h5 className="text-[13px] font-semibold text-text">{part}</h5>
+      {m.area === 'crypto' ? (
+        <>
+          {/* FIX-CRYPTOMOVE: the coins, their mean against a normal day of ±3%, what goes beyond it. */}
+          <p>
+            {marketWhen(m, e.tz, e.asOf)}, {m.from === 'lists' ? 'monedele din listele tale' : 'BTC și ETH'}:{' '}
+            {m.indices.map((i) => `${i.name} ${signedPct(i.changePct)}${i.dayPct !== undefined && Math.abs(i.dayPct - i.changePct) > 0.005 ? ` (de la vârful ultimelor 7 zile; în 24 h ${signedPct(i.dayPct)})` : ''}`).join('; ')}. O zi obișnuită:{' '}
+            {normalDay(m)}.
+          </p>
+          <Formula>
+            m = media mișcărilor ÷ {normalDay(m).slice(1)} = {signedPct(coinsMean(m))} ÷ {normalDay(m).slice(1)} = {signed(m.move, 2)} zile obișnuite
+          </Formula>
+          <Formula>
+            peste prag = |m| − {fmtNum(m.threshold, 0)}, cel puțin 0 = {signed(m.excess, 2)}
+          </Formula>
+          <Formula>
+            scor = tanh({signed(m.excess, 2)} ÷ {fmtNum(r.market.scale, 0)}) = {signed(m.sentiment)} <span className="text-faint">(singură, reacția ar da {m.value.toFixed(1)})</span>
+          </Formula>
+          <Formula>
+            cota = |{n2(m.excess)}| ÷ (|{n2(m.excess)}| + {fmtNum(r.market.strength, 1)}) × prospețime {n2(m.decay)} = {n2(m.strength)} × {n2(m.decay)} = {n2(m.share)}
+          </Formula>
+        </>
+      ) : (
+        <>
+          <p>
+            {marketWhen(m, e.tz, e.asOf)}:{' '}
+            {m.indices
+              .map((i) => `${i.name} ${signedPct(i.changePct)}${underPeak(i) ? ` (jumătate ziua, ${signedPct(i.dayPct ?? i.changePct)} de la închiderea anterioară, jumătate ${signedPct(i.peakPct ?? i.changePct)} de la vârful ultimelor 7 zile)` : ''} (o zi obișnuită: ±${fmtNum(i.typicalPct, 2, 2)}%)`)
+              .join('; ')}
+            .
+          </p>
+          <Formula>
+            m = media({m.indices.map((i) => signed(i.z, 2)).join('; ')}) = {signed(m.move, 2)} zile obișnuite
+          </Formula>
+          <Formula>
+            scor = tanh({signed(m.move, 2)} ÷ {fmtNum(r.market.scale, 0)}) = {signed(m.sentiment)} <span className="text-faint">(singură, reacția ar da {m.value.toFixed(1)})</span>
+          </Formula>
+          <Formula>
+            cota = |m| ÷ (|m| + {fmtNum(r.market.strength, 1)}) × prospețime {n2(m.decay)} = {n2(m.strength)} × {n2(m.decay)} = {n2(m.share)}
+          </Formula>
+        </>
+      )}
       <p>
-        {marketWhen(m, e.tz, e.asOf)}: {m.indices.map((i) => `${i.name} ${signedPct(i.changePct)} (o zi obișnuită: ±${fmtNum(i.typicalPct, 2, 2)}%)`).join('; ')}.
-      </p>
-      <Formula>
-        m = media({m.indices.map((i) => signed(i.z, 2)).join('; ')}) = {signed(m.move, 2)} zile obișnuite
-      </Formula>
-      <Formula>
-        scor = tanh({signed(m.move, 2)} ÷ {fmtNum(r.market.scale, 0)}) = {signed(m.sentiment)} <span className="text-faint">(singură, reacția ar da {m.value.toFixed(1)})</span>
-      </Formula>
-      <Formula>
-        cota = |m| ÷ (|m| + {fmtNum(r.market.strength, 1)}) × prospețime {n2(m.decay)} = {n2(m.strength)} × {n2(m.decay)} = {n2(m.share)}
-      </Formula>
-      <p>
-        {m.area === 'crypto' ? 'Piața crypto nu se închide: prospețimea e 1.' : m.live ? 'Ședința e în curs: prospețimea e 1.' : 'Ședința s-a închis: prospețimea scade cu orele.'} Reacția intră ca o știre în plus la {part},
+        {m.area === 'crypto' ? 'Piața crypto nu se închide: prospețimea e 1.' : m.live ? 'Ședința e în curs: prospețimea e 1.' : 'Ședința s-a închis: reacția rămâne întreagă până la ședința următoare (prospețimea 1).'} Reacția intră ca o știre în plus la {part},
         cu ponderea care îi dă cota ei din scorul lor:
       </p>
       <Formula>
         pondere = {n2(m.share)} ÷ (1 − {n2(m.share)}) × {partNews < p.shrinkK ? `max(${n2(partNews)}, ${fmtNum(p.shrinkK, 2)})` : n2(partNews)} = {n2(m.weight)}
       </Formula>
       <p>
-        {part}: din știri singure {m.news.toFixed(1)}, cu reacția pieței {e.breakdown[m.area].index.toFixed(1)}; în ziua întreagă, piața are {sharePct(m.dayShare)}.
+        {part}: {m.newsCount === 0 ? 'încă nicio știre azi, deci partea e reacția pieței' : `din știri singure ${m.news.toFixed(1)}, cu reacția pieței`} {e.breakdown[m.area].index.toFixed(1)}; în ziua
+        întreagă, piața are {sharePct(m.dayShare)}.
       </p>
     </div>
   );
@@ -158,9 +208,23 @@ function Body({ e, tz }: { e: TodayExplain; tz: string }) {
   const restContribution = hidden.reduce((a, it) => a + it.contribution, 0) + e.rest.contribution;
   const conf = { low: 'mică', medium: 'medie', high: 'mare' }[t.confidence];
   // FD-MARKETMOVE: the news' own mean (step 3), then the markets' reactions (step 4) when there is one.
-  const news = e.news ?? { raw: t.raw, weight: t.weight };
+  const news = e.news ?? { raw: t.raw, weight: t.weight, shrunk: t.shrunk };
+  // FIX-NEWSSHRINK: an older server's answer has no news' pull of its own (then the total was pulled).
+  const newsShrunk = e.news?.shrunk ?? (news.weight > 0 ? (news.raw * news.weight) / (news.weight + p.shrinkK) : 0);
   const markets = [e.crypto, e.market].filter((x): x is MarketPart => Boolean(x));
   const n = markets.length ? 1 : 0;
+  // FIX-CARRY: the news pulled towards the day before's (raw scale), or towards neutral without one.
+  const prior = e.news?.prior ?? null;
+  const paren = (v: number) => (v < 0 ? `(${signed(v)})` : signed(v));
+  const newsPull =
+    news.weight > 0
+      ? prior !== null
+        ? `(${signed(news.raw)} × ${n2(news.weight)} + ${paren(prior)} × ${fmtNum(p.shrinkK, 2)}) ÷ (${n2(news.weight)} + ${fmtNum(p.shrinkK, 2)}) = ${signed(newsShrunk)}`
+        : `${signed(news.raw)} × ${n2(news.weight)} ÷ (${n2(news.weight)} + ${fmtNum(p.shrinkK, 2)}) = ${signed(newsShrunk)}`
+      : prior !== null
+        ? `nicio știre azi: ca ieri, ${signed(newsShrunk)}`
+        : `nicio știre azi: ${signed(newsShrunk)}`;
+  const priorValue = prior !== null ? 50 + 50 * Math.tanh(p.gamma * prior) : null;
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-end gap-x-5 gap-y-1">
@@ -247,14 +311,18 @@ function Body({ e, tz }: { e: TodayExplain; tz: string }) {
               </p>
               <ul className="mt-1 list-disc space-y-0.5 pl-5">
                 <li>
-                  <span className="text-text">Acțiuni:</span> S&amp;P 500 și Nasdaq 100, de la închiderea anterioară. După închidere reacția rămâne, dar cântărește tot mai puțin (la jumătate la fiecare{' '}
-                  {fmtNum(p.halfLifeH, 1)} ore, ca știrile), până la ședința următoare.
+                  <span className="text-text">Acțiuni:</span> S&amp;P 500 și Nasdaq 100, de la închiderea anterioară. Ședința stă în umbra zilelor dinainte: când vârful ultimelor 7 zile (maximele
+                  ședințelor sau, la o deschidere în scădere, închiderea dinaintea lor) e peste închiderea anterioară, contează jumătate mișcarea zilei și jumătate mișcarea de la vârf. Așa, o revenire mică după o
+                  scădere rămâne jos, iar una mare aduce scorul spre neutru. După închidere reacția rămâne întreagă până la ședința următoare: cât bursa e închisă, piața e unde s-a închis.
                 </li>
                 <li>
-                  <span className="text-text">Crypto:</span> BTC și ETH în ultimele 24 de ore (piața nu se închide): o mișcare contează cât timp e în aceste 24 de ore.
+                  <span className="text-text">Crypto:</span> {e.crypto?.from === 'lists' ? 'monedele crypto din listele tale de urmărire, fiecare la fel' : 'BTC și ETH (monedele crypto din listele tale de urmărire, când ai altele)'}, în ultimele 24 de
+                  ore (piața nu se închide): o mișcare contează cât timp e în aceste 24 de ore. Ziua stă în umbra zilelor dinainte: mișcarea unei monede se măsoară de la cel mai mare
+                  dintre prețul ei de acum 24 de ore și vârful ei din ultimele 7 zile, așa că o revenire contează abia după ce recuperează scăderea (−50%, apoi +5%, rămâne −47,5%).
                 </li>
                 <li>
-                  <span className="text-text">O zi obișnuită</span> a fiecăruia: mișcarea mediană din ultimele {r.market.sessions} de zile de tranzacționare.
+                  <span className="text-text">O zi obișnuită:</span> la acțiuni, mișcarea mediană a fiecărui indice din ultimele {r.market.sessions} de zile de tranzacționare; la crypto, ±
+                  {fmtNum(r.market.cryptoNormalPct, 2)}% pentru orice monedă, iar până la ea mișcarea nu contează deloc (contează doar ce trece de ea).
                 </li>
               </ul>
               {markets.map((m) => (
@@ -268,10 +336,28 @@ function Body({ e, tz }: { e: TodayExplain; tz: string }) {
               </Formula>
             </Step>
           )}
-          <Step n={4 + n} title="Spre neutru când sunt puține știri">
-            <Formula>
-              {signed(t.raw)} × {n2(t.weight)} ÷ ({n2(t.weight)} + {fmtNum(p.shrinkK, 2)}) = {signed(t.shrunk)}
-            </Formula>
+          <Step n={4 + n} title={priorValue !== null ? 'Spre ziua de ieri când sunt puține știri' : 'Spre neutru când sunt puține știri'}>
+            {priorValue !== null && (
+              // FIX-CARRY: the day starts where the day before left it.
+              <p>
+                Ziua pornește de unde a lăsat-o ieri: știrile de azi se trag spre ce spuneau știrile de ieri ({signed(prior as number)}, adică {priorValue.toFixed(1)}), cu atât mai puțin cu cât sunt mai
+                multe. Fără nicio știre azi, rămâne cel de ieri.
+              </p>
+            )}
+            {markets.length > 0 ? (
+              <>
+                {/* FIX-NEWSSHRINK: only the news are pulled by how few they are; a price is not. */}
+                <p>Doar știrile se trag{priorValue !== null ? '' : ' spre neutru'}, după cât de puține sunt; reacția piețelor e un preț, nu se trage:</p>
+                <Formula>știrile: {newsPull}</Formula>
+                <Formula>
+                  cu piețele: ({n2(news.weight)} × {newsShrunk < 0 ? `(${signed(newsShrunk)})` : signed(newsShrunk)}
+                  {markets.map((m) => ` + ${n2(m.weight)} × ${m.sentiment < 0 ? `(${signed(m.sentiment)})` : signed(m.sentiment)}`).join('')}) ÷ ({n2(news.weight)}
+                  {markets.map((m) => ` + ${n2(m.weight)}`).join('')}) = {signed(t.shrunk)}
+                </Formula>
+              </>
+            ) : (
+              <Formula>{newsPull}</Formula>
+            )}
           </Step>
           <Step n={5 + n} title="Pe scala 0–100">
             <Formula>
@@ -288,9 +374,9 @@ function Body({ e, tz }: { e: TodayExplain; tz: string }) {
 
       <section aria-labelledby="ix-cats" className="flex flex-col gap-2">
         <h3 id="ix-cats" className="panel-title">Pe categorii</h3>
-        <p className="text-[12.5px] text-faint">Fiecare categorie, la fel, doar din știrile ei (cu plafonul ei){markets.length ? '; la Crypto și la Acțiuni, și reacția pieței' : ''}.</p>
+        <p className="text-[12.5px] text-faint">Fiecare categorie, la fel, doar din știrile ei (cu plafonul ei){markets.length ? '; la Acțiuni și la Crypto, și reacția pieței' : ''}.</p>
         <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {(['crypto', 'stocks', 'macro', 'geopolitics'] as const).map((c) => {
+          {(['stocks', 'crypto', 'macro', 'geopolitics'] as const).map((c) => {
             const b = e.breakdown[c];
             return (
               <li key={c} className="flex items-baseline justify-between gap-3 rounded-xl border border-line-soft bg-panel-2 px-3.5 py-2.5 text-[13px]">
@@ -299,10 +385,15 @@ function Body({ e, tz }: { e: TodayExplain; tz: string }) {
                   <span className="text-faint">
                     {' '}
                     · {b.count} știri{b.count ? ` · Σ pondere ${n2(b.weight)} · media ${signed(b.raw)}` : ''}
-                    {marketOf(e, c) ? ` · cu reacția pieței (${sharePct((marketOf(e, c) as MarketPart).share)}); din știri singure ${(marketOf(e, c) as MarketPart).news.toFixed(1)}` : ''}
+                    {b.prior !== undefined ? (b.count || b.market ? ` · pornește de la ${b.prior.toFixed(1)} (ieri)` : ' · ca ieri') : ''}
+                    {marketOf(e, c)
+                      ? withinNormal(marketOf(e, c) as MarketPart)
+                        ? ' · reacția pieței nu contează (o zi obișnuită)'
+                        : ` · cu reacția pieței (${sharePct((marketOf(e, c) as MarketPart).share)})${b.count ? `; din știri singure ${(marketOf(e, c) as MarketPart).news.toFixed(1)}` : ''}`
+                      : ''}
                   </span>
                 </span>
-                <span className={clsx('num shrink-0 font-semibold', b.count ? TONE[indexTone(b.index)] : 'text-faint')}>{b.count ? b.index.toFixed(1) : '—'}</span>
+                <span className={clsx('num shrink-0 font-semibold', partShown(b) ? TONE[indexTone(b.index)] : 'text-faint')}>{partShown(b) ? b.index.toFixed(1) : '—'}</span>
               </li>
             );
           })}
@@ -399,7 +490,7 @@ function Body({ e, tz }: { e: TodayExplain; tz: string }) {
         <h3 id="ix-params" className="panel-title">Parametrii</h3>
         <ul className="grid grid-cols-1 gap-x-6 gap-y-0.5 text-[12.5px] text-muted sm:grid-cols-2">
           <li>prospețimea: jumătate la {fmtNum(p.halfLifeH, 1)} ore</li>
-          <li>spre neutru: + {fmtNum(p.shrinkK, 2)} la Σ pondere</li>
+          <li>spre ziua de ieri (fără ea, spre neutru): + {fmtNum(p.shrinkK, 2)} la Σ pondere</li>
           <li>panta scalei: {fmtNum(p.gamma, 2)}</li>
           <li>plafonul sursei: {pct(p.sourceCap)}, de la 4 surse</li>
           <li>povestea: + {fmtNum(p.clusterBoost, 2)} · log₂ n</li>
@@ -414,8 +505,8 @@ function Body({ e, tz }: { e: TodayExplain; tz: string }) {
           </li>
           {r.market && (
             <li>
-              reacția piețelor (S&amp;P 500 și Nasdaq 100; BTC și ETH): ziua obișnuită din {r.market.sessions} de zile; scor tanh(m ÷ {fmtNum(r.market.scale, 0)}); cota |m| ÷ (|m| +{' '}
-              {fmtNum(r.market.strength, 1)})
+              reacția piețelor: acțiuni (S&amp;P 500 și Nasdaq 100) cu ziua obișnuită din {r.market.sessions} de zile, jumătate ziua și jumătate de la vârful ultimelor 7 zile când e mai sus; crypto (monedele din listele tale, altfel BTC și ETH) cu ziua obișnuită ±
+              {fmtNum(r.market.cryptoNormalPct, 2)}%, fără efect până la ea, de la vârful ultimelor 7 zile când e mai sus; scor tanh(m ÷ {fmtNum(r.market.scale, 0)}); cota |m| ÷ (|m| + {fmtNum(r.market.strength, 1)})
             </li>
           )}
         </ul>

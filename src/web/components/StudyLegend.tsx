@@ -3,19 +3,35 @@
 // The buttons come before the values (FD-CHARTSTEADY §2): values change with the cursor and must not move them.
 import type { ReactNode } from 'react';
 import { clsx } from 'clsx';
-import { ChevronDown, ChevronUp, Eye, EyeOff, Settings2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Eye, EyeOff, Settings2, X } from 'lucide-react';
 import type { Study } from '../../shared/studies.ts';
 import type { StudyModule } from '../indicators/catalog.ts';
 import { fmtStudyValue, plotShown } from '../indicators/compute.ts';
 import { plotHasData, plotValueAt, pointColor } from '../indicators/style.ts';
 import type { StudyState } from '../indicators/useStudies.ts';
 
-const iconBtn = 'rounded-md p-1 text-faint transition-colors hover:bg-hover hover:text-accent';
+const iconBtn = 'rounded-md p-1 text-faint transition-colors hover:bg-hover hover:text-accent disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-faint';
 
-export function LegendButtons({ name, hidden, onToggle, onSettings, onRemove }: { name: string; hidden?: boolean; onToggle?: () => void; onSettings: () => void; onRemove: () => void }) {
+/** FD-PANEORDER: a pane's ↑ / ↓ below the price; null greys the arrow (the first pane's ↑, the last one's ↓). */
+export interface PaneMoves {
+  up: (() => void) | null;
+  down: (() => void) | null;
+}
+
+export function LegendButtons({ name, hidden, onToggle, onSettings, onRemove, moves }: { name: string; hidden?: boolean; onToggle?: () => void; onSettings: () => void; onRemove: () => void; moves?: PaneMoves }) {
   return (
     // FD-CHARTSETTINGS: "Butoane → Panou" (the chart says whether they show now).
     <span className="pointer-events-auto inline-flex gap-0.5 in-data-[pane-buttons=hidden]:hidden">
+      {moves && (
+        <>
+          <button type="button" className={iconBtn} onClick={moves.up ?? undefined} disabled={!moves.up} aria-label={`Mută ${name} mai sus`} title="Mută mai sus">
+            <ArrowUp size={13} aria-hidden />
+          </button>
+          <button type="button" className={iconBtn} onClick={moves.down ?? undefined} disabled={!moves.down} aria-label={`Mută ${name} mai jos`} title="Mută mai jos">
+            <ArrowDown size={13} aria-hidden />
+          </button>
+        </>
+      )}
       {onToggle && (
         <button type="button" className={iconBtn} onClick={onToggle} aria-label={hidden ? `Arată ${name}` : `Ascunde ${name}`} title={hidden ? 'Arată' : 'Ascunde'}>
           {hidden ? <EyeOff size={13} aria-hidden /> : <Eye size={13} aria-hidden />}
@@ -78,6 +94,7 @@ export function StudyLegendRow({
   onToggle,
   onSettings,
   onRemove,
+  moves,
 }: {
   shortName: string;
   params: string;
@@ -95,6 +112,8 @@ export function StudyLegendRow({
   onToggle: () => void;
   onSettings: () => void;
   onRemove: () => void;
+  /** Its ↑ / ↓ when it has a pane of its own below the price (FD-PANEORDER). */
+  moves?: PaneMoves;
 }) {
   const hidden = !study.visible;
   const label = `${shortName}${number ? ` #${number}` : ''}`;
@@ -140,7 +159,7 @@ export function StudyLegendRow({
           <span className="num hidden text-faint sm:inline">{params}</span>
         </span>
       )}
-      <LegendButtons name={label} hidden={hidden} onToggle={onToggle} onSettings={onSettings} onRemove={onRemove} />
+      <LegendButtons name={label} hidden={hidden} onToggle={onToggle} onSettings={onSettings} onRemove={onRemove} moves={moves} />
       {body && <span className={clsx('contents', LEGEND_VALUES)}>{body}</span>}
     </LegendRow>
   );

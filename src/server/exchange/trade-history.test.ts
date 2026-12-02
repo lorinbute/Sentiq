@@ -1,7 +1,7 @@
 // FD-TRADES: the history's rows from an exchange's closed positions and a broker's trades, and the merge with the bots'.
 import type { Position } from 'ccxt';
 import { describe, expect, it } from 'vitest';
-import { brokerRow, HISTORY_MAX_ROWS, journalEntry, marginOf, MATCH_TOLERANCE_MS, mergeHistory, pnlPercent, positionRow, symbolKey, withJournal, type JournalEntry, type JournalRow, type TradeHistoryRow } from './trade-history.ts';
+import { brokerRow, grossOf, HISTORY_MAX_ROWS, journalEntry, marginOf, MATCH_TOLERANCE_MS, mergeHistory, pnlPercent, positionCosts, positionRow, symbolKey, withJournal, type JournalEntry, type JournalRow, type TradeHistoryRow } from './trade-history.ts';
 
 const MIN = 60_000;
 const T = Date.parse('2026-11-09T10:00:00Z');
@@ -104,6 +104,8 @@ const row = (r: Partial<TradeHistoryRow> & Pick<TradeHistoryRow, 'key'>): TradeH
   sl: null,
   tp: null,
   pnl: 1,
+  fee: null,
+  funding: null,
   margin: null,
   pnlPct: null,
   currency: 'USDT',
@@ -397,5 +399,33 @@ describe('FIX-TRADESIZE: the size and the leverage KuCoin does not give', () => 
     expect(positionRow('okx', pos({ id: 'o', symbol: 'ETH/USDT:USDT', side: 'long', contracts: 1, contractSize: 0.1, leverage: 2, entryPrice: 100, lastPrice: 110, realizedPnl: 1, lastUpdateTimestamp: T, info: { roe: '5' } }))?.pnlPct).toBeCloseTo(20, 9);
     // A leverage the platform gives stays (1×: „Futures 1×”).
     expect(positionRow('kucoin', kucoinClassic({ unHoldMargin: '299.3', closeCost: '888.303' }, { id: 'l', leverage: 1, entryPrice: 51.0175, lastPrice: 50.471761364, realizedPnl: 8.5, lastUpdateTimestamp: T }))?.leverage).toBe(1);
+  });
+});
+
+describe('FD-TRADEDETAIL: the fees and the funding of a trade', () => {
+  it('KuCoin: tradeFee paid and fundingFee as received (+) / paid (−); the gross adds them back (its own example)', () => {
+    // KuCoin's Get Positions History example: pnl 0.51214413 = 0.5837 − 0.03766066 − 0.03389521.
+    const info = { pnl: '0.51214413', realisedGrossCost: '-0.5837', tradeFee: '0.03766066', fundingFee: '-0.03389521' };
+    const r = positionRow('kucoin', pos({ id: 'k', symbol: 'XBT/USDT:USDT', side: 'long', entryPrice: 100, lastPrice: 101, contracts: 1, realizedPnl: 0.51214413, lastUpdateTimestamp: T, info }));
+    expect(r?.fee).toBeCloseTo(0.03766066, 10);
+    expect(r?.funding).toBeCloseTo(-0.03389521, 10);
+    expect(grossOf(r!)).toBeCloseTo(0.5837, 8);
+  });
+
+  it('another exchange, or KuCoin without the fields: not known, and no gross', () => {
+    expect(positionCosts('bybit', { tradeFee: '1', fundingFee: '1' })).toEqual({ fee: null, funding: null });
+    expect(positionCosts('kucoin', { tradeFee: '', fundingFee: undefined })).toEqual({ fee: null, funding: null });
+    expect(grossOf({ pnl: 5, fee: null, funding: -1 })).toBeNull();
+    expect(grossOf({ pnl: null, fee: 1, funding: null })).toBeNull();
+  });
+
+  it('a fee without funding: gross = net + fee; a rebate (negative fee) lowers the gross', () => {
+    expect(grossOf({ pnl: 35.88, fee: 1.23, funding: null })).toBeCloseTo(37.11, 10);
+    expect(grossOf({ pnl: 10, fee: -0.5, funding: 0 })).toBeCloseTo(9.5, 10);
+  });
+
+  it('a broker trade carries what the broker says (absent: not known)', () => {
+    expect(brokerRow({ id: '1', closedAt: T, pnl: 9, net: 9, fee: 1, funding: -0.2 }, 'USD')).toMatchObject({ fee: 1, funding: -0.2 });
+    expect(brokerRow({ id: '2', closedAt: T, pnl: 9, net: 9 }, 'USD')).toMatchObject({ fee: null, funding: null });
   });
 });

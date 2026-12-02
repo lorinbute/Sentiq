@@ -1,13 +1,16 @@
 // Runs the Slingshot port on every watchlist coin (FD §5.4).
 import { htfCandleCount, runSlingshot, type SignalSide, type SlingshotResult } from '../../shared/indicator/slingshot.ts';
 import { tfSeconds, type Timeframe } from '../../shared/time.ts';
-import { fxOpen } from '../../shared/fx.ts';
+import { SHARE_VWAP_ZONE, UTC_ZONE } from '../../shared/indicator/vwap.ts';
+import { runVwapIndicator, type VwapIndOutcome, type VwapIndSide } from '../../shared/indicator/vwap-indicator.ts';
+import { DEFAULT_VWAP_IND_PARAMS, type VwapIndParams } from '../../shared/indicator/vwap-params.ts';
+import type { Candle } from '../../shared/indicator/slingshot.ts';
 import type { Db } from '../db/database.ts';
 import type { Logger } from '../log.ts';
 import type { MarketData } from '../market/market.ts';
 import { MarketSource } from '../market/source.ts';
 import type { StockData } from '../market/stocks.ts';
-import type { Settings } from '../../shared/settings.ts';
+import { VWAP_SIGNAL_TFS, type Settings, type SignalStrategy } from '../../shared/settings.ts';
 import type { SettingsService } from '../settings.ts';
 
 /** Stocks are re-scanned at most this often, to stay inside the free Twelve Data plan of each key (FD-SENTIQ §4.6). */
@@ -21,10 +24,24 @@ export const TODAY_VIEW_MS = 3 * 60_000;
 /** FIX-TDBOTS: shares read with a user's key in one run (each 1–2 credits), the rest in the next ones: no burst. */
 export const SCAN_KEY_READS = 8;
 
+/** FD-VWAPSIG: a card's VWAP: where the last closed candle is, its levels, the last signal of this session or the one before. */
+export interface VwapRow {
+  above: boolean;
+  /** (C − VWAP) / σ; null while σ is 0. */
+  sigma: number | null;
+  vwap: number;
+  upper: number;
+  lower: number;
+  last: { side: VwapIndSide; time: number; entry: number; outcome: VwapIndOutcome } | null;
+}
+/** FD-VWAPSIG: a VWAP row's errors the cards write in their own words. */
+export const VWAP_NO_VOLUME = 'VWAP_NO_VOLUME';
+export const VWAP_DAILY = 'VWAP_DAILY';
+
 export interface ScanRow {
   coin: string;
   /** A coin (crypto), a share (stock) or a US index (FD-INDICES). */
-  kind?: 'crypto' | 'stock' | 'index' | 'forex' | 'commodity';
+  kind?: 'crypto' | 'stock' | 'index';
   symbol: string;
   tf: Timeframe;
   ok: boolean;
@@ -46,7 +63,53 @@ export interface ScanRow {
   atrShort?: { side: SignalSide; tp: number; sl: number } | null;
   ms?: { upper: number | null; lower: number | null; lastBreak: { type: 'msBullish' | 'msBearish'; time: number } | null } | null;
   warnings?: string[];
+  /** FD-DEFSTRAT: the strategy the row is of (absent: Slingshot, the rows from before it). */
+  strategy?: SignalStrategy;
+  /** FD-VWAPSIG: the VWAP strategy's card. */
+  vwap?: VwapRow | null;
 }
+
+/**
+ * FD-VWAPSIG: a VWAP row from candles: the strategy on the closed ones (`closed`), the last signal of the last two
+ * sessions. FD-VWAPIND: as the user's [DE] VWAP has it on the chart (its sides, multiplier, levels and exits, `params`);
+ * a signal still open when its session is over (by `now`) ends there.
+ */
+export function vwapRow(
+  base: Pick<ScanRow, 'coin' | 'kind' | 'symbol' | 'tf'>,
+  candles: readonly Candle[],
+  closed: number,
+  precision: number,
+  zone: 'share' | 'utc',
+  now: number,
+  params: VwapIndParams = DEFAULT_VWAP_IND_PARAMS,
+): ScanRow {
+  // The closed candles only (the forming one is not looked at): none is forming for the indicator.
+  const r = runVwapIndicator({ candles: candles.slice(0, closed + 1), zone: zone === 'share' ? SHARE_VWAP_ZONE : UTC_ZONE, params, tfMs: 0, nowMs: now });
+  const lastC = candles[closed];
+  const dayAgoT = (lastC?.t ?? 0) - 86_400_000;
+  const ref = tfSeconds(base.tf) <= 86_400 ? [...candles.slice(0, closed + 1)].reverse().find((c) => c.t <= dayAgoT) : undefined;
+  const row: ScanRow = { ...base, strategy: 'vwap', ok: true, price: lastC?.c, change24h: lastC && ref ? ((lastC.c - ref.c) / ref.c) * 100 : null, pricePrecision: precision };
+  if (r.noVolume || !r.last) return { ...row, ok: false, error: VWAP_NO_VOLUME, vwap: null };
+  // The last signal of this session or the one before (two period starts back at most).
+  let starts = 0;
+  let from = 0;
+  for (let i = closed; i >= 0; i--) {
+    if (r.periodStart[i] && ++starts === 2) {
+      from = i;
+      break;
+    }
+  }
+  const sig = [...r.signals].reverse().find((x) => x.bar >= from) ?? null;
+  const L = r.last;
+  return {
+    ...row,
+    uptrend: L.above,
+    vwap: { above: L.above, sigma: L.sigma, vwap: L.vwap, upper: L.upper, lower: L.lower, last: sig ? { side: sig.side, time: sig.time, entry: sig.entry, outcome: sig.outcome } : null },
+  };
+}
+
+/** FD-VWAPSIG: a coin's session (the UTC day) ends at the next 00:00. */
+export const utcDayEnd = (t: number): number => Math.floor(t / 86_400_000) * 86_400_000 + 86_400_000;
 
 export interface ScanResult {
   computedAt: number;
@@ -109,6 +172,7 @@ export class Scanner {
   /** FIX-TDBOTS: when each user's Today page last asked for the scan. */
   private readonly views = new Map<number, number>();
 
+
   constructor(
     db: Db,
     settings: SettingsService,
@@ -135,7 +199,7 @@ export class Scanner {
   private async stockRow(
     userId: number,
     coin: string,
-    kind: 'stock' | 'index' | 'forex' | 'commodity',
+    kind: 'stock' | 'index',
     tfWanted: Timeframe,
     s: Settings,
     count: number,
@@ -144,20 +208,16 @@ export class Scanner {
     signal?: AbortSignal,
   ): Promise<ScanRow | null> {
     const stocks = this.stocks;
-    // FD-FXCOMMODITIES: a pair or a commodity is its Twelve Data symbol ("EUR/USD"), read with the user's key only.
-    const fx = kind === 'forex' || kind === 'commodity';
-    const symbol = fx ? coin : `${coin}/USD`;
+    const symbol = `${coin}/USD`;
     if (!stocks) return { coin, kind, symbol, tf: tfWanted, ok: false, error: 'datele pentru acțiuni nu sunt disponibile' };
-    if (fx && !(await stocks.hasKey(userId))) return { coin, kind, symbol, tf: tfWanted, ok: false, error: 'Forex și mărfurile cer cheia ta Twelve Data' };
-    const allowed = fx ? await stocks.timeframes(userId) : await stocks.timeframesFor(coin, userId);
+    const allowed = await stocks.timeframesFor(coin, userId);
     const tf = allowed.includes(tfWanted) ? tfWanted : '1d';
-    // Their own week (24/5), not the US stock market's hours.
-    const closed = fx ? !fxOpen(Date.now()) : (await stocks.confirmedStatus())?.state === 'closed';
+    const closed = (await stocks.confirmedStatus())?.state === 'closed';
     const p = s.indicator;
     // Keyed by the settings too: two users with different indicator settings get their own rows, and new settings
     // or history length recompute at once, even with the market closed. A share read with a user's Twelve Data key
     // is that user's row; Nasdaq's and the indices' are shared.
-    const own = (kind === 'stock' || fx) && (await stocks.hasKey(userId)) ? userId : null;
+    const own = kind === 'stock' && (await stocks.hasKey(userId)) ? userId : null;
     const key = JSON.stringify([coin, p, count, own]);
     const prev = this.stockRows.get(key);
     const now = Date.now();
@@ -174,7 +234,7 @@ export class Scanner {
     const msSec = p.msTf ? tfSeconds(p.msTf) : chartSec;
     let row: ScanRow;
     try {
-      const read = (t: Timeframe, n: number) => (fx ? stocks.fxCandles(coin, t, n, userId) : stocks.candles(coin, t, n, userId));
+      const read = (t: Timeframe, n: number) => stocks.candles(coin, t, n, userId);
       const c = await read(tf, count);
       let htf = null;
       if (msSec > chartSec && p.msTf && allowed.includes(p.msTf as Timeframe)) {
@@ -236,6 +296,22 @@ export class Scanner {
     for (const [k, v] of this.stockRows) if (now - v.at > 86_400_000) this.stockRows.delete(k);
   }
 
+  /**
+   * FD-VWAPSIG: the scan of the users whose Today page is open with the VWAP strategy, every minute (the `scanner.vwap`
+   * job; everyone's runs every 5 minutes): its signals are of 1-minute candles.
+   */
+  async runLive(signal?: AbortSignal): Promise<void> {
+    const present = this.present ? await this.present() : null;
+    const memo = new Map<string, ScanRow>();
+    for (const userId of [...this.views.keys()]) {
+      if (signal?.aborted) break;
+      if (!this.viewing(userId) || (present !== null && !present.has(userId))) continue;
+      if ((await this.settings.forUser(userId)).scanner.strategy !== 'vwap') continue;
+      const result = await this.runFor(userId, memo, true, signal);
+      if (result) this.latest.set(userId, result);
+    }
+  }
+
   private async runFor(userId: number, memo: Map<string, ScanRow>, here: boolean, signal?: AbortSignal): Promise<ScanResult | null> {
     const s = await this.settings.forUser(userId);
     const tf = s.scanner.tf;
@@ -251,10 +327,10 @@ export class Scanner {
     const rows: ScanRow[] = [];
     // FIX-TDBOTS: at most this many shares read with the user's key in this run.
     const keyReads = { left: SCAN_KEY_READS };
+    // FD-DEFSTRAT: the user's strategy (VWAP: its own rows).
+    if (s.scanner.strategy === 'vwap') return this.runVwap(userId, coins, tf, count, src.exchange, memo, signal);
     for (const w of coins) {
       if (signal?.aborted) return null;
-      // FIX-TDBOTS: pairs and commodities are not on Today any more: not scanned (their candles cost credits).
-      if (w.kind === 'forex' || w.kind === 'commodity') continue;
       if (w.kind === 'stock' || w.kind === 'index') {
         const row = await this.stockRow(userId, w.coin, w.kind, tf, s, count, here, keyReads, signal);
         if (row) rows.push(row);
@@ -290,4 +366,81 @@ export class Scanner {
     if (signal?.aborted) return null;
     return { computedAt: Date.now(), exchange: src.exchange, rows };
   }
+
+  /**
+   * FD-VWAPSIG: the VWAP rows of a user's favourites: coins from their exchange (the same candles as Slingshot's), shares
+   * from CNBC's 1-minute bars (no key, no credits), indices without volume (no VWAP); 1d has no session VWAP.
+   */
+  private async runVwap(userId: number, coins: { coin: string; quote: string; kind: string }[], tf: Timeframe, count: number, exchange: string, memo: Map<string, ScanRow>, signal?: AbortSignal): Promise<ScanResult | null> {
+    const rows: ScanRow[] = [];
+    const now = Date.now();
+    // FD-VWAPIND: the user's [DE] VWAP (two users with other inputs get their own rows).
+    const params = (await this.settings.forUser(userId)).vwapInd;
+    const tfMs = tfSeconds(tf) * 1000;
+    const daily = !(VWAP_SIGNAL_TFS as readonly string[]).includes(tf);
+    for (const w of coins) {
+      if (signal?.aborted) return null;
+      const stockLike = w.kind === 'stock' || w.kind === 'index';
+      const kind = (stockLike ? w.kind : 'crypto') as ScanRow['kind'];
+      const symbol = stockLike ? `${w.coin}/USD` : `${w.coin}/${w.quote}`;
+      const base = { coin: w.coin, kind, symbol, tf, strategy: 'vwap' as const };
+      if (daily) {
+        rows.push({ ...base, ok: false, error: VWAP_DAILY });
+        continue;
+      }
+      if (w.kind === 'index') {
+        rows.push({ ...base, ok: false, error: VWAP_NO_VOLUME });
+        continue;
+      }
+      if (w.kind === 'stock') {
+        const key = JSON.stringify(['vwap', 'stock', w.coin, tf, params]);
+        const known = memo.get(key);
+        if (known) {
+          rows.push(known);
+          continue;
+        }
+        let row: ScanRow;
+        try {
+          if (!this.stocks) throw new Error('datele pentru acțiuni nu sunt disponibile');
+          const r = await this.stocks.sessionBars(w.coin, tf, now);
+          // The forming candle is not looked at; one whose session has closed is (the last one is cut by the close, a
+          // pre-market one by the open, FD-VWAPPRE). Only the last candle can be forming.
+          let closed = r.candles.length - 1;
+          const lastT = closed >= 0 ? (r.candles[closed] as Candle).t : 0;
+          if (closed >= 0 && now < Math.min(lastT + tfMs, r.close(lastT), r.preEnd(lastT))) closed--;
+          row = vwapRow(base, r.candles, closed, precisionOf(r.candles), 'share', now, params);
+        } catch (err) {
+          row = { ...base, ok: false, error: (err as Error).message.slice(0, 200) };
+        }
+        memo.set(key, row);
+        rows.push(row);
+        continue;
+      }
+      const sym = `${w.coin}/${w.quote}`;
+      const ex = await this.source.forSymbol(userId, sym, tf);
+      const key = JSON.stringify(['vwap', ex, sym, tf, count, params]);
+      const known = memo.get(key);
+      if (known) {
+        rows.push(known);
+        continue;
+      }
+      let row: ScanRow;
+      try {
+        const c = await this.market.candles(ex, sym, tf, count);
+        row = vwapRow(base, c.candles, c.lastClosedIndex, c.pricePrecision, 'utc', now, params);
+      } catch (err) {
+        row = { ...base, ok: false, error: (err as Error).message.slice(0, 200) };
+      }
+      memo.set(key, row);
+      rows.push(row);
+    }
+    if (signal?.aborted) return null;
+    return { computedAt: Date.now(), exchange, rows };
+  }
+}
+
+/** A share's price decimals from its candles (2, or 4 under a dollar). */
+function precisionOf(candles: readonly Candle[]): number {
+  const p = candles.at(-1)?.c ?? 0;
+  return p > 0 && p < 1 ? 4 : 2;
 }

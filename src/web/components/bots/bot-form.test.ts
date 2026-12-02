@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultGrid, editForm, formOf, initialForm, localInput, marketPatch, numText, ratioOf, readNum, toInput, withoutSymbol, zoneText, type BotSeed } from './bot-form.ts';
+import { defaultGrid, editForm, formOf, initialForm, localInput, marketPatch, numText, ratioOf, readNum, toInput, weightsTotal, withoutSymbol, zoneText, type BotSeed } from './bot-form.ts';
 
 const seed: BotSeed = { kind: 'crypto', symbol: 'BTC/USDT', tf: '4h', price: 101.37, low: 93.12, high: 108.9 };
 /** The form with an account chosen (FD-PAPER: a bot always trades on one, a Paper Trading profile for a simulation). */
@@ -104,6 +104,38 @@ describe('the bot form (FD-BOT §1)', () => {
     expect(zoneText({ direction: 'long', longMin: '101', shortMax: '50' })).toBe('Long de la scorul — în sus.');
   });
 
+  it('FIX-AREASCORE, FIX-WEIGHTS100: off, the greyed thresholds and weights never block the save; the weights’ total', () => {
+    const p = onAccount(seed, 'premium');
+    expect(p.premium.areaVeto).toBe(true);
+    const off = { ...p, premium: { ...p.premium, areaVeto: false, longMin: '', shortMax: '200', weights: { ...p.premium.weights, day: 'x' } } };
+    expect(toInput(off).input).toMatchObject({ premium: { areaVeto: false, longMin: 50, shortMax: 50, weights: { day: 20 } } });
+    // On, the same values are errors.
+    expect(toInput({ ...off, premium: { ...off.premium, areaVeto: true } }).error).toContain('Scorul minim pentru long: lipsește.');
+    expect(weightsTotal(p.premium.weights)).toBe(100);
+    expect(weightsTotal({ ...p.premium.weights, day: '30' })).toBe(110);
+    expect(weightsTotal({ ...p.premium.weights, day: '' })).toBeNull();
+  });
+
+  it('FD-BOTBREAKEVEN: „Ieși la prețul de intrare” off by default, 0,5%; off, the greyed percent never blocks the save; on, it is checked; read back the same', () => {
+    const p = onAccount(seed, 'premium');
+    expect(p.premium).toMatchObject({ exitAtEntry: false, exitAtEntryPct: '0,5' });
+    expect(toInput(p).input).toMatchObject({ premium: { exitAtEntry: false, exitAtEntryPct: 0.5 } });
+    expect(toInput({ ...p, premium: { ...p.premium, exitAtEntryPct: 'abc' } }).input).toMatchObject({ premium: { exitAtEntry: false, exitAtEntryPct: 0.5 } });
+    expect(toInput({ ...p, premium: { ...p.premium, exitAtEntryPct: '0,8' } }).input).toMatchObject({ premium: { exitAtEntryPct: 0.8 } });
+    const on = { ...p, premium: { ...p.premium, exitAtEntry: true, exitAtEntryPct: '0,7' } };
+    const input = toInput(on).input!;
+    expect(input).toMatchObject({ premium: { exitAtEntry: true, exitAtEntryPct: 0.7 } });
+    expect(formOf(input).premium).toMatchObject({ exitAtEntry: true, exitAtEntryPct: '0,7' });
+    expect(toInput({ ...on, premium: { ...on.premium, exitAtEntryPct: '' } }).error).toBe('Profitul după care iese la intrare: lipsește.');
+    expect(toInput({ ...on, premium: { ...on.premium, exitAtEntryPct: 'abc' } }).error).toBe('Profitul după care iese la intrare: nu e un număr.');
+    expect(toInput({ ...on, premium: { ...on.premium, exitAtEntryPct: '0,05' } }).error).toBe('Profitul după care iese la intrare: cel puțin 0,1');
+    // "Risc / câștig": under the take profit; "Slingshot": its take profit differs from signal to signal, nothing to check.
+    const pct = { ...on, premium: { ...on.premium, levels: 'percent' as const, slPct: '1', tpPct: '2', exitAtEntryPct: '2' } };
+    expect(toInput(pct).error).toBe('Profitul după care iese la intrare (2%) trebuie să fie sub take profit (2%): altfel take profit-ul închide tranzacția înainte.');
+    expect(toInput({ ...pct, premium: { ...pct.premium, exitAtEntryPct: '1,9' } }).error).toBeNull();
+    expect(toInput({ ...pct, premium: { ...pct.premium, levels: 'slingshot' } }).error).toBeNull();
+  });
+
   it('FD-NEWSWIN: the minutes before important economic news, named so in the errors; 0 turns it off', () => {
     const p = onAccount(seed, 'premium');
     expect(p.premium.newsWindowMin).toBe('60');
@@ -146,5 +178,33 @@ describe('FIX-BOTMARGIN: the margin of a futures bot', () => {
     expect(toInput(formOf(cross)).input).toEqual(cross);
     // Back to spot with Cross left in the form: nothing to choose there.
     expect(toInput({ ...fut, marginMode: 'cross', ...marketPatch(fut, 'spot') }).input).toMatchObject({ market: 'spot', marginMode: 'isolated' });
+  });
+});
+
+describe('FD-VWAPBOT: the VWAP bot in the form', () => {
+  it('starts on 1m when the chart’s timeframe has no session VWAP; its settings read; the hidden percents kept valid', () => {
+    const v = { ...initialForm({ ...seed, tf: '1d' }, 'vwap'), accountId: 7 };
+    expect(v).toMatchObject({ strategy: 'vwap', name: 'BTC/USDT · VWAP', tf: '1m' });
+    expect(initialForm(seed, 'vwap').tf).toBe('4h');
+    const r = toInput(v, Date.parse('2026-12-02T12:00:00Z'));
+    expect(r.error).toBeNull();
+    expect(r.input).toMatchObject({ strategy: 'vwap', tf: '1m', vwap: { levels: 'vwap', afterBand: false, dayTrend: false, weights: { day: 20, area: 30, general: 15, symbol: 15, vwap: 20 } } });
+    // With „VWAP” the percents are not shown: a wrong one does not block the save.
+    expect(toInput({ ...v, vwap: { ...v.vwap, slPct: 'x', tpPct: '' } }).error).toBeNull();
+    // With „Risc / câștig” they are read; with „Ieșire după bandă” the take profit's is not.
+    expect(toInput({ ...v, vwap: { ...v.vwap, levels: 'percent', tpPct: '' } }).error).toBe('Take profit-ul: lipsește.');
+    expect(toInput({ ...v, vwap: { ...v.vwap, levels: 'percent', afterBand: true, tpPct: '' } }).error).toBeNull();
+    expect(toInput({ ...v, tf: '1d' }).error).toBe('VWAP-ul de sesiune: alege un timeframe de cel mult 4h (pe 1d are o singură lumânare pe zi).');
+    expect(weightsTotal(v.vwap.weights)).toBe(100);
+    expect(weightsTotal({ ...v.vwap.weights, vwap: '30' })).toBe(110);
+  });
+
+  it('an existing VWAP bot’s form, and a copy of it', () => {
+    const v = { ...initialForm(seed, 'vwap'), accountId: 7 };
+    const input = toInput({ ...v, vwap: { ...v.vwap, afterBand: true, dayTrend: true } }).input!;
+    const f = formOf(input);
+    expect(f.strategy).toBe('vwap');
+    expect(f.vwap).toMatchObject({ afterBand: true, dayTrend: true, levels: 'vwap' });
+    expect(toInput(f).input).toEqual(input);
   });
 });

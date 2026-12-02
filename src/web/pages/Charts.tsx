@@ -1,12 +1,10 @@
-import { commodityName, fxCompact, fxOpen, fxTradable, type FxKind } from '../../shared/fx.ts';
-import { useFxQuotes } from '../fx.ts';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { IndicatorResult } from 'oakscriptjs';
 import { clsx } from 'clsx';
 import type { ZodType } from 'zod';
-import { ArrowDownUp, ArrowRightLeft, Bell, Bot, ListChecks, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, RotateCcw, Settings as Cog, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { ArrowDownUp, ArrowRightLeft, Bell, Bot, ListChecks, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, RotateCcw, Settings as Cog, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 import type { AccountView, CandlesResult, Portfolio, StockQuoteRow } from '../../shared/api-types.ts';
 import type { BotLevel } from '../../shared/bot.ts';
 import { DEFAULT_SLINGSHOT_PARAMS, SIGNAL_SIZE_NAMES, SLINGSHOT_SHORT_TITLE, SLINGSHOT_TITLE, SLINGSHOT_VERSION, slingshotParamsSchema, type SlingshotParams } from '../../shared/indicator/params.ts';
@@ -32,7 +30,9 @@ import { DEFAULT_CHART_STYLE, type ChartLineStyle, type ChartStyle } from '../..
 import { api, ApiError, errorMessage, qs } from '../api.ts';
 import { CandleChart, DEFAULT_PANE_FACTOR, type PriceLineSpec, type StudyDraw } from '../chart/CandleChart.tsx';
 import { lmaHlines, lmaScriptLineColors } from '../chart/lma-lines.ts';
+import { arrangePanes, movePane } from '../chart/pane-order.ts';
 import { modalOpen, useFullscreen } from '../chart/fullscreen.ts';
+import { stockChangeLabel, stockHeaderPrice } from '../chart/stock-quote.ts';
 import { useTradeEndSound } from '../chart/useTradeEndSound.ts';
 import { clampWidth, readPrefs, WATCHLIST_DEFAULT, WATCHLIST_MAX, WATCHLIST_MIN, writePrefs, type WatchlistPrefs } from '../chart/watchlist-prefs.ts';
 import { ListDrawer, Watchlist } from '../components/Watchlist.tsx';
@@ -48,26 +48,32 @@ import { BotDraftBar, BOX, TradeDraftBar } from '../components/TradeDraftBar.tsx
 import { canReverse, ReverseDialog } from '../components/ReverseDialog.tsx';
 import { useTheme } from '../theme.ts';
 import { saveSettingsPatch, type SettingsPatch } from '../chart/prefs.ts';
-import { premiumState } from '../chart/premium.ts';
-import { boxStyle, LMA_GROUPS, lmaLocked, PINE_STYLE, premiumCheck, premiumHostField, rowsOf, SLINGSHOT_GROUPS, type FieldDef, type GroupDef } from '../chart/premium-form.ts';
+import { premiumPrefs, premiumState } from '../chart/premium.ts';
+import { boxStyle, LMA_GROUPS, lmaLocked, PINE_STYLE, premiumCheck, premiumHostField, rowsOf, SLINGSHOT_GROUPS, VWAP_IND_GROUPS, VWAP_IND_INTRO, type FieldDef, type GroupDef } from '../chart/premium-form.ts';
+import { DEFAULT_VWAP_IND_PARAMS, VWAP_IND_SHORT_TITLE, VWAP_IND_TITLE, vwapIndParamsSchema, type VwapIndParams } from '../../shared/indicator/vwap-params.ts';
+import { runVwapIndicator } from '../../shared/indicator/vwap-indicator.ts';
+import { SHARE_VWAP_ZONE, UTC_ZONE } from '../../shared/indicator/vwap.ts';
+import { vwapTable } from '../chart/vwap-draw.ts';
 import { countRo, fmtAgo, fmtDateTime, fmtPct, fmtPrice } from '../format.ts';
 import { chartPrecision, chartTimeZone, prevDayCloses } from '../chart/chart-look.ts';
 import { ChartMenu, type ChartMenuItem } from '../components/ChartMenu.tsx';
 import { ChartSettingsDialog } from '../components/ChartSettingsDialog.tsx';
 import { ChartStatusLine, statusLineOn } from '../components/ChartStatusLine.tsx';
 import { isMac } from '../components/CommandPalette.tsx';
-import { chartPathOf, nearestTimeframe, rememberedPath, fxFromPath } from '../chart/paths.ts';
+import { chartPathOf, nearestTimeframe, rememberedPath } from '../chart/paths.ts';
 import { INDEX_DELAY_NOTE, INDEX_TIMEFRAMES, INDICES, indexById, indexId, plainSymbol } from '../../shared/indices.ts';
 import { useMarketSource, useRevealInRow, useSettings, useStocksInfo, useTz, useWatchlist } from '../hooks.ts';
 import { ErrorNote, Loading, Panel, Toast, Warning, type ToastMessage } from '../components/ui.tsx';
 import { OrderTicket, useTradingCaps, type TicketSeed } from '../components/OrderTicket.tsx';
 import { BotsDialog } from '../components/bots/BotsDialog.tsx';
+import { AiAdvice } from '../components/AiAdvice.tsx';
 import { portfolioInterval } from '../portfolio-settle.ts';
 import { useInUse } from '../presence.ts';
+import { LIVE_EVERY_MS, withLiveTail } from '../chart/live.ts';
 import type { BotSeed } from '../components/bots/bot-form.ts';
 import { IndicatorPicker, PremiumBadge, type PremiumItem, type PremiumKey } from '../components/IndicatorPicker.tsx';
 import { StudySettings } from '../components/StudySettings.tsx';
-import { LEGEND_INPUTS, LEGEND_TITLE, LEGEND_VALUES, LegendButtons, LegendCollapse, LegendRow, StudyLegendRow } from '../components/StudyLegend.tsx';
+import { LEGEND_INPUTS, LEGEND_TITLE, LEGEND_VALUES, LegendButtons, LegendCollapse, LegendRow, StudyLegendRow, type PaneMoves } from '../components/StudyLegend.tsx';
 import { STUDY_CATEGORIES, STUDY_META, studyMeta } from '../indicators/catalog-meta.ts';
 import { legendParams, sanitizeInputs, type ChartInfo } from '../indicators/compute.ts';
 import { useStudyRuntime, type StudyRuntime } from '../indicators/runtime.ts';
@@ -112,6 +118,9 @@ function Holding({ ghost, dash, start = false }: { ghost: string | null; dash: s
   );
 }
 
+/** What Slingshot's and LMA's forms say above their fields. */
+const TV_INTRO = 'Aceleași nume, limite și valori implicite ca în TradingView.';
+
 function IndicatorForm<P extends Record<string, unknown>>({
   title,
   settingsKey,
@@ -120,15 +129,18 @@ function IndicatorForm<P extends Record<string, unknown>>({
   groups,
   schema,
   locked,
+  intro = TV_INTRO,
 }: {
   /** Its name (the drawer's title; the app's sheet, FD-V3-S19). */
   title: string;
-  settingsKey: 'indicator' | 'lma';
+  settingsKey: 'indicator' | 'lma' | 'vwapInd';
   params: P;
   defaults: P;
   groups: GroupDef<P>[];
   schema: ZodType<P>;
   locked?: (draft: P) => Partial<P> | null;
+  /** What it says above its fields (Slingshot's and LMA's: TradingView's names; [DE] VWAP's: its rules). */
+  intro?: string;
 }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<P>(params);
@@ -151,17 +163,20 @@ function IndicatorForm<P extends Record<string, unknown>>({
     ) : null;
   const renderField = (f: FieldDef<P>, inRow: boolean) => {
     const isForced = forced !== null && f.key in forced;
+    // FD-VWAPIND: a field that does not matter now (a percent with the bands) is greyed and cannot change.
+    const inactive = f.activeWhen ? !f.activeWhen(draft) : false;
     const v = isForced ? (forced as Record<string, unknown>)[f.key] : draft[f.key];
     const id = `${settingsKey}-${f.key}`;
     if (f.kind === 'bool') {
       // Checkboxes on the left of their label, as in TradingView.
       const lockedWhy = f.lockedWhen?.(draft) ?? null;
+      const off = lockedWhy !== null || inactive;
       return (
         <div key={f.key} className="flex items-center justify-between gap-3 text-[13px]">
           <label htmlFor={id} className="flex min-w-0 items-center gap-2.5">
             {/* A long label wraps; the box keeps its size (it shrank at 320 px). */}
-            <input id={id} type="checkbox" className="shrink-0" checked={Boolean(v)} disabled={lockedWhy !== null} title={lockedWhy ?? f.tip} onChange={(e) => set(f.key, e.target.checked)} />
-            <span className={lockedWhy ? 'text-faint' : 'text-muted'}>{f.label}</span>
+            <input id={id} type="checkbox" className="shrink-0" checked={Boolean(v)} disabled={off} title={lockedWhy ?? f.tip} onChange={(e) => set(f.key, e.target.checked)} />
+            <span className={off ? 'text-faint' : 'text-muted'}>{f.label}</span>
             {tipIcon(f.tip)}
           </label>
         </div>
@@ -220,7 +235,7 @@ function IndicatorForm<P extends Record<string, unknown>>({
     }
     return (
       <label key={f.key} htmlFor={id} className={clsx('flex items-center gap-3 text-[13px]', !inRow && 'justify-between')}>
-        <span className={clsx('inline-flex items-center gap-1.5', isForced ? 'text-faint' : 'text-muted')}>
+        <span className={clsx('inline-flex items-center gap-1.5', isForced || inactive ? 'text-faint' : 'text-muted')}>
           {f.label}
           {tipIcon(f.tip)}
           {isForced && <span className="text-[11.5px] text-faint">din preset</span>}
@@ -228,7 +243,7 @@ function IndicatorForm<P extends Record<string, unknown>>({
         {f.kind === 'color' ? (
           <ColorPicker id={id} label={f.label} value={String(v)} onChange={(c) => set(f.key, c)} />
         ) : f.kind === 'select' ? (
-          <select id={id} value={String(v)} title={f.tip} onChange={(e) => set(f.key, e.target.value)} className="w-40">
+          <select id={id} value={String(v)} title={f.tip} disabled={inactive} onChange={(e) => set(f.key, e.target.value)} className="w-40 disabled:opacity-60">
             {f.options.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -241,7 +256,7 @@ function IndicatorForm<P extends Record<string, unknown>>({
           <input
             id={id}
             type="number"
-            disabled={isForced}
+            disabled={isForced || inactive}
             title={f.tip}
             step={f.kind === 'int' ? 1 : (f.step ?? 0.1)}
             min={f.min}
@@ -271,10 +286,10 @@ function IndicatorForm<P extends Record<string, unknown>>({
   const hostField = (f: FieldDef<P>): HostField => premiumHostField(f, draft, forced, (k, fn) => host.add(`p:${k}`, (v) => setDraft((d) => fn(d, v))));
   const hostForm: HostForm | null = embedded
     ? {
-        target: settingsKey === 'indicator' ? 'slingshot' : 'lma',
+        target: settingsKey === 'indicator' ? 'slingshot' : settingsKey === 'lma' ? 'lma' : 'devwap',
         title,
         premium: true,
-        intro: 'Aceleași nume, limite și valori implicite ca în TradingView.',
+        intro,
         groups: groups.map((g) => ({ title: g.title, fields: g.fields.map(hostField) })),
         invalid,
         error: save.isError ? errorMessage(save.error) : null,
@@ -299,7 +314,7 @@ function IndicatorForm<P extends Record<string, unknown>>({
         submit();
       }}
     >
-      <p className="mb-4 text-[12.5px] text-faint">Aceleași nume, limite și valori implicite ca în TradingView.</p>
+      <p className="mb-4 text-[12.5px] text-faint">{intro}</p>
       {groups.map((g) => (
         <fieldset key={g.title} className="mb-5">
           <legend className="mb-2.5 text-[13.5px] font-semibold text-accent">{g.title}</legend>
@@ -338,8 +353,8 @@ function IndicatorForm<P extends Record<string, unknown>>({
   );
 }
 
-/** What the settings panel shows: Slingshot, the LMA, one indicator (by its uid) or one horizontal line (FD-HLINE). */
-type DrawerTarget = 'slingshot' | 'lma' | `study:${string}` | `hline:${string}`;
+/** What the settings panel shows: Slingshot, the LMA, [DE] VWAP, one indicator (by its uid) or one horizontal line (FD-HLINE). */
+type DrawerTarget = 'slingshot' | 'lma' | 'devwap' | `study:${string}` | `hline:${string}`;
 
 /** FD-HLINE §4: what the panel needs for a horizontal line. */
 interface HLinePanel {
@@ -366,6 +381,7 @@ function SettingsDrawer({
   target,
   slingshot,
   lma,
+  vwapInd,
   studies,
   runtime,
   onSaveStudy,
@@ -376,6 +392,7 @@ function SettingsDrawer({
   target: DrawerTarget;
   slingshot: SlingshotParams;
   lma: LmaParams;
+  vwapInd: VwapIndParams;
   studies: readonly Study[];
   runtime: StudyRuntime | null;
   onSaveStudy: (next: Study) => Promise<unknown>;
@@ -409,7 +426,7 @@ function SettingsDrawer({
   const study = target.startsWith('study:') ? studies.find((x) => x.uid === target.slice(6)) : undefined;
   const meta = study ? studyMeta(study.id) : undefined;
   const isLine = target.startsWith('hline:');
-  const title = isLine ? 'Linie orizontală' : target === 'slingshot' ? SLINGSHOT_TITLE : target === 'lma' ? LMA_SHORT_TITLE : (meta?.name ?? 'Indicator');
+  const title = isLine ? 'Linie orizontală' : target === 'slingshot' ? SLINGSHOT_TITLE : target === 'lma' ? LMA_SHORT_TITLE : target === 'devwap' ? VWAP_IND_TITLE : (meta?.name ?? 'Indicator');
   return (
     // FD-CHARTAUDIT §2: top to bottom of the visible window (100vh is Safari's "large" screen on iOS: the buttons at the
     // bottom fell under it); the whole width on a phone.
@@ -424,7 +441,7 @@ function SettingsDrawer({
       <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
         <h2 className="flex min-w-0 items-center gap-2 text-[16px] font-semibold">
           <span className="truncate">{title}</span>
-          {(target === 'slingshot' || target === 'lma') && <PremiumBadge />}
+          {(target === 'slingshot' || target === 'lma' || target === 'devwap') && <PremiumBadge />}
         </h2>
         <button className="btn w-[38px] shrink-0 px-0" onClick={onClose} aria-label="Închide setările">
           <X size={16} aria-hidden />
@@ -450,6 +467,8 @@ function SettingsDrawer({
         <IndicatorForm key="slingshot" title={title} settingsKey="indicator" params={slingshot} defaults={DEFAULT_SLINGSHOT_PARAMS} groups={SLINGSHOT_GROUPS} schema={slingshotParamsSchema} />
       ) : target === 'lma' ? (
         <IndicatorForm key="lma" title={title} settingsKey="lma" params={lma} defaults={DEFAULT_LMA_PARAMS} groups={LMA_GROUPS} schema={lmaParamsSchema} locked={lmaLocked} />
+      ) : target === 'devwap' ? (
+        <IndicatorForm key="devwap" title={title} settingsKey="vwapInd" params={vwapInd} defaults={DEFAULT_VWAP_IND_PARAMS} groups={VWAP_IND_GROUPS} schema={vwapIndParamsSchema} intro={VWAP_IND_INTRO} />
       ) : !study || !meta ? (
         <>
           <p className="px-5 py-4 text-[13.5px] text-faint">Indicatorul nu mai e pe grafic.</p>
@@ -578,8 +597,8 @@ function useTradeLines(symbol: string, show: boolean, lastPrice: number | null, 
     queries: (show ? relevant : []).map((a) => ({
       queryKey: ['portfolio', a.id],
       queryFn: () => api.get<Portfolio>(`/api/portfolio/${a.id}`),
-      // FIX-SLTPDUP: every few seconds while the account settles after a trading action.
-      refetchInterval: () => portfolioInterval(a.id, 60_000),
+      // FIX-SLTPDUP: every few seconds while the account settles after a trading action; FIX-BOT5S: every 5 s.
+      refetchInterval: () => portfolioInterval(a.id, 5_000),
     })),
   });
   // FIX-BOTLEVELS: the levels the real bots keep (no orders at the platform), read as often as the bots run. A server
@@ -588,7 +607,8 @@ function useTradeLines(symbol: string, show: boolean, lastPrice: number | null, 
     queryKey: ['bot-levels'],
     queryFn: () => api.get<BotLevel[]>('/api/bots/levels'),
     enabled: show && relevant.length > 0,
-    refetchInterval: 60_000,
+    // FIX-BOT5S: as often as the bots look.
+    refetchInterval: 5_000,
     retry: (n, err) => !(err instanceof ApiError && err.status < 500) && n < 1,
   });
   // The lines' colours follow the theme (FD-THEME §1).
@@ -597,8 +617,7 @@ function useTradeLines(symbol: string, show: boolean, lastPrice: number | null, 
     const byAccount = new Map<number, Portfolio>();
     if (!show) return { lines: [], portfolios: byAccount };
     const colors = theme === 'light' ? PNL_COLORS_LIGHT : PNL_COLORS;
-    // FD-FXCOMMODITIES: a pair or a commodity by its compact form on the accounts (EUR/USD → EURUSD, as eToro's).
-    const [base = '', quote = 'USDT'] = stock ? [fxCompact(symbol), 'USD'] : symbol.split('/');
+    const [base = '', quote = 'USDT'] = stock ? [symbol, 'USD'] : symbol.split('/');
     const lines: AccountLine[] = [];
     const several = relevant.length > 1;
     for (const p of portfolios) {
@@ -626,6 +645,9 @@ function useTradeLines(symbol: string, show: boolean, lastPrice: number | null, 
   }, [portfolios, accounts.data, botLevels.data, symbol, show, lastPrice, stock, theme]);
 }
 
+/** FIX-CHARTFAST, FIX-BOT5S: how often an open chart reads its candles (the user: „o dată la 5 secunde”). */
+const CHART_REFRESH_MS = 5_000;
+
 export default function ChartsPage() {
   const params = useParams();
   const navigate = useNavigate();
@@ -634,10 +656,7 @@ export default function ChartsPage() {
   const stock = params.ticker ? params.ticker.toUpperCase() : null;
   // FD-INDICES: /charts/i/SPX; an index not in the list gets null here.
   const index = params.index ? indexId(params.index) : undefined;
-  // FD-FXCOMMODITIES: /charts/f/EUR-USD, /charts/m/XAU-USD.
-  const fxSymbol = params.forex ? fxFromPath(params.forex) : params.commodity ? fxFromPath(params.commodity) : null;
-  const fxKind: FxKind | undefined = params.forex ? 'forex' : params.commodity ? 'commodity' : undefined;
-  const hasPair = Boolean(stock || params.index || fxSymbol || (params.base && params.quote));
+  const hasPair = Boolean(stock || params.index || (params.base && params.quote));
   // `?.` on charts too: a server started before this version sends no `charts` group (FD-CHARTUX).
   const remembered = settings.data ? (settings.data.charts?.symbol ?? '') : undefined;
   // "Grafice" without a pair opens the last pair shown (FD-CHARTUX §2), else the first favourite.
@@ -651,17 +670,16 @@ export default function ChartsPage() {
   }
   if (index === null) return <ErrorNote error={new Error(`Indice necunoscut: ${params.index}. Indicii disponibili: ${INDICES.map((i) => i.symbol).join(', ')}.`)} />;
   if (index) return <ChartView stock index symbol={index} />;
-  if (fxSymbol && fxKind) return <ChartView stock fx={fxKind} symbol={fxSymbol} />;
   return stock ? <ChartView stock symbol={stock} /> : <ChartView stock={false} symbol={`${params.base?.toUpperCase()}/${params.quote?.toUpperCase()}`} />;
 }
 
-const DEFAULT_CHART_PREFS: Settings['charts'] = { symbol: '', showPositions: true, showLma: true, showSlingshot: true, slingshotHidden: false, lmaHidden: false, legendCollapsed: false, lmaPane: 0.25, logScale: false, listId: null };
+const DEFAULT_CHART_PREFS: Settings['charts'] = { symbol: '', showPositions: true, showLma: true, showSlingshot: true, slingshotHidden: false, lmaHidden: false, showVwap: false, vwapHidden: false, legendCollapsed: false, lmaPane: 0.25, paneOrder: [], logScale: false, listId: null };
 
 /**
  * `symbol`: "BTC/USDT", the ticker ("AAPL") of a stock or the id ("^SPX") of an index. `stock`: a share or an index, both
  * served by the stock data; `index`: an index (FD-INDICES: 1d and 1w only, no positions).
  */
-function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock: boolean; index?: boolean; fx?: FxKind }) {
+function ChartView({ symbol, stock, index = false }: { symbol: string; stock: boolean; index?: boolean }) {
   // FD-IOSCHART: inside the iOS app the page is only the chart; the app draws the bar, the list and the tables.
   const embedded = useEmbedded();
   // The Twelve Data key is each user's own (FD-TDKEYS).
@@ -684,14 +702,14 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   const chartTz = chartTimeZone(look, tz);
   // FD-TRADESOUND: the coin sound when a trade ends, while this chart is open and seen.
   // FIX-COINSOUND2: the trades of this chart only (an index has none).
-  // FD-FXCOMMODITIES: a pair's trades by its compact form on the accounts (EURUSD).
-  useTradeEndSound(savedLook.alerts.tradeSound && !index, stock ? fxCompact(symbol) : (symbol.split('/')[0] ?? symbol), stock);
+  useTradeEndSound(savedLook.alerts.tradeSound && !index, stock ? symbol : (symbol.split('/')[0] ?? symbol), stock);
   // Defaults fill in what an older server does not send yet.
   const prefs: Settings['charts'] = { ...DEFAULT_CHART_PREFS, ...s?.charts };
   // FD-PREMIUMHIDE: Slingshot and LMA off the chart, drawn, or on it but hidden with the legend's eye.
   const prem = premiumState(prefs);
   const slingshotDrawn = prem.slingshot === 'shown';
   const lmaDrawn = prem.lma === 'shown';
+  const vwapDrawn = prem.devwap === 'shown';
   const savedTf: Timeframe = s?.market.defaultTf ?? '1h';
   // A stock source has fewer timeframes (FD-SENTIQ §4.3): the closest one is shown, the saved one is kept for coins.
   const info = useStocksInfo(stock);
@@ -710,6 +728,8 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   useRevealInRow(tfRow, activeTf);
   const p = s?.indicator ?? DEFAULT_SLINGSHOT_PARAMS;
   const lmaParams = useMemo(() => ({ ...DEFAULT_LMA_PARAMS, ...s?.lma }), [s?.lma]);
+  // FD-VWAPIND: [DE] VWAP's inputs (an older server's settings have none: the defaults).
+  const vwapParams = s?.vwapInd ?? DEFAULT_VWAP_IND_PARAMS;
   const limit = src.data?.candles ?? s?.marketData?.candles ?? 1500;
   const chartSec = tfSeconds(activeTf);
   const msSec = p.msTf ? tfSeconds(p.msTf) : chartSec;
@@ -773,15 +793,15 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
 
   // Stocks: the server keeps candles a minute at least (Twelve Data's free plan has 8 requests a minute).
   // The coin's exchange named explicitly: the timeframes and the name shown are that exchange's.
-  // FD-FXCOMMODITIES: a pair or a commodity (Twelve Data, the user's key) by its symbol ("EUR/USD").
-  const source = stock ? { asset: index ? 'index' : (fx ?? 'stock') } : { exchange: exchange || undefined };
+  const source = stock ? { asset: index ? 'index' : 'stock' } : { exchange: exchange || undefined };
   // FD-KEYIDLE: a share's candles may cost the user's Twelve Data credits: not refreshed while the tab is not in use.
   const inUse = useInUse();
   const candles = useQuery({
     queryKey: ['candles', exchange, symbol, activeTf, limit],
     queryFn: () => api.get<CandlesResult>(`/api/market/candles${qs({ ...source, symbol, tf: activeTf, limit })}`),
-    // FIX-STOCKLIVE: shares every 30 s (the server keeps them 25 s), as the user asked.
-    refetchInterval: stock ? (inUse ? 30_000 : false) : chartSec <= 900 ? 10_000 : 30_000,
+    // FIX-CHARTFAST, FIX-BOT5S (the user: „graficul trebuie să se actualizeze o dată la 5 secunde”): every 5 s while in use (a share's live price is CNBC's, free;
+    // its Twelve Data candles read again only when a new one is due); crypto's longer candles every 30 s.
+    refetchInterval: inUse ? (stock || chartSec <= 900 ? CHART_REFRESH_MS : 30_000) : stock ? false : chartSec <= 900 ? 10_000 : 30_000,
     enabled: settings.isSuccess && tfs !== null,
   });
   const htfLimit = htfCandleCount(limit, chartSec, msSec, p.msSwing);
@@ -792,39 +812,52 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     // After the source is known: its timeframes decide whether the higher one exists at all.
     enabled: settings.isSuccess && needHtf && tfs !== null,
   });
+  // FD-YAHOOLIVE (the user: „implementează yahoo cu actualizare la secundă”): a share's intraday chart asks every second
+  // for its last candles (the one forming moves with Yahoo's price stream), over the full read of every 5 s.
+  const liveOn = stock && !index && chartSec < 86_400 && inUse && Boolean(candles.data);
+  const liveQ = useQuery({
+    queryKey: ['candles-live', symbol, activeTf],
+    queryFn: () => api.get<CandlesResult>(`/api/market/live${qs({ symbol, tf: activeTf })}`),
+    refetchInterval: LIVE_EVERY_MS,
+    retry: false,
+    enabled: settings.isSuccess && tfs !== null && liveOn,
+  });
+  const chartData = useMemo(() => (liveOn ? withLiveTail(candles.data, liveQ.data) : candles.data), [liveOn, candles.data, liveQ.data]);
   const quoteQ = useQuery({
     queryKey: ['stocks', 'quotes', symbol],
     queryFn: () => api.get<StockQuoteRow[]>(`/api/stocks/quotes${qs({ symbols: symbol })}`),
     refetchInterval: 60_000,
-    enabled: stock && !fx,
+    enabled: stock,
   });
-  // FD-FXCOMMODITIES: a pair's or a commodity's quote and its week (Twelve Data).
-  const fxQuotes = useFxQuotes(fx ? [symbol] : []);
-  const fxQuote = fx ? fxQuotes.data?.get(symbol) : undefined;
-  const stockQuote: StockQuoteRow | undefined = fx ? (fxQuote ? { symbol, name: null, last: fxQuote.last, change: fxQuote.change, changePct: fxQuote.changePct, status: fxQuote.open ? 'Open' : 'Closed', fetchedAt: fxQuote.fetchedAt } : undefined) : quoteQ.data?.[0];
+  const stockQuote: StockQuoteRow | undefined = quoteQ.data?.[0];
   const watch = useWatchlist();
-  const companyName = stock ? (watch.data?.find((w) => w.kind !== 'crypto' && w.coin === symbol)?.name ?? indexById(symbol)?.name ?? (fx === 'commodity' ? commodityName(symbol) : null) ?? stockQuote?.name ?? null) : null;
+  const companyName = stock ? (watch.data?.find((w) => w.kind !== 'crypto' && w.coin === symbol)?.name ?? indexById(symbol)?.name ?? stockQuote?.name ?? null) : null;
 
   // The pair is remembered once its chart has loaded (a mistyped address does not replace the last good pair).
-  const loadedSymbol = candles.data?.symbol;
-  const savedSymbol = index ? `index:${plainSymbol(symbol)}` : fx ? `${fx}:${symbol}` : stock ? `stock:${symbol}` : symbol;
+  const loadedSymbol = chartData?.symbol;
+  const savedSymbol = index ? `index:${plainSymbol(symbol)}` : stock ? `stock:${symbol}` : symbol;
   useEffect(() => {
     if (!s || loadedSymbol !== symbol || s.charts?.symbol === savedSymbol || !CHART_SYMBOL_RE.test(savedSymbol)) return;
     remember({ charts: { symbol: savedSymbol } });
   }, [s, loadedSymbol, symbol, savedSymbol, remember]);
 
   const result = useMemo(() => {
-    if (!candles.data) return null;
+    if (!chartData) return null;
     return runSlingshot({
-      candles: candles.data.candles,
+      candles: chartData.candles,
       htfCandles: needHtf ? (htf.data?.candles ?? null) : null,
       chartTfSec: chartSec,
       msTfSec: msSec,
       params: p,
       nowMs: Date.now(),
     });
-  }, [candles.data, htf.data, needHtf, chartSec, msSec, p]);
-  const lma = useMemo(() => (lmaDrawn && candles.data ? runLma(candles.data.candles, lmaParams) : null), [lmaDrawn, candles.data, lmaParams]);
+  }, [chartData, htf.data, needHtf, chartSec, msSec, p]);
+  const lma = useMemo(() => (lmaDrawn && chartData ? runLma(chartData.candles, lmaParams) : null), [lmaDrawn, chartData, lmaParams]);
+  // FD-VWAPIND: [DE] VWAP, drawn only (a share's day from the pre-market, 04:00 New York, FD-VWAPPRE; the rest from 00:00 UTC).
+  const vwapRes = useMemo(
+    () => (vwapDrawn && chartData ? runVwapIndicator({ candles: chartData.candles, zone: stock && !index ? SHARE_VWAP_ZONE : UTC_ZONE, params: vwapParams, tfMs: chartSec * 1000, nowMs: Date.now() }) : null),
+    [vwapDrawn, chartData, stock, index, vwapParams, chartSec],
+  );
 
   // FD-INDICATORS: the other indicators, saved for every chart of the user.
   // FD-COLORUNIFY: in the linked form everywhere (drawing, legend, settings); written so at the next save of its settings.
@@ -838,11 +871,11 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   const [studyError, setStudyError] = useState<unknown>(null);
   const studyRuntime = useStudyRuntime(studies.some((x) => x.visible) || picker || (drawer?.startsWith('study:') ?? false));
   const runtime = studyRuntime.runtime;
-  const precisionNow = candles.data?.pricePrecision ?? 2;
+  const precisionNow = chartData?.pricePrecision ?? 2;
   const chartInfo: ChartInfo | null = useMemo(
-    () => (candles.data ? { kind: fx ?? (index ? 'index' : stock ? 'stock' : 'crypto'), exchange: candles.data.exchange, symbol, tf: activeTf, precision: precisionNow } : null),
+    () => (chartData ? { kind: index ? 'index' : stock ? 'stock' : 'crypto', exchange: chartData.exchange, symbol, tf: activeTf, precision: precisionNow } : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [Boolean(candles.data), candles.data?.exchange, index, stock, symbol, activeTf, precisionNow],
+    [Boolean(chartData), chartData?.exchange, index, stock, symbol, activeTf, precisionNow],
   );
   const readsVisible = studies.some((x) => x.visible && x.id === 'visible-average-price');
   const [visibleRange, setVisibleRange] = useState<{ from: number; to: number } | null>(null);
@@ -850,7 +883,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     runtime,
     studies,
     info: chartInfo,
-    candles: candles.data?.candles ?? null,
+    candles: chartData?.candles ?? null,
     env: { chartLimit: limit, chartTfs: tfs, stockTfs: stock && !index ? stockTfs : null },
     visibleRange: readsVisible ? visibleRange : null,
   });
@@ -957,9 +990,22 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     },
     [qc],
   );
-  // The panes below the price (FD §2): the LMA, then each shown indicator that has a pane of its own.
+  // The panes below the price (FD §2): the LMA, then each shown indicator that has a pane of its own, in the order set
+  // with the legend's ↑ / ↓ (FD-PANEORDER).
   const paneStudies = useMemo(() => studies.filter((x) => x.visible && studyMeta(x.id)?.overlay === false), [studies]);
-  const paneOrder = useMemo(() => [...(lma ? ['lma'] : []), ...paneStudies.map((x) => x.uid)], [lma, paneStudies]);
+  const paneKeys = useMemo(() => ['lma', ...studies.filter((x) => studyMeta(x.id)?.overlay === false).map((x) => x.uid)], [studies]);
+  const savedPanes = prefs.paneOrder;
+  const paneOrder = useMemo(() => arrangePanes(paneKeys, savedPanes, [...(lma ? ['lma'] : []), ...paneStudies.map((x) => x.uid)]), [paneKeys, savedPanes, lma, paneStudies]);
+  // ↑ / ↓ in a pane's legend: none with a single pane, each greyed at its end.
+  const paneMoves = (key: string): PaneMoves | undefined => {
+    const i = paneOrder.indexOf(key);
+    if (i < 0 || paneOrder.length < 2) return undefined;
+    const move = (dir: -1 | 1) => {
+      const next = movePane(paneKeys, savedPanes, paneOrder, key, dir);
+      if (next) remember({ charts: { paneOrder: next } });
+    };
+    return { up: i > 0 ? () => move(-1) : null, down: i < paneOrder.length - 1 ? () => move(1) : null };
+  };
   // FD-INDICATORS §2: 120 px more for each pane below the price. FD-CHARTAUDIT §6: from what is switched on (the LMA's
   // values come with the candles), so the panel keeps the same height while another timeframe or symbol loads.
   const chartHeight = 560 + 120 * ((lmaDrawn ? 1 : 0) + paneStudies.length);
@@ -997,7 +1043,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   }, [runtime, studies, studyStates, shownChart]);
 
   // Nobody holds an index: no position lines on its chart.
-  const lastClose = candles.data?.candles.at(-1)?.c ?? null;
+  const lastClose = chartData?.candles.at(-1)?.c ?? null;
   const { lines: tradeLines, portfolios: tradePortfolios } = useTradeLines(symbol, prefs.showPositions && !index, lastClose, stock);
   // FD-ORDEREDIT: the lines dragged and not yet sent (none on another symbol); a line gone takes its draft along.
   const [drafts, setDrafts] = useState<Drafts>({});
@@ -1042,7 +1088,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const priceLines = useMemo(() => rawLines, [linesKey]);
   // The pair's decimals (what a drag or a new line is rounded to), and the ones shown (FD-CHARTSETTINGS' precision).
-  const pairPrecision = candles.data?.pricePrecision ?? 2;
+  const pairPrecision = chartData?.pricePrecision ?? 2;
   const precision = chartPrecision(look, pairPrecision);
   // FD-ORDEREDIT: a drop is a draft (back on its own level: none); the title follows the drag with the PnL there.
   const lineById = useMemo(() => new Map(tradeLines.map((l) => [l.id, l])), [tradeLines]);
@@ -1215,7 +1261,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     closeMenu();
   }, [symbol, closeLook, closeMenu]);
   const saveLook = useCallback((next: ChartStyle) => saveSettingsPatch(qc, { chartStyle: next }), [qc]);
-  const indicatorCount = studies.length + (prem.slingshot !== 'off' ? 1 : 0) + (prem.lma !== 'off' ? 1 : 0);
+  const indicatorCount = studies.length + (prem.slingshot !== 'off' ? 1 : 0) + (prem.lma !== 'off' ? 1 : 0) + (prem.devwap !== 'off' ? 1 : 0);
   const removeDrawings = () => {
     const before = linesNow();
     if (!before.length) return;
@@ -1232,8 +1278,11 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   const removeIndicators = () => {
     const n = indicatorCount;
     if (!n) return;
-    const before = { studies: qc.getQueryData<SettingsView>(['settings'])?.studies ?? studies, charts: { showSlingshot: prefs.showSlingshot, slingshotHidden: prefs.slingshotHidden, showLma: prefs.showLma, lmaHidden: prefs.lmaHidden } };
-    setDrawer((d) => (d && (d === 'slingshot' || d === 'lma' || d.startsWith('study:')) ? null : d));
+    const before = {
+      studies: qc.getQueryData<SettingsView>(['settings'])?.studies ?? studies,
+      charts: { showSlingshot: prefs.showSlingshot, slingshotHidden: prefs.slingshotHidden, showLma: prefs.showLma, lmaHidden: prefs.lmaHidden, showVwap: prefs.showVwap, vwapHidden: prefs.vwapHidden },
+    };
+    setDrawer((d) => (d && (d === 'slingshot' || d === 'lma' || d === 'devwap' || d.startsWith('study:')) ? null : d));
     // Removed as one by one would: the memory keeps each one's settings. After a form's save on its way, so the list
     // put back by "Anulează" is the one removed (with that save in it).
     void formSave.current
@@ -1244,7 +1293,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
         }),
       )
       .catch(() => undefined);
-    remember({ charts: { showSlingshot: false, slingshotHidden: false, showLma: false, lmaHidden: false } });
+    remember({ charts: { showSlingshot: false, slingshotHidden: false, showLma: false, lmaHidden: false, showVwap: false, vwapHidden: false } });
     const text = n === 1 ? 'Indicatorul a fost scos de pe grafic.' : `${countRo(n, 'indicator', 'indicatori')} au fost scoși de pe grafic.`;
     const undo = () => {
       const uids = new Set(before.studies.map((x) => x.uid));
@@ -1259,41 +1308,44 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     ...(indicatorCount ? [{ id: 'indicators', label: `Șterge ${countRo(indicatorCount, 'indicator', 'indicatori')}`, icon: Trash2, separated: !hlinesSaved.length, onSelect: removeIndicators }] : []),
     { id: 'settings', label: 'Setări…', icon: Cog, separated: true, onSelect: () => setLookOpen(true) },
   ];
-  const last = candles.data?.candles.at(-1);
+  const last = chartData?.candles.at(-1);
   // 24 h change from the loaded candles (only meaningful when a candle is at most a day long).
   const change24h = useMemo(() => {
-    const cs = candles.data?.candles;
+    const cs = chartData?.candles;
     const end = cs?.at(-1);
     if (stock || !cs || !end || chartSec > 86_400) return null;
     const ref = [...cs].reverse().find((c) => c.t <= end.t - 86_400_000);
     return ref ? ((end.c - ref.c) / ref.c) * 100 : null;
-  }, [candles.data, chartSec, stock]);
+  }, [chartData, chartSec, stock]);
   const [base, quote] = stock ? [symbol, null] : symbol.split('/');
-  // FD-FXCOMMODITIES: a pair's or a commodity's own week (24/5), not the US stock market's.
-  const fxWeekOpen = fx ? (fxQuote ? fxQuote.open : fxOpen(Date.now())) : null;
-  const market = stock && !fx ? info.data?.market : null;
+  const market = stock ? info.data?.market : null;
   // FD-CHARTSTEADY §1: the header's values, and the previous symbol's, which hold their place while this one loads.
-  const loadingCandles = !candles.data && !candles.isError;
-  const priceText = last ? fmtPrice(last.c, precision) : null;
+  const loadingCandles = !chartData && !candles.isError;
+  // FD-EXTHOURS: a share's live price outside the session (pre-market, after-hours), also on 1d / 1w.
+  const shownPrice = stock ? stockHeaderPrice(stockQuote, last?.c ?? null) : (last?.c ?? null);
+  const priceText = shownPrice !== null ? fmtPrice(shownPrice, precision) : null;
   const changeText = change24h !== null ? `${fmtPct(change24h)} 24h` : null;
-  const sessionLabel = market?.state === 'closed' || market?.state === 'pre' || (!market && stockQuote?.status && /closed/i.test(stockQuote.status)) ? 'la închidere' : 'azi';
+  const sessionLabel = stockChangeLabel(stockQuote, market);
   const stockChangeText = stockQuote?.changePct != null ? `${fmtPct(stockQuote.changePct)} ${sessionLabel}` : null;
-  const sourceText = `${candles.data ? (EXCHANGE_NAME[candles.data.exchange] ?? candles.data.exchange) : stock ? '' : exchangeName}${market ? ` · ${MARKET_RO[market.state] ?? market.label}` : ''}${fxWeekOpen === null ? '' : fxWeekOpen ? ' · deschis (24/5)' : ' · închis (weekend)'}${index && stockQuote?.delayed ? ' · până la 15 min întârziere' : ''}`;
+  const sourceText = `${chartData ? (EXCHANGE_NAME[chartData.exchange] ?? chartData.exchange) : stock ? '' : exchangeName}${market ? ` · ${MARKET_RO[market.state] ?? market.label}` : ''}${index && stockQuote?.delayed ? ' · până la 15 min întârziere' : ''}`;
   const priceGhost = useLatched(priceText);
   // One slot for the change, a coin's or a share's: moving from a coin to a share keeps the coin's width while loading.
   const changeGhost = useLatched(stock ? stockChangeText : changeText);
-  const sourceGhost = useLatched(candles.data ? sourceText || null : null);
+  const sourceGhost = useLatched(chartData ? sourceText || null : null);
   // FD-TRADING §5: "Tranzacționează" with an account of the chart's kind where trading is on (never for an index).
   const tradingCaps = useTradingCaps(!index);
-  // FD-FXCOMMODITIES: a pair on eToro or a stocks Paper Trading profile, a commodity on the profile only (the user's choice).
-  const canTrade = !index && (tradingCaps.data?.accounts ?? []).some((a) => a.enabled && a.markets.length > 0 && (fx ? fxTradable(a, fx, symbol) : (a.kind === 'stocks') === stock));
+  const canTrade = !index && (tradingCaps.data?.accounts ?? []).some((a) => a.enabled && a.markets.length > 0 && (a.kind === 'stocks') === stock);
   const [ticket, setTicket] = useState<TicketSeed | null>(null);
   const closeTicket = useCallback(() => setTicket(null), []);
+  // FD-AIADVICE: the AI's view of a trade on this symbol and timeframe (closed when either changes).
+  const [adviceOpen, setAdviceOpen] = useState(false);
+  const closeAdvice = useCallback(() => setAdviceOpen(false), []);
+  useEffect(() => setAdviceOpen(false), [symbol, activeTf]);
   // FD-BOT §1: the bots' window, from the chart's symbol, timeframe, price and the range of its last 100 candles.
   const [botSeed, setBotSeed] = useState<BotSeed | null>(null);
   const closeBots = useCallback(() => setBotSeed(null), []);
   const openBots = () => {
-    const recent = candles.data?.candles.slice(-100) ?? [];
+    const recent = chartData?.candles.slice(-100) ?? [];
     setBotSeed({
       kind: stock ? 'stocks' : 'crypto',
       symbol: stock ? (base ?? symbol) : symbol,
@@ -1308,42 +1360,53 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   // FD-SLINGSHOT34: the LONG's rows, then the SHORT's; the two sides are independent and may show together.
   // FD-SSTABLE: „Show TP/SL Table” off hides only the table.
   const tpSlRows = result ? [result.atr, result.atrShort].filter((a) => a !== null) : [];
+  // FD-VWAPIND: [DE] VWAP's rows after Slingshot's, named so only when both show.
+  const vwapRows = vwapRes ? vwapTable(vwapRes, vwapParams) : [];
+  const slingshotRows = slingshotDrawn && p.showTable ? tpSlRows : [];
+  const tableRows: Array<{ key: string; label: string; value: string; color: string }> = [
+    ...slingshotRows.flatMap((a) => {
+      // FD-STYLEUNIFY: each side in its own take profit / stop loss colours.
+      const sfx = a.side === 'short' ? ' (SHORT)' : '';
+      return [
+        { key: `s-tp-${a.side}`, label: `TAKE PROFIT${sfx}`, value: fmtPrice(a.tp, precision), color: a.side === 'short' ? p.shortTPColor : p.longTPColor },
+        { key: `s-sl-${a.side}`, label: `STOP LOSS${sfx}`, value: fmtPrice(a.sl, precision), color: a.side === 'short' ? p.shortSLColor : p.longSLColor },
+      ];
+    }),
+    ...vwapRows.flatMap((a) => {
+      const pre = slingshotRows.length ? 'VWAP ' : '';
+      const sfx = a.side === 'short' ? ' (SHORT)' : '';
+      return [
+        { key: `v-tp-${a.side}`, label: `${pre}TAKE PROFIT${sfx}`, value: a.tp === null ? 'după bandă' : fmtPrice(a.tp, precision), color: a.tpColor },
+        { key: `v-sl-${a.side}`, label: `${pre}STOP LOSS${sfx}`, value: fmtPrice(a.sl, precision), color: a.slColor },
+      ];
+    }),
+  ];
   const tpSl =
-    slingshotDrawn && p.showTable && tpSlRows.length > 0 ? (
+    tableRows.length > 0 ? (
       // The indicator's own table, in its Pine colours: on a dark plate in both themes, or its neon would vanish on white
       // (FD-THEME §1).
       // On phones the side's suffix needs a tighter box, or "TAKE PROFIT (SHORT)" would wrap; it never gets wider than the
       // chart (a label would be cut short first).
       <div className="absolute right-3 bottom-3 flex max-w-[calc(100%-1.5rem)] flex-col gap-1 rounded-xl border border-[#262d3a] bg-[#07090e]/90 px-3 py-3 text-[11px] whitespace-nowrap backdrop-blur min-[360px]:text-[12px] sm:px-4 sm:text-[13px]">
-        {tpSlRows.map((a) => {
-          // FD-STYLEUNIFY: each side in its own take profit / stop loss colours.
-          const tpColor = a.side === 'short' ? p.shortTPColor : p.longTPColor;
-          const slColor = a.side === 'short' ? p.shortSLColor : p.longSLColor;
-          return (
-            <Fragment key={a.side}>
-              <div className="flex justify-between gap-3 sm:gap-6">
-                <span className="min-w-0 truncate" style={{ color: tpColor }}>TAKE PROFIT{a.side === 'short' ? ' (SHORT)' : ''}</span>
-                <span className="num shrink-0 font-semibold" style={{ color: tpColor }}>
-                  {fmtPrice(a.tp, precision)}
-                </span>
-              </div>
-              <div className="flex justify-between gap-3 sm:gap-6">
-                <span className="min-w-0 truncate" style={{ color: slColor }}>STOP LOSS{a.side === 'short' ? ' (SHORT)' : ''}</span>
-                <span className="num shrink-0 font-semibold" style={{ color: slColor }}>
-                  {fmtPrice(a.sl, precision)}
-                </span>
-              </div>
-            </Fragment>
-          );
-        })}
+        {tableRows.map((r) => (
+          <div key={r.key} className="flex justify-between gap-3 sm:gap-6">
+            <span className="min-w-0 truncate" style={{ color: r.color }}>
+              {r.label}
+            </span>
+            <span className="num shrink-0 font-semibold" style={{ color: r.color }}>
+              {r.value}
+            </span>
+          </div>
+        ))}
       </div>
     ) : null;
 
   const lmaText = (e: LmaParams) => `${e.preset !== 'Default' && e.preset !== 'Custom' ? `${e.preset} ` : ''}${e.period} ${e.steepness} ${e.maType} ${e.smooth}`;
-  const lmaButtons = (hidden: boolean) => (
+  const lmaButtons = (hidden: boolean, moves?: PaneMoves) => (
     <LegendButtons
       name={LMA_SHORT_TITLE}
       hidden={hidden}
+      moves={moves}
       onToggle={() => remember({ charts: { lmaHidden: !hidden } })}
       onSettings={() => setDrawer('lma')}
       onRemove={() => remember({ charts: { showLma: false, lmaHidden: false } })}
@@ -1364,7 +1427,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
             <span className="num hidden text-faint sm:inline">{lmaText(e)}</span>
           </span>
           {/* FD-CHARTSTEADY §2: the buttons before the values, so the cursor's values never move them. */}
-          {lmaButtons(false)}
+          {lmaButtons(false, paneMoves('lma'))}
           <span className={clsx('contents', LEGEND_VALUES)}>
             <span className="num font-semibold" style={{ color: col }}>
               {Number.isFinite(v) ? v.toFixed(2) : '—'}
@@ -1389,9 +1452,9 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     });
     return { items: new Map(items.map((x) => [x.uid, x])), numbers: legendNumbers(items) };
   }, [studies, runtime, studyStates]);
-  const studyLegend = (st: Study, bar: number | null) => {
+  const studyLegend = (st: Study, bar: number | null, moves?: PaneMoves) => {
     const li = legendInfo.items.get(st.uid);
-    const cs = candles.data?.candles ?? [];
+    const cs = chartData?.candles ?? [];
     const c = bar !== null ? cs[bar] : cs.at(-1);
     return (
       <StudyLegendRow
@@ -1408,6 +1471,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
         onToggle={() => patchStudy(st.uid, { visible: !st.visible })}
         onSettings={() => setDrawer(`study:${st.uid}`)}
         onRemove={() => removeStudy(st.uid)}
+        moves={moves}
       />
     );
   };
@@ -1416,22 +1480,19 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   const symbolLabel = base ? `${plainSymbol(base)}${quote ? `/${quote}` : ''}` : symbol;
   const coinAlias = !stock ? watch.data?.find((w) => w.kind === 'crypto' && w.coin === base)?.aliases.map((a) => a.replace(/^=/, '')).find((a) => a.toUpperCase() !== base?.toUpperCase()) : undefined;
   const instrumentName = companyName ?? coinAlias ?? null;
-  const statusMarket =
-    fxWeekOpen !== null
-      ? { open: fxWeekOpen, text: fxWeekOpen ? 'piața e deschisă (24/5)' : 'piața e închisă (weekend)' }
-      : stock
-        ? market
-          ? { open: market.state === 'open', text: MARKET_RO[market.state] ?? market.label }
-          : null
-        : { open: true, text: 'piața e deschisă non-stop' };
-  const statusSource = candles.data ? (EXCHANGE_NAME[candles.data.exchange] ?? candles.data.exchange) : '';
+  const statusMarket = stock
+    ? market
+      ? { open: market.state === 'open', text: MARKET_RO[market.state] ?? market.label }
+      : null
+    : { open: true, text: 'piața e deschisă non-stop' };
+  const statusSource = chartData ? (EXCHANGE_NAME[chartData.exchange] ?? chartData.exchange) : '';
   // The change since the day before: for candles shorter than a day (a day's or a week's own change is the candle's).
   const wantDay = look.status.dayChange && chartSec < 86_400;
-  const prevDay = useMemo(() => (wantDay && candles.data ? prevDayCloses(candles.data.candles, chartTz) : null), [wantDay, candles.data, chartTz]);
-  const hasVolume = useMemo(() => candles.data?.candles.some((k) => k.v > 0) ?? false, [candles.data]);
+  const prevDay = useMemo(() => (wantDay && chartData ? prevDayCloses(chartData.candles, chartTz) : null), [wantDay, chartData, chartTz]);
+  const hasVolume = useMemo(() => chartData?.candles.some((k) => k.v > 0) ?? false, [chartData]);
   const statusOn = statusLineOn(look.status);
   const statusLine = (bar: number | null) =>
-    candles.data ? (
+    chartData ? (
       <ChartStatusLine
         look={look}
         logo={base ? <CoinLogo coin={base} size={16} badge={stock} square={stock} /> : null}
@@ -1440,7 +1501,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
         tf={activeTf}
         source={statusSource}
         market={statusMarket}
-        candles={candles.data.candles}
+        candles={chartData.candles}
         bar={bar}
         precision={precision}
         prevDay={prevDay}
@@ -1452,10 +1513,11 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
   const mainStudies = studies.filter((st) => studyMeta(st.id)?.overlay !== false || !st.visible);
   const legends: Record<string, (bar: number | null) => React.ReactNode> = {};
   // FD-LEGENDCOLLAPSE: the rows under the status line fold away with the button under them; the chart is not touched.
-  const legendRows = prem.slingshot !== 'off' || prem.lma === 'hidden' || mainStudies.length > 0;
+  const legendRows = prem.slingshot !== 'off' || prem.lma === 'hidden' || prem.devwap !== 'off' || mainStudies.length > 0;
   const legendCollapsed = legendRows && prefs.legendCollapsed;
   if (statusOn || legendRows) {
     const slingshotHidden = prem.slingshot === 'hidden';
+    const vwapHidden = prem.devwap === 'hidden';
     legends.main = (bar) => (
       <div className="flex flex-col items-start gap-0.5 px-1.5 pt-1.5">
         {statusOn && statusLine(bar)}
@@ -1476,6 +1538,24 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
             />
           </LegendRow>
         )}
+        {!legendCollapsed && prem.devwap !== 'off' && (
+          // FD-VWAPIND: [DE] VWAP's row, as Slingshot's: its inputs as TradingView's VWAP writes them (anchor, source, bands).
+          <LegendRow dim={vwapHidden}>
+            <span className={clsx('font-medium text-muted', LEGEND_TITLE)}>{VWAP_IND_SHORT_TITLE}</span>
+            <span className={clsx('contents', LEGEND_INPUTS)}>
+              <span className="num hidden text-faint sm:inline">
+                Session hlc3 {vwapParams.bandMult}
+              </span>
+            </span>
+            <LegendButtons
+              name={VWAP_IND_SHORT_TITLE}
+              hidden={vwapHidden}
+              onToggle={() => remember({ charts: premiumPrefs('devwap', { hidden: !vwapHidden }) })}
+              onSettings={() => setDrawer('devwap')}
+              onRemove={() => remember({ charts: premiumPrefs('devwap', { on: false }) })}
+            />
+          </LegendRow>
+        )}
         {!legendCollapsed && prem.lma === 'hidden' && (
           <LegendRow dim>
             <span className={clsx('font-medium text-muted', LEGEND_TITLE)}>{LMA_SHORT_TITLE}</span>
@@ -1491,12 +1571,12 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     );
   }
   if (lma) legends.lma = lmaLegend;
-  for (const st of paneStudies) legends[st.uid] = (bar) => <div className="px-1.5 pt-1.5">{studyLegend(st, bar)}</div>;
+  for (const st of paneStudies) legends[st.uid] = (bar) => <div className="px-1.5 pt-1.5">{studyLegend(st, bar, paneMoves(st.uid))}</div>;
 
   // FD-IOSCHART: what the app's bar and tables show, and the app's commands (its bar's buttons).
   useHostReport(embedded, 'chart', {
     symbol,
-    kind: fx ?? (index ? 'index' : stock ? 'stock' : 'crypto'),
+    kind: index ? 'index' : stock ? 'stock' : 'crypto',
     base: base ?? symbol,
     quote: quote ?? null,
     label: symbolLabel,
@@ -1550,7 +1630,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     else if (c.type === 'reset') resetView();
     else if (c.type === 'menu') setMenuAt({ x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 3) });
     else if (c.type === 'ticket') {
-      if (canTrade) setTicket(stock ? { kind: 'stocks', symbol: base ?? symbol, price: last?.c, ...(fx ? { fx } : {}) } : { kind: 'crypto', symbol, price: last?.c });
+      if (canTrade) setTicket(stock ? { kind: 'stocks', symbol: base ?? symbol, price: last?.c } : { kind: 'crypto', symbol, price: last?.c });
     } else if (c.type === 'bots') {
       if (!index) openBots();
     } else if (c.type === 'positions') remember({ charts: { showPositions: c.on } });
@@ -1560,7 +1640,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
     else if (c.type === 'addStudy') {
       if (STUDY_META.some((m) => m.id === c.id)) addStudy(c.id as StudyId);
     } else if (c.type === 'addPremium') {
-      if (prem[c.key] === 'off') remember({ charts: c.key === 'slingshot' ? { showSlingshot: true, slingshotHidden: false } : { showLma: true, lmaHidden: false } });
+      if (prem[c.key] === 'off') remember({ charts: premiumPrefs(c.key, { on: true }) });
     } else if (c.type === 'favorite') {
       if (PREMIUM.some((x) => x.key === c.id) || STUDY_META.some((m) => m.id === c.id)) toggleFavorite(c.id as FavoriteId);
     } else if (c.type === 'formClose') closeDrawer();
@@ -1666,11 +1746,23 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
             {/* FD-MOBILESYM §1: on a phone a grid of six columns: „Tranzacționează” first on a row of its own, „Pozițiile
                 mele” and „Bot” half a row each, the last three a third each. */}
             <div className="contents max-sm:grid max-sm:grid-cols-6 max-sm:gap-2.5 md:flex md:flex-[1_1_auto] md:flex-nowrap md:items-stretch md:gap-2.5">
+              {/* FD-AIADVICE §1: „AI” first, at the left of „Tranzacționează”; on a phone half of their row each (the whole row
+                  without „Tranzacționează”). */}
+              {!index && (
+                <button
+                  className={clsx('btn whitespace-nowrap', canTrade ? 'max-sm:col-span-3' : 'max-sm:col-span-6')}
+                  onClick={() => setAdviceOpen(true)}
+                  aria-label={`Părerea AI despre o tranzacție pe ${stock ? (base ?? symbol) : symbol}`}
+                  title="Părerea AI: long, short sau fără tranzacție"
+                >
+                  <Sparkles size={16} className="text-accent" aria-hidden /> AI
+                </button>
+              )}
               {/* FIX-MOBILESYM2: „Tranzacționează” first, on every screen (as the user liked it on the phone). */}
               {canTrade && (
                 <button
-                  className="btn btn-primary max-sm:col-span-6"
-                  onClick={() => setTicket(stock ? { kind: 'stocks', symbol: base ?? symbol, price: last?.c, ...(fx ? { fx } : {}) } : { kind: 'crypto', symbol, price: last?.c })}
+                  className="btn btn-primary max-sm:col-span-3"
+                  onClick={() => setTicket(stock ? { kind: 'stocks', symbol: base ?? symbol, price: last?.c } : { kind: 'crypto', symbol, price: last?.c })}
                 >
                   <ArrowRightLeft size={16} aria-hidden /> Tranzacționează
                 </button>
@@ -1723,6 +1815,18 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
         </div>
         )}
         {ticket && <OrderTicket seed={ticket} onClose={closeTicket} />}
+        {adviceOpen && (
+          <AiAdvice
+            symbol={stock ? (base ?? symbol) : symbol}
+            asset={stock ? 'stock' : 'crypto'}
+            tf={activeTf}
+            onClose={closeAdvice}
+            onExecute={(seed) => {
+              setAdviceOpen(false);
+              setTicket(seed);
+            }}
+          />
+        )}
         {botSeed && <BotsDialog seed={botSeed} onClose={closeBots} />}
         {lineAction && <LineActionDialog action={lineAction} onClose={closeLineAction} onDone={(text, bad) => setTradeNote({ text, bad, at: Date.now() })} />}
         {reverseOf && <ReverseDialog account={reverseOf.account} symbol={reverseOf.symbol} side={reverseOf.side} onClose={closeReverse} onDone={(text, bad) => setTradeNote({ text, bad, at: Date.now() })} />}
@@ -1753,15 +1857,15 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
         {slingshotDrawn && result?.warnings.includes('HTF_UNAVAILABLE') && (htf.isError || htf.data) && (
           <Warning>Nu s-au putut încărca lumânările pe {p.msTf}; liniile Market Structure sunt ascunse.</Warning>
         )}
-        {candles.data?.notice && (
+        {chartData?.notice && (
           <Warning>
-            Se afișează lumânările primite {fmtAgo(candles.data.fetchedAt)}, pentru că {candles.data.notice}.
+            Se afișează lumânările primite {fmtAgo(chartData.fetchedAt)}, pentru că {chartData.notice}.
           </Warning>
         )}
         {/* Outside the regular session a stock's candles do not change until the open: not stale. */}
-        {candles.data && !candles.data.notice && Date.now() - candles.data.fetchedAt > 5 * 60_000 && !(stock && market && market.state !== 'open') && <Warning>Date vechi de {fmtAgo(candles.data.fetchedAt)}.</Warning>}
+        {chartData && !chartData.notice && Date.now() - chartData.fetchedAt > 5 * 60_000 && !(stock && market && market.state !== 'open') && <Warning>Date vechi de {fmtAgo(chartData.fetchedAt)}.</Warning>}
 
-        {candles.isError && candles.data && <Warning>Actualizarea a eșuat ({errorMessage(candles.error)}); graficul arată ultimele date primite.</Warning>}
+        {candles.isError && chartData && <Warning>Actualizarea a eșuat ({errorMessage(candles.error)}); graficul arată ultimele date primite.</Warning>}
         {studyError ? <Warning>Lista indicatorilor nu s-a putut salva ({errorMessage(studyError)}); se arată cea de pe server.</Warning> : null}
         {studyRuntime.error ? <Warning>Codul indicatorilor nu s-a putut încărca ({errorMessage(studyRuntime.error)}). Reîncarcă pagina.</Warning> : null}
         {/* FD-CHARTTV §3: the chart, then the symbol list on its right (under it on a narrow screen). */}
@@ -1770,19 +1874,21 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
           <div className={clsx('panel relative min-w-0 flex-1 overflow-hidden bg-chart', embedded && 'rounded-none border-x-0 border-b-0')} style={look.canvas.background.top ? ({ '--color-chart': look.canvas.background.top } as React.CSSProperties) : undefined}>
             {/* FD-CHARTAUDIT §6: while another timeframe or symbol loads, the panel keeps the chart's height (the page
                 below does not jump). */}
-            {!candles.data && !candles.isError ? (
+            {!chartData && !candles.isError ? (
               <div className={clsx('grid place-items-center px-6', (fs.active || embedded) && 'h-full')} style={fs.active || embedded ? undefined : { height: chartHeight }}>
                 <Loading label="Se încarcă lumânările…" />
               </div>
-            ) : !candles.data ? (
+            ) : !chartData ? (
               <div className={clsx('p-6', (fs.active || embedded) && 'h-full')} style={fs.active || embedded ? undefined : { height: chartHeight }}>
                 <ErrorNote error={candles.error} onRetry={() => candles.refetch()} />
               </div>
             ) : (
               <CandleChart
-                candles={candles.data.candles}
+                candles={chartData.candles}
                 result={slingshotDrawn ? result : null}
                 params={p}
+                vwap={vwapRes}
+                vwapParams={vwapParams}
                 precision={pairPrecision}
                 displayPrecision={precision}
                 tz={chartTz}
@@ -1807,7 +1913,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
                 onOpenHLine={openHLine}
                 tfMs={chartSec * 1000}
                 // A share's candle runs only with the market open, and ends by its close at the latest (a weekly one: not today).
-                countdown={!stock || ((fx ? fxWeekOpen === true : market?.state === 'open') && activeTf !== '1w')}
+                countdown={!stock || (market?.state === 'open' && activeTf !== '1w')}
                 closeCap={stock ? (market?.closesAt ?? null) : null}
                 logScale={prefs.logScale}
                 onLogScale={(on) => remember({ charts: { logScale: on } })}
@@ -1875,6 +1981,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
             target={drawer}
             slingshot={p}
             lma={lmaParams}
+            vwapInd={vwapParams}
             studies={studies}
             runtime={runtime}
             onSaveStudy={saveStudy}
@@ -1892,7 +1999,7 @@ function ChartView({ symbol, stock, index = false, fx }: { symbol: string; stock
             favorites={favorites}
             favoriteError={favoriteError}
             onToggleFavorite={toggleFavorite}
-            onAddPremium={(key: PremiumKey) => remember({ charts: key === 'slingshot' ? { showSlingshot: true, slingshotHidden: false } : { showLma: true, lmaHidden: false } })}
+            onAddPremium={(key: PremiumKey) => remember({ charts: premiumPrefs(key, { on: true }) })}
             onAddStudy={addStudy}
             onClose={closePicker}
           />

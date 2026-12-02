@@ -1,7 +1,7 @@
 // The order form (FD-TRADING §2–§3): fill in, "Verifică ordinul" (the server rounds and checks it), the confirmation
 // with exactly what leaves, "Confirmă și trimite", the result. Opened from Tranzacții (new order, sell a holding,
 // close a position) and from a chart. One key per version of the form: sending the same form twice places one order.
-import { fxTradable, isFxRate, type FxKind } from '../../shared/fx.ts';
+import { isFxRate } from '../../shared/fx.ts';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
@@ -11,7 +11,7 @@ import { api, ApiError, errorMessage } from '../api.ts';
 import { saveSettingsPatch } from '../chart/prefs.ts';
 import { useSettings } from '../hooks.ts';
 import { accountPatch, initialAccount, isClosing, rememberedFields, ticketPatch } from './ticket-memory.ts';
-import { closeRows, pnlPct, rowUnitsProblem } from './close-picker.ts';
+import { closeRows, nothingLeft, pnlPct, rowUnitsProblem } from './close-picker.ts';
 import { fmtMoney, fmtPct, fmtPlain } from '../format.ts';
 import { Modal } from './Modal.tsx';
 import { ProviderLogo } from './ProviderLogo.tsx';
@@ -29,20 +29,27 @@ export interface TicketSeed {
   accountId?: number;
   /** Only accounts of this kind (a chart of a coin or of a share). */
   kind?: 'crypto' | 'stocks';
-  /** FD-FXCOMMODITIES: a pair's or a commodity's chart: only the accounts that trade it (eToro forex, a Paper profile). */
-  fx?: FxKind;
   market?: TradeMarket;
   symbol?: string;
   side?: OrderSide;
   orderKind?: OrderKind;
   amount?: number;
   price?: number;
+  /** FD-AIADVICE: the price of a stop or of „at a price” (eToro's market-if-touched). */
+  triggerPrice?: number;
   reduceOnly?: boolean;
   /** Closing a futures position: its margin mode (some exchanges want it with every order). */
   marginMode?: 'cross' | 'isolated';
   /** eToro: closing these positions (all, or `units` of a single one). */
   close?: { positionIds: string[]; units?: number };
+  /** FIX-CLOSEDONE: a position's own close form (`amount` is its size): sold whole, the form closes. */
+  closing?: boolean;
   title?: string;
+  /** FD-AIADVICE §4: the AI's levels, leverage and the way its sum is written (the memory leaves these alone). */
+  stopLoss?: number;
+  takeProfit?: number;
+  leverage?: number;
+  amountIn?: 'base' | 'quote';
 }
 
 /** A v4 UUID, also where `crypto.randomUUID` is missing (a page opened over http on the local network). */
@@ -128,8 +135,8 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
   const qc = useQueryClient();
   const caps = useTradingCaps();
   const eligible = useMemo(
-    () => (caps.data?.accounts ?? []).filter((a) => a.enabled && a.markets.length > 0 && (!seed.kind || a.kind === seed.kind) && (!seed.market || a.markets.includes(seed.market)) && (!seed.fx || fxTradable(a, seed.fx, seed.symbol))),
-    [caps.data, seed.kind, seed.market, seed.fx],
+    () => (caps.data?.accounts ?? []).filter((a) => a.enabled && a.markets.length > 0 && (!seed.kind || a.kind === seed.kind) && (!seed.market || a.markets.includes(seed.market))),
+    [caps.data, seed.kind, seed.market],
   );
   // FD-TICKETMEMORY: the account and the choices kept from the last forms (not the symbol, the amount or the prices).
   const memory = useSettings().data?.orderTicket;
@@ -150,15 +157,15 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
   const [kindSel, setKind] = useState<OrderKind>(seed.orderKind ?? first.kind ?? 'market');
   const kind: OrderKind = seed.close ? 'market' : kinds.includes(kindSel) ? kindSel : (kinds[0] ?? 'market');
   const [amount, setAmount] = useState(seed.amount !== undefined ? String(seed.amount) : '');
-  const [amountInSel, setAmountIn] = useState<'base' | 'quote'>(first.amountIn ?? 'base');
+  const [amountInSel, setAmountIn] = useState<'base' | 'quote'>(seed.amountIn ?? first.amountIn ?? 'base');
   const [price, setPrice] = useState(seed.price !== undefined ? String(seed.price) : '');
-  const [trigger, setTrigger] = useState('');
+  const [trigger, setTrigger] = useState(seed.triggerPrice !== undefined ? String(seed.triggerPrice) : '');
   const [tif, setTif] = useState<'gtc' | 'day'>(first.tif ?? 'gtc');
-  const [leverage, setLeverage] = useState(first.leverage !== undefined ? String(first.leverage) : '1');
+  const [leverage, setLeverage] = useState(seed.leverage !== undefined ? String(seed.leverage) : first.leverage !== undefined ? String(first.leverage) : '1');
   const [marginMode, setMarginMode] = useState<'cross' | 'isolated'>(seed.marginMode ?? first.marginMode ?? 'isolated');
   const [reduceOnly, setReduceOnly] = useState(seed.reduceOnly ?? first.reduceOnly ?? false);
-  const [tp, setTp] = useState('');
-  const [sl, setSl] = useState('');
+  const [tp, setTp] = useState(seed.takeProfit !== undefined ? String(seed.takeProfit) : '');
+  const [sl, setSl] = useState(seed.stopLoss !== undefined ? String(seed.stopLoss) : '');
   const [extendedHours, setExtendedHours] = useState(first.extendedHours ?? false);
   const [closeUnits, setCloseUnits] = useState(seed.close?.units !== undefined ? String(seed.close.units) : '');
   const [step, setStep] = useState<'form' | 'confirm' | 'result'>('form');
@@ -222,7 +229,8 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
   const ins = info.data;
   const quote = ins?.currency ?? (futures ? 'USDT' : stocks ? 'USD' : (typed.split('/')[1] ?? 'USDT').split(':')[0]);
   const base = ins?.base ?? typed.split('/')[0] ?? '';
-  // FIX-DECIMALS: the prices shown with the decimals of a forex / commodity rate (four under 10) or of any other price.
+  // FIX-DECIMALS: the prices shown with the decimals of any price; a pair's or a commodity's held from before (FD-NOFX:
+  // out of Sentiq, an account may still hold one) with a rate's (four under 10).
   const fx = isFxRate(typed);
   // eToro's leverage limits are per instrument (and are checked there): no maximum shown for it.
   const maxLev = ins?.maxLeverage ?? platform?.futures?.maxLeverage ?? null;
@@ -303,6 +311,11 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
   const send = useMutation({
     mutationFn: () => api.post<OrderResult>(`/api/trading/${account!.accountId}/orders`, { ...preview!.ticket, idemKey: preview!.ticket.idemKey }),
     onSuccess: (r) => {
+      // FIX-CLOSEDONE: the whole position sold: nothing left to do here (the page reads the portfolio again).
+      if ((closing || seed.closing) && preview && nothingLeft(r.status, preview.ticket, posRows, seed.close?.positionIds ?? null, seed.closing ? (seed.amount ?? null) : null)) {
+        onClose();
+        return;
+      }
       setResult(r);
       setStep('result');
     },

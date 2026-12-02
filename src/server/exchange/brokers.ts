@@ -1,5 +1,6 @@
 // Stock brokers with an API key (FD-SENTIQ §3, TD-SENTIQ §4): Trading 212, eToro, Interactive Brokers (Flex Web
 // Service) and Alpaca. Read-only: every request here is a GET (orders are in exchange/trading/, FD-TRADING). The rows use the same shapes as the crypto portfolio.
+import { etoroShareKey, sharedPnl } from './etoro-shared.ts';
 import { randomUUID } from 'node:crypto';
 import { HttpError, httpRequest, type HttpResponse } from '../net/http.ts';
 import { addDays, DAY_MS, dayKey, zonedTimeToUtc } from '../../shared/time.ts';
@@ -65,6 +66,10 @@ export interface ClosedTrade {
   currency?: string | null;
   /** The amount put in (eToro): the base of the result's percent. */
   invested?: number | null;
+  /** FD-TRADEDETAIL: the trading fees paid, in the currency of `pnl` (absent: not said). */
+  fee?: number | null;
+  /** FD-TRADEDETAIL: funding or overnight fees, received (+) or paid (−) (absent: not said). */
+  funding?: number | null;
 }
 
 export interface ClosedTrades {
@@ -452,13 +457,17 @@ class Etoro implements BrokerAdapter {
 
   async load(): Promise<BrokerSnapshot> {
     const errors: BrokerSnapshot['errors'] = {};
-    const root = obj(await this.get(this.pnlPath())) ?? {};
+    // FIX-BOT5S: the same read as the bots' within a few seconds (eToro: about 60 reads a minute per key).
+    const root = obj(await sharedPnl(etoroShareKey(this.env, this.headers['x-user-key'] ?? ''), () => this.get(this.pnlPath()))) ?? {};
     const pf = obj(root.clientPortfolio) ?? root;
     const own = arr(pf.positions).map((p) => ({ p, copiedFrom: null as string | null }));
     const copied = arr(pf.mirrors).flatMap((m) => arr(m.positions).map((p) => ({ p, copiedFrom: str(m.parentUsername) })));
     const all = [...own, ...copied];
     const entry = [...arr(pf.orders), ...arr(pf.entryOrders), ...arr(pf.stockOrders)];
-    const ids = [...all.map(({ p }) => num(pick(p, 'instrumentID', 'instrumentId'))), ...entry.map((o) => num(pick(o, 'instrumentID', 'instrumentId')))].filter((x): x is number => x !== null);
+    // FIX-ETOROOPENORDERS: the orders waiting for the market to open (a market order sent while it was closed: a bot's
+    // on a Saturday), which `orders` does not list.
+    const forOpen = arr(pf.ordersForOpen);
+    const ids = [...all.map(({ p }) => num(pick(p, 'instrumentID', 'instrumentId'))), ...[...entry, ...forOpen].map((o) => num(pick(o, 'instrumentID', 'instrumentId')))].filter((x): x is number => x !== null);
     const meta = await this.instruments(ids);
 
     // Unleveraged buys are holdings (summed per instrument); leveraged or short ones are positions.
@@ -543,6 +552,37 @@ class Etoro implements BrokerAdapter {
         leverage: num(o.leverage) ?? 1,
       });
     }
+    const listed = new Set(orders.map((o) => o.id));
+    for (const o of forOpen) {
+      const oid = str(pick(o, 'orderID', 'orderId'));
+      if (!oid || listed.has(oid)) continue;
+      const id = num(pick(o, 'instrumentID', 'instrumentId'));
+      const info = id !== null ? (meta.get(id) as EtoroInstrument) : { symbol: '?', name: '?', type: '' };
+      const lev = num(o.leverage) ?? 1;
+      const isBuy = o.isBuy !== false;
+      const units = num(o.amountInUnits);
+      const sl = num(o.stopLossRate);
+      const tp = num(o.takeProfitRate);
+      orders.push({
+        id: oid,
+        // As its position will be: an unleveraged buy a holding, anything else a position (leverage / short).
+        market: lev === 1 && isBuy ? 'spot' : 'futures',
+        symbol: `${info.symbol}/USD`,
+        type: 'market',
+        side: isBuy ? 'buy' : 'sell',
+        price: null,
+        triggerPrice: null,
+        amount: units !== null && units > 0 ? units : null,
+        filled: null,
+        status: 'open',
+        timestamp: Date.parse(String(pick(o, 'openDateTime', 'lastUpdate') ?? '')) || null,
+        reduceOnly: false,
+        stop: null,
+        leverage: lev,
+        stopLoss: sl !== null && sl > 0 && o.isNoStopLoss !== true ? sl : null,
+        takeProfit: tp !== null && tp > 0 && o.isNoTakeProfit !== true ? tp : null,
+      });
+    }
     const balances: BalanceRow[] = [...holdings.entries()].map(([sym, h]) => ({
       asset: sym,
       account: 'etoro',
@@ -566,8 +606,8 @@ class Etoro implements BrokerAdapter {
   }
 
   /**
-   * FD-BROKERSTATS: the positions closed since `from` (a partial close is one of them), each with eToro's `netProfit`
-   * in USD. Pages are numbered from 1, as everywhere in eToro's API; the order of the rows is not documented.
+   * FD-BROKERSTATS: the positions closed since `from` (a partial close is one of them), each with its net in USD (eToro's
+   * `netProfit` less its `fees`, FD-TRADEDETAIL). Pages are numbered from 1, as everywhere in eToro's API; the order of the rows is not documented.
    */
   async closedTrades(from: number): Promise<ClosedTrades> {
     const path = this.env === 'demo' ? '/api/v1/trading/info/trade/demo/history' : '/api/v1/trading/info/trade/history';
@@ -594,7 +634,12 @@ class Etoro implements BrokerAdapter {
         fresh++;
         times.push(closedAt);
         if (closedAt < from) continue;
-        const pnl = num(r.netProfit);
+        // FD-TRADEDETAIL (read on the user's real history, 1 Dec 2026, with consent): `netProfit` is the price's result
+        // alone ((close − open) × units, to the cent, on every row read); `fees` (overnight fees, 0.19 on a 2× position
+        // held overnight; positive: paid) comes off it apart. The net is what is left after them.
+        const profit = num(r.netProfit);
+        const fees = num(r.fees);
+        const pnl = profit === null ? null : profit - (fees ?? 0);
         // FD-TRADES: the trade as eToro keeps it, with its SL / TP (0: none); the share's symbol is read below.
         const lev = num(r.leverage) ?? 1;
         const isBuy = r.isBuy !== false;
@@ -618,6 +663,7 @@ class Etoro implements BrokerAdapter {
           leverage: lev,
           market: lev > 1 || !isBuy ? 'cfd' : 'stock',
           invested: level(pick(r, 'investment', 'initialInvestment')),
+          ...(fees !== null ? { fee: fees } : {}),
         });
       }
       // The end of the history; or a page that repeats the last one (a full page repeated: the paging is not followed).

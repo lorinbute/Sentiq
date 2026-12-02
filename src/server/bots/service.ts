@@ -1,7 +1,6 @@
 // The bots as the API serves them (FD-BOT §1, §7; TD-BOT §5): the list, the details, the form's check, making one, and
 // what the user may do to it. The API writes the settings and asks; the engine alone moves positions (TD-BOT §1).
 import { TradingError } from '../exchange/trading/types.ts';
-import { ETORO_COMMODITY_TEXT, FX_ACCOUNT_TEXT, FX_KEY_TEXT, fxKindOf, type FxKind } from '../../shared/fx.ts';
 import {
   areaOf,
   botInputSchema,
@@ -37,8 +36,11 @@ import {
   type BotTransition,
   type BotView,
   type PositionsMode,
+  signalStrategy,
   transitionOf,
+  VWAP_WEIGHT_KEYS,
   wantsShort,
+  WEIGHT_KEYS,
 } from '../../shared/bot.ts';
 import { isPaperExchange, providerById } from '../../shared/providers.ts';
 import { ETORO_LEVERAGE_TEXT, isEtoroLeverage, TRADING } from '../../shared/trading.ts';
@@ -47,7 +49,7 @@ import { HISTORY_MAX_ROWS, marginOf, pnlPercent, type HistoryMarket, type TradeH
 import { ConflictError, NotFoundError } from '../http/errors.ts';
 import { formatIssues, ValidationError } from '../settings.ts';
 import { dealAvg, dealLevels, nextSafety } from './dca.ts';
-import { parseCommand, parseInput, readQuote, type BotCommand, type BotEngine, type BotRow } from './engine.ts';
+import { parseCommand, parseInput, readQuote, type BotCommand, type BotEngine, type BotRow, type UserClose } from './engine.ts';
 import { num, price } from './format.ts';
 import { scoreReach } from './score.ts';
 import { applyLevels, basisOf, holdsPositions, newState, openPnl, parseState, type BotState } from './state.ts';
@@ -245,6 +247,7 @@ export class BotService {
       entry: number;
       exit: number;
       pnl: number;
+      fees: number;
       opened_at: number;
       closed_at: number;
       reason: BotTradeRow['reason'];
@@ -253,7 +256,7 @@ export class BotService {
       sl: number | null;
       tp: number | null;
     }>(
-      `SELECT TOP (${HISTORY_MAX_ROWS + 1}) t.id, t.bot_id, b.name, t.symbol, t.side, t.qty, t.entry, t.[exit], t.pnl, t.opened_at, t.closed_at, t.reason, t.market, t.lev, t.sl, t.tp
+      `SELECT TOP (${HISTORY_MAX_ROWS + 1}) t.id, t.bot_id, b.name, t.symbol, t.side, t.qty, t.entry, t.[exit], t.pnl, t.fees, t.opened_at, t.closed_at, t.reason, t.market, t.lev, t.sl, t.tp
        FROM bot_trades t JOIN bots b ON b.id = t.bot_id WHERE b.user_id = ? AND t.account_id = ? AND t.closed_at >= ? ORDER BY t.closed_at DESC, t.id DESC`,
       [userId, accountId, from],
     );
@@ -276,6 +279,9 @@ export class BotService {
         sl: t.sl,
         tp: t.tp,
         pnl: t.pnl,
+        // FD-TRADEDETAIL: the bot's own fees, entry and exit (its result is after them); no funding is booked.
+        fee: t.fees,
+        funding: null,
         pnlPct: lev === null ? null : pnlPercent(t.pnl, t.qty, t.entry, lev),
         // FIX-HISTAMOUNT: the value at entry over the leverage (spot: its cost); unknown for an older DCA / grid trade.
         margin: marginOf(t.qty, t.entry, lev),
@@ -304,6 +310,9 @@ export class BotService {
           sl: p.sl,
           tp: p.tp,
           pnl: p.unrealized,
+          // Still open: its fees are known only once it closes.
+          fee: null,
+          funding: null,
           pnlPct: pnlPercent(p.unrealized, p.qty, p.entry, lev),
           // FIX-HISTAMOUNT: the bot's own margin of the position.
           margin: p.margin > 0 ? p.margin : null,
@@ -406,8 +415,6 @@ export class BotService {
     const errors: string[] = [];
     const warnings: string[] = [];
     const summary: string[] = [];
-    // FIX-DECIMALS: a bot on forex / commodities: its rates with four decimals under 10.
-    const fx = input.market === 'stock' && input.symbols.some((s) => fxKindOf(s) !== null);
     // FD-BOTEDIT: the edited bot's open positions (on their account and market), and whether the new settings keep them.
     const held = edit ? exposure(edit.basis, edit.st).positions : [];
     const changes = edit ? transitionOf(edit.basis, input) : [];
@@ -441,23 +448,13 @@ export class BotService {
         if (i === 0 && q !== 'closed') price = q.price;
         // FIX-2ZPRICE: a thin pair's price is its last trade.
         if (q !== 'closed' && q.lastTrade)
-          warnings.push(`Pe ${providerById(q.exchange ?? '')?.name ?? q.exchange}, ${sym} n-a avut tranzacții în ultimele minute: botul ia prețul ultimei tranzacții (${fmtPrice(q.price, fx)}). La o pereche cu puține tranzacții, prețul de execuție poate fi departe de el.`);
+          warnings.push(`Pe ${providerById(q.exchange ?? '')?.name ?? q.exchange}, ${sym} n-a avut tranzacții în ultimele minute: botul ia prețul ultimei tranzacții (${fmtPrice(q.price)}). La o pereche cu puține tranzacții, prețul de execuție poate fi departe de el.`);
       } catch (err) {
         if (input.market === 'stock') warnings.push(`Prețul lui ${sym} nu se poate citi acum (${(err as Error).message}).`);
         else errors.push(`${sym} nu se poate citi la sursa de prețuri: ${(err as Error).message}`);
       }
     }
-    // FD-FXCOMMODITIES: a pair or a commodity needs the user's Twelve Data key, and Twelve Data must have it.
-    const fxSymbols = input.market === 'stock' ? input.symbols.filter((s) => fxKindOf(s) !== null) : [];
-    if (fxSymbols.length && this.d.stocks) {
-      if (!(await this.d.stocks.hasKey(userId))) errors.push(FX_KEY_TEXT);
-      else
-        for (const sym of fxSymbols) {
-          const kind = fxKindOf(sym) as FxKind;
-          if (!(await this.d.stocks.fxEntry(userId, kind, sym))) errors.push(`Twelve Data nu are ${kind === 'forex' ? 'perechea' : 'marfa'} ${sym}.`);
-        }
-    }
-    if (input.market === 'stock' && input.strategy === 'premium' && this.d.stocks && !(fxSymbols.length && !(await this.d.stocks.hasKey(userId)))) {
+    if (input.market === 'stock' && signalStrategy(input.strategy) && this.d.stocks) {
       for (const sym of input.symbols) {
         const allowed = await this.d.stocks.timeframesFor(sym, userId);
         if (!allowed.includes(input.tf)) errors.push(`${sym} pe ${input.tf} cere cheia ta Twelve Data (Setări → Date acțiuni); fără ea, botul merge pe 1d și 1w.`);
@@ -488,10 +485,6 @@ export class BotService {
         // eToro opens a short only with a stop loss.
         if (stocks) {
           const etoro = TRADING[caps.exchange as keyof typeof TRADING]?.etoro === true;
-          // FD-FXCOMMODITIES: forex on eToro (its commodities are futures-based, the user's choice) or a Paper profile.
-          if (fxSymbols.length && !etoro && !paperAccount) errors.push(FX_ACCOUNT_TEXT);
-          const commodities = fxSymbols.filter((s) => fxKindOf(s) === 'commodity');
-          if (etoro && commodities.length) errors.push(`${commodities.join(', ')}: ${ETORO_COMMODITY_TEXT}`);
           const short = wantsShort(input);
           if (short && !etoro && !paperAccount) errors.push(`La ${platform}, botul face doar long: short pe acțiuni doar la eToro sau pe un profil Paper Trading.`);
           if (short && etoro && input.strategy === 'dca' && input.dca.stopLoss === null) errors.push('eToro cere stop loss la un short: pune stop loss-ul ciclului.');
@@ -502,11 +495,12 @@ export class BotService {
             if (input.strategy === 'grid' && input.grid.direction !== 'short' && input.grid.stopBelow === null) errors.push('eToro cere stop loss la un levier peste 1×: pune „Oprește sub” (e stop loss-ul fiecărui interval long).');
             warnings.push('La eToro, botul pune stop loss-ul fiecărei poziții cu levier și la eToro (eToro îl cere).');
           }
-          // FIX-BOT24: on eToro the bot runs at every hour, at eToro's price; eToro decides when an order executes.
+          // FIX-BOTWEEKDAYS: a share Monday to Friday at every hour (eToro at its own price; elsewhere while there is a
+          // live one, 04:00–20:00 New York).
           warnings.push(
             etoro
-              ? 'La eToro, botul rulează non-stop, la prețul eToro al instrumentului; eToro decide când se execută un ordin (24/5 la acțiunile care au program extins, altfel la deschiderea bursei lor; până atunci, intrarea e „În așteptare”). Sumele lui sunt în USD; un cont în altă monedă plătește în moneda lui.'
-              : 'Pe acțiuni, botul tranzacționează doar cât bursa e deschisă (sesiunea obișnuită). Sumele lui sunt în USD; un cont în altă monedă plătește în moneda lui.',
+              ? 'La eToro, botul tranzacționează acțiunile de luni până vineri, la orice oră (pre-market, sesiunea, after-hours și noaptea), la prețul eToro; eToro decide dacă ordinul se execută. În weekend urmărește semnalele și intră luni, dacă semnalul mai e valabil. Sumele lui sunt în USD; un cont în altă monedă plătește în moneda lui.'
+              : 'Pe acțiuni, botul tranzacționează de luni până vineri, cât are un preț live: pre-market, sesiunea și after-hours (04:00–20:00, ora New York-ului). Sumele lui sunt în USD; un cont în altă monedă plătește în moneda lui.',
           );
         }
         // FIX-ETOROLIMIT: on eToro only whether it has each symbol (its rates, its portfolio: nothing the check uses there,
@@ -514,8 +508,6 @@ export class BotService {
         const etoroAccount = TRADING[caps.exchange as keyof typeof TRADING]?.etoro === true;
         for (const sym of input.symbols) {
           const tradeSym = futures ? perpetualOf(sym) : sym;
-          // Said once above (a commodity on eToro), not again per symbol.
-          if (etoroAccount && fxKindOf(sym) === 'commodity') continue;
           try {
             if (etoroAccount) {
               await this.d.trading.known(userId, input.accountId as number, input.market, tradeSym);
@@ -554,22 +546,22 @@ export class BotService {
       const at = price ?? (g.lower + g.upper) / 2;
       grid = gridPlan(g, input.maxAmount, lev, input.fee, at);
       summary.push(
-        `Între ${fmtPrice(g.lower, fx)} și ${fmtPrice(g.upper, fx)}, ${g.grids} grile ${g.spacing === 'geometric' ? 'geometrice' : 'aritmetice'}: ${fmtNum(grid.qty, 8)} ${input.market === 'stock' ? 'acțiuni' : (input.symbols[0]?.split('/')[0] ?? '')} pe grilă, câștig pe grilă ${fmtNum(grid.profit.min)}–${fmtNum(grid.profit.max)}% după comisioane.`,
+        `Între ${fmtPrice(g.lower)} și ${fmtPrice(g.upper)}, ${g.grids} grile ${g.spacing === 'geometric' ? 'geometrice' : 'aritmetice'}: ${fmtNum(grid.qty, 8)} ${input.market === 'stock' ? 'acțiuni' : (input.symbols[0]?.split('/')[0] ?? '')} pe grilă, câștig pe grilă ${fmtNum(grid.profit.min)}–${fmtNum(grid.profit.max)}% după comisioane.`,
       );
       // FD-BOTEDIT §4: a grid that goes on (no transition) is not started again.
       const going = edit && !changes.length ? edit.st.grid : null;
-      if (going?.waiting) summary.push(`Grila așteaptă în continuare prețul de pornire (${fmtPrice(going.waiting.trigger, fx)}).`);
+      if (going?.waiting) summary.push(`Grila așteaptă în continuare prețul de pornire (${fmtPrice(going.waiting.trigger)}).`);
       else if (going?.started) summary.push('Grila merge mai departe cu intervalele ei.');
       else {
         if (g.direction === 'neutral') summary.push('Pornește fără poziție: long sub preț, short peste el.');
         else if (price !== null) summary.push(grid.atStart > 0 ? `La pornire ${g.direction === 'long' ? 'cumpără' : 'vinde'} ${grid.atStart} ${grid.atStart === 1 ? 'grilă' : 'grile'} la piață (${fmtNum(grid.startCost)} ${cur}${margined ? ' marjă' : ''}).` : 'La pornire nu e nimic de cumpărat: prețul e peste grilă.');
-        if (g.trigger !== null) summary.push(`Așteaptă până când prețul atinge ${fmtPrice(g.trigger, fx)}.`);
+        if (g.trigger !== null) summary.push(`Așteaptă până când prețul atinge ${fmtPrice(g.trigger)}.`);
       }
       // FD-BOTEDIT §2: a stop the price is already past closes everything.
-      const past = price === null ? null : g.stopBelow !== null && price <= g.stopBelow ? `sub „Oprește sub” (${fmtPrice(g.stopBelow, fx)})` : g.stopAbove !== null && price >= g.stopAbove ? `peste „Oprește peste” (${fmtPrice(g.stopAbove, fx)})` : null;
-      if (past) warnings.push(`Prețul de acum (${fmtPrice(price as number, fx)}) e deja ${past}: ${going?.started ? 'la următoarea verificare' : 'imediat după pornire'}, botul închide tot și se încheie.`);
-      if (g.stopBelow !== null || g.stopAbove !== null) summary.push(`Se oprește și închide tot ${[g.stopBelow !== null ? `sub ${fmtPrice(g.stopBelow, fx)}` : '', g.stopAbove !== null ? `peste ${fmtPrice(g.stopAbove, fx)}` : ''].filter(Boolean).join(' sau ')}.`);
-      if (price !== null && (price < g.lower || price > g.upper)) warnings.push(`Prețul de acum (${fmtPrice(price, fx)}) e în afara grilei: botul nu face nimic până intră în ea.`);
+      const past = price === null ? null : g.stopBelow !== null && price <= g.stopBelow ? `sub „Oprește sub” (${fmtPrice(g.stopBelow)})` : g.stopAbove !== null && price >= g.stopAbove ? `peste „Oprește peste” (${fmtPrice(g.stopAbove)})` : null;
+      if (past) warnings.push(`Prețul de acum (${fmtPrice(price as number)}) e deja ${past}: ${going?.started ? 'la următoarea verificare' : 'imediat după pornire'}, botul închide tot și se încheie.`);
+      if (g.stopBelow !== null || g.stopAbove !== null) summary.push(`Se oprește și închide tot ${[g.stopBelow !== null ? `sub ${fmtPrice(g.stopBelow)}` : '', g.stopAbove !== null ? `peste ${fmtPrice(g.stopAbove)}` : ''].filter(Boolean).join(' sau ')}.`);
+      if (price !== null && (price < g.lower || price > g.upper)) warnings.push(`Prețul de acum (${fmtPrice(price)}) e în afara grilei: botul nu face nimic până intră în ea.`);
       if (minCost !== null && grid.minOrder < minCost) errors.push(`Ordinul unei grile (${fmtNum(grid.minOrder)} ${cur}) e sub minimul platformei (${fmtNum(minCost)} ${cur}): mai puține grile sau o sumă mai mare.`);
       if (minAmount !== null && grid.qty < minAmount) errors.push(`Cantitatea pe grilă (${fmtNum(grid.qty, 8)}) e sub minimul platformei (${minAmount}): mai puține grile sau o sumă mai mare.`);
     } else if (input.strategy === 'dca') {
@@ -584,11 +576,38 @@ export class BotService {
       if (price === null) dca = null;
       const smallest = Math.min(d.baseOrder, d.safetyOrders ? d.safetyOrder : Infinity) * lev;
       if (minCost !== null && smallest < minCost) errors.push(`Cel mai mic ordin (${fmtNum(smallest)} ${cur}) e sub minimul platformei (${fmtNum(minCost)} ${cur}).`);
+    } else if (input.strategy === 'vwap') {
+      // FD-VWAPBOT: the user's rule, its levels and its exits; the score, the budget and the AI as Slingshot's.
+      const p = input.vwap;
+      const dirRo = p.direction === 'both' ? 'long și short' : p.direction;
+      const when = !p.areaVeto
+        ? ', fără filtrul scorului pieței („Aria trebuie să fie de acord” e oprită)'
+        : p.direction === 'both' ? `: long când scorul pieței e cel puțin ${p.longMin}, short când e cel mult ${p.shortMax}` : p.direction === 'long' ? `, când scorul pieței e cel puțin ${p.longMin}` : `, când scorul pieței e cel mult ${p.shortMax}`;
+      summary.push(
+        `Intră ${dirRo} pe semnalele VWAP de pe ${input.tf}: o lumânare închide ${p.direction === 'short' ? 'sub' : 'peste'} VWAP după una ${p.direction === 'short' ? 'peste' : 'sub'} el${p.direction === 'both' ? ' (short: invers)' : ''}${p.dayTrend ? ', doar în direcția zilei (față de închiderea de ieri)' : ''}${when}.${p.ai === 'confirm' ? ' AI-ul confirmă fiecare intrare.' : ''}`,
+      );
+      const levels = p.levels === 'vwap' ? 'SL la banda opusă de la semnal' : `SL ${fmtNum(p.slPct)}% de la intrare`;
+      const tp = p.afterBand ? 'fără TP: după ce prețul atinge banda, iese la 2 lumânări la rând în sens opus' : p.levels === 'vwap' ? 'TP la bandă, mutat la fiecare lumânare' : `TP ${fmtNum(p.tpPct)}% de la intrare (risc : câștig ${rrText(p.slPct, p.tpPct)})`;
+      summary.push(`${levels}; ${tp}. Iese și la o închidere înapoi peste / sub VWAP, iar cu un minut înainte de sfârșitul sesiunii închide pozițiile.`);
+      const reach = scoreReach(p.weights);
+      if (p.areaVeto && p.direction !== 'short' && p.longMin > reach) warnings.push(`Cu ponderile alese, scorul pieței ajunge cel mult la ${fmtNum(reach, 1)}: cu minimul ${p.longMin}, botul nu intră niciodată long.`);
+      const weightSum = VWAP_WEIGHT_KEYS.reduce((a, k) => a + p.weights[k], 0);
+      if (p.areaVeto && weightSum !== 100) errors.push(`Ponderile scorului trebuie să facă împreună 100% (acum ${fmtNum(weightSum)}%).`);
+      if (p.areaVeto && p.direction !== 'long' && p.shortMax < 100 - reach) warnings.push(`Cu ponderile alese, scorul pieței coboară cel mult până la ${fmtNum(100 - reach, 1)}: cu maximul ${p.shortMax}, botul nu intră niciodată short.`);
+      const perTrade = Math.min(p.maxPerTrade, input.maxAmount);
+      const room = Math.min(p.maxOpen, input.symbols.length);
+      summary.push(
+        `Bugetul: ${fmtNum(input.maxAmount)} ${cur}; pe tranzacție cel mult ${fmtNum(perTrade)} ${cur}${margined && lev > 1 ? ` (poziția până la ${fmtNum(perTrade * lev)} ${cur}, la ${lev}×)` : ''}; cel mult ${room} ${room === 1 ? 'tranzacție deschisă' : 'tranzacții deschise'} odată${p.maxOpen > input.symbols.length ? ` (câte simboluri are botul)` : ''}. Botul împarte bugetul liber între tranzacțiile pe care le mai poate deschide${p.ai === 'confirm' ? ', iar AI-ul alege suma fiecăreia în interval' : ''}.`,
+      );
+      if (p.ai === 'confirm' && !(await this.d.ai.config(userId)).key) warnings.push(`„AI confirmă” cere o cheie AI (Setări → AI): fără ea, ${p.aiFallback === 'skip' ? 'botul nu intră deloc' : 'intrările merg după reguli'}.`);
+      if (minCost !== null && perTrade * lev < minCost) errors.push(`O tranzacție de ${fmtNum(perTrade * lev)} ${cur} e sub minimul platformei (${fmtNum(minCost)} ${cur}).`);
     } else {
       const p = input.premium;
       const dirRo = p.direction === 'both' ? 'long și short' : p.direction;
-      // FD-BOTDIR: each side with its threshold on the market's score.
-      const when = p.direction === 'both' ? `: long când scorul pieței e cel puțin ${p.longMin}, short când e cel mult ${p.shortMax}` : p.direction === 'long' ? `, când scorul pieței e cel puțin ${p.longMin}` : `, când scorul pieței e cel mult ${p.shortMax}`;
+      // FD-BOTDIR: each side with its threshold on the market's score; FIX-AREASCORE: none with the option off.
+      const when = !p.areaVeto
+        ? ', fără filtrul scorului pieței („Aria trebuie să fie de acord” e oprită)'
+        : p.direction === 'both' ? `: long când scorul pieței e cel puțin ${p.longMin}, short când e cel mult ${p.shortMax}` : p.direction === 'long' ? `, când scorul pieței e cel puțin ${p.longMin}` : `, când scorul pieței e cel mult ${p.shortMax}`;
       // FIX-BOTSHORTS: at the setup (its levels moved at the confirmation), or on the confirmed signal.
       const at =
         p.entry === 'setup'
@@ -596,8 +615,12 @@ export class BotService {
           : `Intră pe semnalele Slingshot ${dirRo} confirmate de pe ${input.tf}${when}.`;
       summary.push(`${at}${p.ai === 'confirm' ? ' AI-ul confirmă fiecare intrare.' : ''}`);
       const reach = scoreReach(p.weights);
-      if (p.direction !== 'short' && p.longMin > reach) warnings.push(`Cu ponderile alese, scorul pieței ajunge cel mult la ${fmtNum(reach, 1)}: cu minimul ${p.longMin}, botul nu intră niciodată long.`);
-      if (p.direction !== 'long' && p.shortMax < 100 - reach) warnings.push(`Cu ponderile alese, scorul pieței coboară cel mult până la ${fmtNum(100 - reach, 1)}: cu maximul ${p.shortMax}, botul nu intră niciodată short.`);
+      if (p.areaVeto && p.direction !== 'short' && p.longMin > reach) warnings.push(`Cu ponderile alese, scorul pieței ajunge cel mult la ${fmtNum(reach, 1)}: cu minimul ${p.longMin}, botul nu intră niciodată long.`);
+      // FIX-WEIGHTS100 (the user: „procentele… de ce mă lasă să trec de 100% total?”): the weights are percents of the
+      // score, 100 together (only while the score is used).
+      const weightSum = WEIGHT_KEYS.reduce((a, k) => a + p.weights[k], 0);
+      if (p.areaVeto && weightSum !== 100) errors.push(`Ponderile scorului trebuie să facă împreună 100% (acum ${fmtNum(weightSum)}%).`);
+      if (p.areaVeto && p.direction !== 'long' && p.shortMax < 100 - reach) warnings.push(`Cu ponderile alese, scorul pieței coboară cel mult până la ${fmtNum(100 - reach, 1)}: cu maximul ${p.shortMax}, botul nu intră niciodată short.`);
       // FIX-BOTBUDGET: the budget, the most a trade takes, the open trades' maximum, and how the bot shares the budget.
       const perTrade = Math.min(p.maxPerTrade, input.maxAmount);
       const room = Math.min(p.maxOpen, input.symbols.length);
@@ -699,7 +722,9 @@ export class BotService {
     if (next.strategy !== ctx.row.strategy) throw new ValidationError('Tipul botului nu se schimbă: „Duplică” face un bot nou.');
     if (areaOf(next.market) !== ctx.row.area) throw new ValidationError('Aria botului (crypto sau acțiuni) nu se schimbă: „Duplică” face un bot nou.');
     const now = this.now();
-    const startsAt = ctx.row.status === 'scheduled' ? (next.startsAt !== null && next.startsAt > now ? next.startsAt : now) : ctx.current.startsAt;
+    // FIX-RESTARTSTART: a start that happened is the row's when the settings lack it (a bot restarted before the fix kept
+    // `startsAt: null` in them, and an edit wrote NULL into `starts_at`: „Cannot insert the value NULL…”).
+    const startsAt = ctx.row.status === 'scheduled' ? (next.startsAt !== null && next.startsAt > now ? next.startsAt : now) : (ctx.current.startsAt ?? ctx.row.starts_at);
     const r = botInputSchema.safeParse({ ...next, startsAt });
     if (!r.success) throw new ValidationError(`Setări invalide: ${formatIssues(r.error.issues)}`, r.error.issues);
     return r.data;
@@ -707,6 +732,9 @@ export class BotService {
 
   /** The edit form's check (POST /api/bots/:id/check). */
   async checkEdit(userId: number, id: number, e: BotEdit): Promise<BotCheck> {
+    // FIX-BOTEDITSTOPPED: a stopped bot's new settings are checked as a new bot's (nothing it holds to carry over).
+    const row = await this.own(userId, id);
+    if (row.status === 'ended') return this.check(userId, this.stoppedNext(row, e.input));
     const ctx = await this.editContext(userId, id, e.positions);
     return this.check(userId, this.nextOf(ctx, e.input), ctx);
   }
@@ -747,6 +775,23 @@ export class BotService {
    */
   async edit(userId: number, id: number, e: BotEdit | BotPatch): Promise<BotDetail> {
     const body = 'input' in e ? e : null;
+    // FIX-BOTEDITSTOPPED (the user: „vreau să pot să-i modific setările chiar și când este oprit, ca atunci când îl pornesc
+    // să pornească cu noile setări”): a stopped bot's settings are saved as they are; „Repornește” runs it with them.
+    const row = await this.own(userId, id);
+    if (row.status === 'ended') {
+      const current = parseInput(row);
+      if (!current) throw new ConflictError('Setările botului nu se mai pot citi: „Duplică” face unul nou.');
+      const next = this.stoppedNext(row, body ? body.input : this.patched(current, e as BotPatch));
+      const check = await this.check(userId, next);
+      if (check.errors.length) throw new ValidationError(check.errors.join(' '));
+      const w = await this.db.run(
+        "UPDATE bots SET name = ?, execution = ?, account_id = ?, market = ?, symbols = ?, tf = ?, config = ?, ends_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = N'ended'",
+        [next.name, next.exec, next.accountId, next.market, JSON.stringify(next.symbols), next.tf, JSON.stringify(next), next.endsAt, this.now(), id, userId],
+      );
+      if (!w.changes) throw new ConflictError('Botul a fost repornit între timp: editează-l din nou.');
+      await this.event(id, 'info', 'Setările au fost schimbate (botul e oprit: pornește cu ele la „Repornește”).');
+      return this.detail(userId, id);
+    }
     const ctx = await this.editContext(userId, id, body?.positions);
     const next = this.nextOf(ctx, body ? body.input : this.patched(ctx.current, e as BotPatch));
     const check = await this.check(userId, next, ctx);
@@ -761,6 +806,13 @@ export class BotService {
     const more = t?.modes.length ? ` Pozițiile deschise cu setările vechi ${t.mode === 'close' ? 'se închid la piață' : 'se termină întâi'} (${t.changes.join('; ')}), apoi botul merge cu cele noi.` : '';
     await this.event(id, 'info', `Setările au fost schimbate.${more}`);
     return this.detail(userId, id);
+  }
+
+  /** FIX-BOTEDITSTOPPED: a stopped bot's new settings: its strategy stays (another is a new bot: „Duplică”), no start. */
+  private stoppedNext(row: BotRow, input: BotInput): BotInput {
+    if (input.strategy !== row.strategy) throw new ValidationError('Strategia unui bot nu se schimbă: „Duplică” face unul nou cu alta.');
+    if (areaOf(input.market) !== row.area) throw new ValidationError('Aria botului (crypto sau acțiuni) nu se schimbă: „Duplică” face un bot nou.');
+    return { ...input, startsAt: null };
   }
 
   /** Before FD-BOTEDIT, the edit's patch: over the bot's settings (checked after). */
@@ -803,21 +855,20 @@ export class BotService {
     const { input, run, changes, st } = at;
     if (run.exec !== 'real' || run.accountId === null) throw new ConflictError('Doar nivelurile unui bot real sunt pe grafic.');
     const grid = run.strategy === 'grid';
-    const fx = run.market === 'stock' && fxKindOf(move.symbol) !== null;
     const pos = levelPositions(run, st).find((p) => p.symbol === move.symbol && p.side === move.side && (grid || p.openedAt === move.openedAt));
     if (!pos) throw new ConflictError('Poziția botului s-a închis între timp.');
     const long = move.side === 'long';
     const side = long ? 'long' : 'short';
     const price = st.prices[move.symbol]?.p ?? null;
     const errors: string[] = [];
-    if (price !== null && move.sl !== undefined && (long ? move.sl >= price : move.sl <= price)) errors.push(`Stop loss-ul unui ${side} trebuie să fie ${long ? 'sub' : 'peste'} prețul curent (${fmtPrice(price, fx)}).`);
-    if (price !== null && move.tp !== undefined && (long ? move.tp <= price : move.tp >= price)) errors.push(`Take profit-ul unui ${side} trebuie să fie ${long ? 'peste' : 'sub'} prețul curent (${fmtPrice(price, fx)}).`);
+    if (price !== null && move.sl !== undefined && (long ? move.sl >= price : move.sl <= price)) errors.push(`Stop loss-ul unui ${side} trebuie să fie ${long ? 'sub' : 'peste'} prețul curent (${fmtPrice(price)}).`);
+    if (price !== null && move.tp !== undefined && (long ? move.tp <= price : move.tp >= price)) errors.push(`Take profit-ul unui ${side} trebuie să fie ${long ? 'peste' : 'sub'} prețul curent (${fmtPrice(price)}).`);
     if (grid && move.tp !== undefined) errors.push('O grilă nu are take profit: fiecare grilă se închide la linia ei.');
     if (errors.length) throw new ValidationError(errors.join(' '));
     const now = this.now();
     const what = [
-      ...(move.sl !== undefined ? [`SL ${move.symbol} ${side} ${pos.sl !== null ? `${fmtPrice(pos.sl, fx)} → ` : ''}${fmtPrice(move.sl, fx)}`] : []),
-      ...(move.tp !== undefined ? [`TP ${move.symbol} ${side} ${pos.tp !== null ? `${fmtPrice(pos.tp, fx)} → ` : ''}${fmtPrice(move.tp, fx)}`] : []),
+      ...(move.sl !== undefined ? [`SL ${move.symbol} ${side} ${pos.sl !== null ? `${fmtPrice(pos.sl)} → ` : ''}${fmtPrice(move.sl)}`] : []),
+      ...(move.tp !== undefined ? [`TP ${move.symbol} ${side} ${pos.tp !== null ? `${fmtPrice(pos.tp)} → ` : ''}${fmtPrice(move.tp)}`] : []),
     ];
     if (grid) {
       if (input.strategy !== 'grid' || changes.length) throw new ConflictError('Botul închide grila veche (setări noi): stop-ul ei nu se mai mută.');
@@ -863,6 +914,51 @@ export class BotService {
     return this.detail(userId, id);
   }
 
+  /**
+   * FIX-BOTRESTART (the user: „un bot oprit nu mai poate fi repornit, which is really, really bad. Fix it now”): an
+   * ended bot runs again with its settings, its history and its result, under a new bot's checks (the active bots'
+   * limit, another active bot on its symbols and account, the account and its trading). An end already passed is taken
+   * off; its bars start from the one closed now (no old signal taken as new); what it held stays its own.
+   */
+  async restart(userId: number, id: number): Promise<BotDetail> {
+    const row = await this.own(userId, id);
+    if (row.status !== 'ended') throw new ConflictError('Botul nu e oprit.');
+    const now = this.now();
+    const active = (await this.db.get<{ n: number }>("SELECT count(*) AS n FROM bots WHERE user_id = ? AND status <> N'ended'", [userId]))?.n ?? 0;
+    if (active >= MAX_ACTIVE_BOTS) throw new ConflictError(`Cel mult ${MAX_ACTIVE_BOTS} boți activi: oprește sau șterge unul.`);
+    // Its start and an end already passed are not read (a bot ended by its period runs again without that end).
+    let raw: Record<string, unknown> = {};
+    try {
+      raw = JSON.parse(row.config) as Record<string, unknown>;
+    } catch {
+      // unreadable: said below
+    }
+    const passed = typeof raw.endsAt === 'number' && raw.endsAt <= now;
+    const parsed = parseInput({ config: JSON.stringify({ ...raw, startsAt: null, ...(passed ? { endsAt: null } : {}) }) });
+    if (!parsed) throw new ConflictError('Setările botului nu se mai pot citi: „Duplică” face unul nou.');
+    const input: BotInput = { ...parsed, startsAt: null };
+    const conflict = await this.conflict(userId, input, id);
+    if (conflict) throw new ConflictError(conflict);
+    const check = await this.check(userId, input);
+    if (check.errors.length) throw new ValidationError(check.errors.join(' '));
+    const st = parseState(row.state);
+    st.endAction = null;
+    st.endReason = null;
+    st.pending = null;
+    if (st.premium) {
+      st.premium.lastBar = {};
+      st.premium.nextRead = {};
+    }
+    const w = await this.db.run(
+      "UPDATE bots SET status = N'running', status_reason = NULL, command = NULL, config = ?, state = ?, starts_at = ?, ends_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = N'ended'",
+      // FIX-RESTARTSTART: the settings keep the start, as a new bot's (an edit while it runs keeps it from there).
+      [JSON.stringify({ ...input, startsAt: now }), JSON.stringify(st), now, input.endsAt, now, id, userId],
+    );
+    if (!w.changes) throw new ConflictError('Botul s-a schimbat între timp: încearcă din nou.');
+    await this.event(id, 'info', `Repornit${passed ? ' (sfârșitul programat trecuse: botul merge fără sfârșit)' : ''}.`);
+    return this.detail(userId, id);
+  }
+
   async stop(userId: number, id: number, action: BotEndAction): Promise<BotDetail> {
     const row = await this.own(userId, id);
     if (row.strategy === 'grid' && action === 'finish') throw new ValidationError('O grilă nu are tranzacții de terminat: alege „Închide pozițiile” sau „Lasă pozițiile deschise”.');
@@ -870,6 +966,21 @@ export class BotService {
     if (!ok) throw new ConflictError('Botul s-a încheiat deja.');
     await this.event(id, 'info', `Oprire cerută: ${END_ACTION_RO[action].toLowerCase()}.`);
     return this.detail(userId, id);
+  }
+
+  /**
+   * FD-CLOSEALL: positions Sentiq closed on an account („Închide tot”): every running real bot on that account is told,
+   * by its command (the engine takes them out of the bot at its next look, at any hour). The bots told.
+   */
+  async closedOutside(userId: number, accountId: number, closed: UserClose[]): Promise<number> {
+    if (!closed.length) return 0;
+    const rows = await this.db.all<{ id: number }>("SELECT id FROM bots WHERE user_id = ? AND account_id = ? AND execution = N'real' AND status <> N'ended'", [userId, accountId]);
+    let told = 0;
+    for (const r of rows) {
+      const ok = await this.writeCommand(r.id, userId, (current) => ({ closed: [...(current.closed ?? []), ...closed].slice(-50) }), '', [], "status <> N'ended'");
+      if (ok) told++;
+    }
+    return told;
   }
 
   async remove(userId: number, id: number): Promise<void> {

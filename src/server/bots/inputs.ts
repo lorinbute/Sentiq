@@ -30,9 +30,12 @@ export async function readMood(daily: DailySentimentService, userId: number, tz:
   const sub = today.breakdown[area === 'stocks' ? 'stocks' : 'crypto'];
   const history = await daily.history(7, tz, now, scope);
   const counted = today.counts.positive + today.counts.neutral + today.counts.negative;
+  // FIX-MARKETFIRST: the day and the area have a value also without news, from the markets' reactions; FIX-CARRY:
+  // without either, the day before's.
+  const markets = today.market !== null || today.crypto !== null;
   return {
-    day: counted > 0 ? { index: today.index, confidence: today.confidence } : null,
-    area: sub && sub.count > 0 ? { index: sub.index, count: sub.count } : null,
+    day: counted > 0 || markets || today.prior !== null ? { index: today.index, confidence: today.confidence } : null,
+    area: sub && (sub.count > 0 || sub.market || sub.prior !== undefined) ? { index: sub.index, count: sub.count, ...(sub.market ? { market: true } : {}) } : null,
     general: history.length ? history.reduce((a, h) => a + h.index, 0) / history.length : null,
     drivers: [...today.drivers.positive.slice(0, 4), ...today.drivers.negative.slice(0, 4)].map((d) => `${d.sentiment >= 0 ? '+' : '−'} ${d.title}`),
   };
@@ -89,6 +92,19 @@ Reguli:
 - „amount”: suma tranzacției (marja, fără levier), cel mult maximul primit. Pornește de la propunerea botului, care împarte bugetul liber între tranzacțiile care se mai pot deschide. Mai mult pentru un semnal mai sigur, mai puțin pentru unul mai slab.
 - Nu inventa date: folosește doar ce primești.`;
 
+/** FD-VWAPBOT: the same role for a VWAP signal (the user's rule; its levels are the strategy's, not the AI's). */
+const SYSTEM_VWAP = `Ești gestionarul de risc al unui bot de tranzacționare. Botul a primit un semnal VWAP și regulile lui l-au aprobat: o lumânare a închis peste VWAP după una sub el (LONG) sau invers (SHORT). Tu decizi dacă intră acum sau nu.
+
+Reguli:
+- Răspunzi doar „enter” (intră) sau „skip” (nu intra), cu încrederea 0–100.
+- Un motiv concret pentru „skip”: știrile simbolului contrazic semnalul, un eveniment important e foarte aproape, sentimentul s-a întors brusc.
+- Nu judeca stop loss-ul, take profit-ul sau ieșirile: le stabilește strategia (banda VWAP, închiderea înapoi peste / sub VWAP, sfârșitul sesiunii).
+- Fără un motiv concret, lași regulile să decidă: „enter”.
+- „reason”: o singură frază în română, despre acest semnal.
+- „risks”: cel mult 5 riscuri scurte, în română.
+- „amount”: suma tranzacției (marja, fără levier), cel mult maximul primit. Pornește de la propunerea botului, care împarte bugetul liber între tranzacțiile care se mai pot deschide. Mai mult pentru un semnal mai sigur, mai puțin pentru unul mai slab.
+- Nu inventa date: folosește doar ce primești.`;
+
 export interface AiAsk {
   symbol: string;
   side: BotSide;
@@ -99,12 +115,16 @@ export interface AiAsk {
   late?: { at: number; confirmTime: number };
   price: number;
   sl: number;
-  tp: number;
-  /** Where the levels come from: the signal's both, or the user's percents from the entry (FD-BOTSLRR, FD-BOTPCT; no R:R). */
-  levels: 'slingshot' | 'percent';
+  /** FD-VWAPBOT: null without a take profit („Ieșire după bandă”). */
+  tp: number | null;
+  /** Where the levels come from: the signal's both, or the user's percents from the entry (FD-BOTSLRR, FD-BOTPCT; no R:R). FD-VWAPBOT: VWAP's bands. */
+  levels: 'slingshot' | 'percent' | 'vwap';
   trend: 'up' | 'down';
   structure: string;
-  score: BotScore;
+  /** FD-VWAPBOT: a VWAP bot's signal: the levels of the closed candle, the distance in bands and the bot's options. */
+  vwap?: { vwap: number | null; upper: number | null; lower: number | null; sigma: number | null; afterBand: boolean; dayTrend: boolean };
+  /** FIX-AREASCORE: none with „Aria trebuie să fie de acord” off (the bot does not use the market's score). */
+  score?: BotScore;
   mood: MarketMood;
   news: SymbolNews;
   events: CalendarEvent[];
@@ -122,19 +142,49 @@ const fmt = (v: number) => (Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 
 /** FIX-BOTBUDGET: a sum for the AI: two decimals in dollars, six significant digits in a coin. */
 const sum = (v: number, currency: string): string => (isUsdQuote(currency) ? v.toFixed(2) : String(Number(v.toPrecision(6))));
 
-export function aiPrompt(x: AiAsk, now: number): string {
-  const lines = [
+/** Slingshot's stage, levels and structure (FD-BOT §6). */
+function slingshotLines(x: AiAsk): string[] {
+  return [
     `Simbol: ${x.symbol}, timeframe ${x.tf}, semnal ${x.side.toUpperCase()}.`,
     x.stage === 'setup'
       ? `Semnalul e încă în formare (setup-ul Slingshot, la închiderea unei lumânări): confirmarea vine când stocasticul iese din ${x.side === 'long' ? 'supravânzare' : 'supracumpărare'}. Botul intră acum, înainte de confirmare${x.levels === 'slingshot' ? `; stop loss-ul e la ${x.side === 'short' ? 'maximul' : 'minimul'} V1, unde Slingshot anulează setup-ul; la confirmare, stop loss-ul și take profit-ul se mută la cele ale semnalului` : ''}.`
       : x.late
         ? `Semnalul s-a confirmat mai devreme, la ${new Date(x.late.confirmTime).toISOString().slice(11, 16)} UTC, la ${fmt(x.late.at)}; e încă activ, iar botul intră acum, târziu, pentru că prețul e încă aproape de acea intrare.`
         : 'Semnalul e confirmat.',
-    `Preț acum: ${fmt(x.price)}. Stop loss: ${fmt(x.sl)}. Take profit: ${fmt(x.tp)} (${x.levels === 'slingshot' ? 'ale semnalului Slingshot' : 'procentele utilizatorului de la intrare'}).`,
+    `Preț acum: ${fmt(x.price)}. Stop loss: ${fmt(x.sl)}. Take profit: ${x.tp === null ? 'fără' : fmt(x.tp)} (${x.levels === 'slingshot' ? 'ale semnalului Slingshot' : 'procentele utilizatorului de la intrare'}).`,
     `Trend (EMA): ${x.trend === 'up' ? 'în sus' : 'în jos'}. Structura pieței: ${x.structure}.`,
-    // FD-BOTDIR: the market's score; the side's threshold says which way the bot reads it.
-    `Scorul pieței (0–100, 50 neutru; peste 50 favorizează long-ul, sub 50 short-ul): ${x.score.score}.${x.score.limit ? ` Un ${x.side.toUpperCase()} intră ${x.side === 'long' ? 'de la' : 'până la'} ${x.score.limit.value}.` : ''}`,
-    ...x.score.parts.map((p) => `- ${WEIGHT_RO[p.key]}: ${p.value === null ? 'fără date' : p.key === 'slingshot' ? p.note : `${Math.round(p.value)} (${p.note})`}, pondere ${p.weight}.`),
+  ];
+}
+
+/** FD-VWAPBOT: what a VWAP signal's prompt says in place of Slingshot's stage, levels and structure. */
+function vwapLines(x: AiAsk & { vwap: NonNullable<AiAsk['vwap']> }): string[] {
+  const v = x.vwap;
+  const band = x.side === 'long' ? 'de sus' : 'de jos';
+  return [
+    x.late
+      ? `Semnalul VWAP a fost la ${new Date(x.late.confirmTime).toISOString().slice(11, 16)} UTC, la ${fmt(x.late.at)}; e încă activ, iar botul intră acum, târziu, pentru că prețul e încă aproape de acea intrare.`
+      : 'Semnalul e pe lumânarea care tocmai s-a închis.',
+    `VWAP: ${v.vwap === null ? 'n/a' : fmt(v.vwap)}, banda de sus ${v.upper === null ? 'n/a' : fmt(v.upper)}, banda de jos ${v.lower === null ? 'n/a' : fmt(v.lower)}; prețul e la ${v.sigma === null ? 'n/a' : `${v.sigma >= 0 ? '+' : ''}${v.sigma.toFixed(2)}σ`} de VWAP. ${x.structure}.`,
+    `Preț acum: ${fmt(x.price)}. Stop loss: ${fmt(x.sl)} (${x.levels === 'vwap' ? `banda ${x.side === 'long' ? 'de jos' : 'de sus'} de la semnal` : 'procentul utilizatorului de la intrare'}). ${
+      x.tp === null ? `Fără take profit: după ce prețul atinge banda ${band}, botul iese la 2 lumânări la rând în sens opus.` : `Take profit: ${fmt(x.tp)} (${x.levels === 'vwap' ? `banda ${band}, mutată de bot la fiecare lumânare` : 'procentul utilizatorului de la intrare'}).`
+    } Botul iese și la o închidere înapoi ${x.side === 'long' ? 'sub' : 'peste'} VWAP și cu un minut înainte de sfârșitul sesiunii.`,
+    ...(v.dayTrend ? [`Botul intră doar în direcția zilei (prețul ${x.side === 'long' ? 'peste' : 'sub'} închiderea de ieri).`] : []),
+  ];
+}
+
+export function aiPrompt(x: AiAsk, now: number): string {
+  const lines = [
+    ...(x.vwap
+      ? [`Simbol: ${x.symbol}, timeframe ${x.tf}, semnal VWAP ${x.side.toUpperCase()}.`, ...vwapLines(x as AiAsk & { vwap: NonNullable<AiAsk['vwap']> })]
+      : slingshotLines(x)),
+    // FD-BOTDIR: the market's score; the side's threshold says which way the bot reads it. FIX-AREASCORE: none when the
+    // user turned it off.
+    ...(x.score
+      ? [
+          `Scorul pieței (0–100, 50 neutru; peste 50 favorizează long-ul, sub 50 short-ul): ${x.score.score}.${x.score.limit ? ` Un ${x.side.toUpperCase()} intră ${x.side === 'long' ? 'de la' : 'până la'} ${x.score.limit.value}.` : ''}`,
+          ...x.score.parts.map((p) => `- ${WEIGHT_RO[p.key]}: ${p.value === null ? 'fără date' : p.key === 'slingshot' || p.key === 'vwap' ? p.note : `${Math.round(p.value)} (${p.note})`}, pondere ${p.weight}.`),
+        ]
+      : ['Botul nu folosește scorul pieței (utilizatorul l-a oprit).']),
     `Motivele zilei (+ pozitive, − negative):`,
     ...(x.mood.drivers.length ? x.mood.drivers.map((d) => `- ${d}`) : ['- niciunul']),
     `Știrile simbolului din ultimele 24 h (scor −1…+1):`,
@@ -157,7 +207,7 @@ export async function askAi(ai: AiService, log: Logger, userId: number, x: AiAsk
   if (!cfg.key) return { error: 'Nu e pusă nicio cheie AI (Setări → AI).' };
   try {
     const answer = await ai.client(cfg.provider, cfg.key, cfg.model).generate({
-      system: SYSTEM,
+      system: x.vwap ? SYSTEM_VWAP : SYSTEM,
       prompt: `${aiPrompt(x, now)}\n\nIntră botul acum?`,
       schema: verdictSchema,
       name: 'bot_verdict',

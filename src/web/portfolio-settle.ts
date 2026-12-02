@@ -13,9 +13,17 @@ export function settlePortfolio(qc: QueryClient, accountId: number | undefined, 
   if (accountId === undefined) return;
   until.set(accountId, now + SETTLE_MS);
   void qc.invalidateQueries({ queryKey: ['portfolio', accountId] });
+  // FD-TRADESALL: „Toate” shows that account too.
+  void qc.invalidateQueries({ queryKey: ['portfolio-all'] });
 }
 
 /** How often to read an account's portfolio: every few seconds while it settles, `normal` otherwise. */
 export function portfolioInterval(accountId: number, normal: number | false, now = Date.now()): number | false {
   return (until.get(accountId) ?? 0) > now ? SETTLE_POLL_MS : normal;
+}
+
+/** FD-TRADESALL: how often to read „Toate”: every few seconds while any account settles, `normal` otherwise. */
+export function allInterval(normal: number | false, now = Date.now()): number | false {
+  for (const t of until.values()) if (t > now) return SETTLE_POLL_MS;
+  return normal;
 }

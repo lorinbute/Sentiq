@@ -48,6 +48,8 @@ export async function registerBotRoutes(app: FastifyInstance, ctx: AppContext): 
   app.put('/api/bots/:id', async (req) => bots.edit(me(req).id, parse(idParam, req.params).id, editBody(req.body)));
   app.post('/api/bots/:id/pause', async (req) => bots.pause(me(req).id, parse(idParam, req.params).id));
   app.post('/api/bots/:id/resume', async (req) => bots.resume(me(req).id, parse(idParam, req.params).id));
+  // FIX-BOTRESTART: an ended bot runs again.
+  app.post('/api/bots/:id/restart', async (req) => bots.restart(me(req).id, parse(idParam, req.params).id));
   // FIX-BOTDRAG: a stop loss / take profit of the bot's position dragged on the chart.
   app.post('/api/bots/:id/levels', async (req) => bots.moveLevel(me(req).id, parse(idParam, req.params).id, parse(botLevelMoveSchema, req.body)));
   app.post('/api/bots/:id/stop', async (req) => bots.stop(me(req).id, parse(idParam, req.params).id, parse(botStopSchema, req.body).action));

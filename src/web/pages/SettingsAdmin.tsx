@@ -15,7 +15,8 @@ import { SettingsTabs } from '../components/SettingsTabs.tsx';
 const CAT_RO: Record<string, string> = { crypto: 'Crypto', macro: 'Macro', geopolitics: 'Geopolitică', stocks: 'Acțiuni' };
 type Category = 'crypto' | 'stocks' | 'macro' | 'geopolitics';
 /** FD-MULTICAT: the categories in their fixed order (as the server keeps them). */
-const CAT_ORDER: Category[] = ['crypto', 'stocks', 'macro', 'geopolitics'];
+// FIX-STOCKSFIRST: Acțiuni before Crypto.
+const CAT_ORDER: Category[] = ['stocks', 'crypto', 'macro', 'geopolitics'];
 const categoriesOf = (s: Pick<SourceRow, 'category' | 'categories'>): Category[] => {
   const list = s.categories ? CAT_ORDER.filter((c) => (s.categories as string).split(',').includes(c)) : [];
   return list.length > 1 ? list : [s.category];
@@ -103,7 +104,7 @@ function SourcesSection() {
   const remove = useMutation({ mutationFn: (id: string) => api.del(`/api/sources/${id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ['sources'] }) });
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
-  const [categories, setCategories] = useState<Category[]>(['crypto']);
+  const [categories, setCategories] = useState<Category[]>(['stocks']);
   const [test, setTest] = useState<FeedTest | null>(null);
   const testFeed = useMutation({ mutationFn: () => api.post<FeedTest>('/api/sources/test', { url }), onSuccess: setTest });
   const add = useMutation({

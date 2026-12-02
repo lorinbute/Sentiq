@@ -277,6 +277,43 @@ export function ticketRules(t: Pick<OrderTicket, 'market' | 'leverage' | 'margin
 }
 export type OrderTicket = z.infer<typeof orderTicketSchema>;
 
+// ---------------- FD-CLOSEALL: „Închide tot” (an account's open positions, at market) ----------------
+
+/**
+ * The positions the confirmation named (a row's symbol, side and, at eToro, its positions); each one still open is closed
+ * at market as its own „Închide” would, one order each under the confirmation's key (`subKey(idemKey, n + 1)`).
+ */
+export const closeAllSchema = z
+  .object({
+    idemKey: z.string().uuid('Identificatorul confirmării lipsește'),
+    positions: z
+      .array(
+        z
+          .object({
+            symbol: z.string().trim().min(1).max(60),
+            side: z.string().trim().min(1).max(10),
+            ids: z.array(z.string().min(1).max(40)).min(1).max(50).optional(),
+          })
+          .strict(),
+      )
+      .min(1, 'Nicio poziție')
+      .max(100, 'Cel mult 100 de poziții odată'),
+  })
+  .strict();
+export type CloseAllInput = z.infer<typeof closeAllSchema>;
+
+/** One position's outcome: closed (`sent`), refused by the platform, failed, already gone, or not closable from Sentiq. */
+export interface CloseAllRow {
+  symbol: string;
+  side: string;
+  status: 'sent' | 'rejected' | 'error' | 'gone' | 'skipped';
+  message: string | null;
+}
+
+export interface CloseAllResult {
+  results: CloseAllRow[];
+}
+
 // ---------------- FD-ORDEREDIT: changing an open order, or a position's stop loss / take profit ----------------
 
 /**
@@ -622,6 +659,11 @@ export interface OrderResult {
   followUps: OrderFollowUp[];
   /** FD-PAPER: the execution itself, where the platform knows it at once (Paper Trading): a bot books it as it was. */
   fill?: { price: number; qty: number; fee: number };
+  /**
+   * FIX-CONTRACTROUND: the amount placed, in the asset, after the platform's rounding (to its step, to whole contracts):
+   * a bot books what left, never what it asked for.
+   */
+  amount?: number;
 }
 
 /** One line of "Ordinele trimise din Sentiq". */

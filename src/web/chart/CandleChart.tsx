@@ -28,6 +28,9 @@ import {
 import type { IndicatorResult } from 'oakscriptjs';
 import type { Candle, SlingshotResult } from '../../shared/indicator/slingshot.ts';
 import { buildSegments, slingshotShapes } from './slingshot-draw.ts';
+import { vwapSegments, vwapShapes } from './vwap-draw.ts';
+import type { VwapIndResult } from '../../shared/indicator/vwap-indicator.ts';
+import type { VwapIndParams } from '../../shared/indicator/vwap-params.ts';
 import type { SlingshotParams } from '../../shared/indicator/params.ts';
 import { brightness, colorNew, PINE_BLACK, PINE_WHITE, rgbaCss, type LmaResult } from '../../shared/indicator/lma.ts';
 import type { LineStyleName } from '../../shared/indicator/lma-params.ts';
@@ -158,6 +161,9 @@ interface Props {
   candles: Candle[];
   result: SlingshotResult | null;
   params: SlingshotParams;
+  /** FD-VWAPIND: [DE] VWAP (null when off or hidden) and its inputs. */
+  vwap?: VwapIndResult | null;
+  vwapParams?: VwapIndParams;
   /** The pair's decimals: the prices a drag or a new line sets are rounded to them. */
   precision: number;
   /** FD-CHARTSETTINGS: the decimals shown on the scale and the labels (the settings' precision; default `precision`). */
@@ -527,6 +533,8 @@ export function CandleChart({
   candles,
   result,
   params,
+  vwap = null,
+  vwapParams,
   precision,
   displayPrecision,
   tz,
@@ -590,6 +598,8 @@ export function CandleChart({
     markers: ShapeLabels;
     cloud: CloudFill;
     segments: HSegments;
+    /** FD-VWAPIND: [DE] VWAP's lines, the fill between its bands, its levels and its labels. */
+    vwap: { line: ISeriesApi<'Line'>; upper: ISeriesApi<'Line'>; lower: ISeriesApi<'Line'>; fill: CloudFill; segments: HSegments; markers: ShapeLabels };
     hlines: HLines;
     current: CurrentPriceLabel;
     lines: IPriceLine[];
@@ -610,6 +620,12 @@ export function CandleChart({
   const viewEpoch = useRef(0);
   /** Time of the last candle on screen: the remembered view is measured from it. */
   const shownLast = useRef<UTCTimestamp | null>(null);
+  /**
+   * FIX-KEEPPANES: the view FD-CHARTKEEP just asked for (new bars). The library applies a scroll on its next frame, so
+   * until then the view it reports is the old one: the indicators' effect, run right after, keeps this one instead (else
+   * it put the old view back, and with an indicator in a pane of its own, e.g. Volume, new bars filled the room again).
+   */
+  const keptView = useRef<{ from: Logical; to: Logical } | null>(null);
   /** FD-CHARTROOM: the room on screen when the view was last remembered (a room is kept only once the view moved). */
   const flushed = useRef<RoomMark | null>(null);
   /** The "go to the latest candle" scroll's next frame. */
@@ -634,6 +650,8 @@ export function CandleChart({
   factorsRef.current = paneFactors;
   const onFactorsRef = useRef(onPaneFactors);
   onFactorsRef.current = onPaneFactors;
+  /** FIX-PANEFIT: the heights changed by a grip, told as a separator drag was (the chart's own check). */
+  const checkFactorsRef = useRef<(() => void) | null>(null);
   const onVisibleRef = useRef(onVisibleRange);
   onVisibleRef.current = onVisibleRange;
   const candlesRef = useRef(candles);
@@ -712,7 +730,8 @@ export function CandleChart({
         ...frame.layout,
         fontFamily: CHART_FONT_FAMILY,
         attributionLogo: false,
-        panes: { ...frame.layout.panes, enableResize: true },
+        // FIX-PANEFIT: a pane's height only from the grab handle in its separator's middle (`PaneGrip`), not the whole line.
+        panes: { ...frame.layout.panes, enableResize: false },
       },
       // FD-CHARTUX: no grid unless the settings ask; FD-HLINE §1: the cursor's dashed lines (in `frameOptions`).
       grid: frame.grid,
@@ -751,6 +770,20 @@ export function CandleChart({
     candle.attachPrimitive(cloud);
     candle.attachPrimitive(segments);
     candle.attachPrimitive(markers);
+    // FD-VWAPIND: [DE] VWAP over Slingshot (its fill under the candles, its labels over them).
+    const vwapSeries = {
+      lower: chart.addSeries(LineSeries, lineOpts),
+      upper: chart.addSeries(LineSeries, lineOpts),
+      line: chart.addSeries(LineSeries, lineOpts),
+      fill: new CloudFill(),
+      segments: new HSegments(),
+      markers: new ShapeLabels(),
+    };
+    vwapSeries.markers.avoidOverlap = true;
+    vwapSeries.segments.avoidOverlap = true;
+    candle.attachPrimitive(vwapSeries.fill);
+    candle.attachPrimitive(vwapSeries.segments);
+    candle.attachPrimitive(vwapSeries.markers);
     // FD-HLINE: the user's horizontal lines, over everything else on the price pane.
     const hl = new HLines();
     candle.attachPrimitive(hl);
@@ -760,7 +793,7 @@ export function CandleChart({
     const tradeLabels = new TradeLabels();
     candle.attachPrimitive(tradeLabels);
     chartRef.current = chart;
-    seriesRef.current = { candle, fast, slow, markers, cloud, segments, hlines: hl, current, lines: [], labels: tradeLabels, byId: new Map() };
+    seriesRef.current = { candle, fast, slow, markers, cloud, segments, vwap: vwapSeries, hlines: hl, current, lines: [], labels: tradeLabels, byId: new Map() };
 
     // Zoom / scroll: remembered 400 ms after the last change; the visible bars reported 300 ms after it.
     const onRange = () => {
@@ -792,6 +825,7 @@ export function CandleChart({
       }
       if (Object.keys(changed).length) onFactorsRef.current?.(changed);
     };
+    checkFactorsRef.current = checkFactors;
     const onUp = () => requestAnimationFrame(checkFactors);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('touchend', onUp);
@@ -835,7 +869,8 @@ export function CandleChart({
       // Kept while empty: an indicator without a result (an error, data still loading) keeps its pane and legend.
       const pane = chart.addPane(true);
       // FIX-PANES: not the main pane's logarithmic scale, autoscale or margins (which the library hands on).
-      if (paneScale.current) chart.priceScale('right', pane.paneIndex()).applyOptions(paneScale.current);
+      // FIX-PANEFIT: a lower pane always fits its data (its scale cannot be dragged, see the blockers over it).
+      if (paneScale.current) chart.priceScale('right', pane.paneIndex()).applyOptions({ ...paneScale.current, autoScale: true });
       if (key !== 'lma') continue;
       const series = chart.addSeries(
         LineSeries,
@@ -1010,7 +1045,19 @@ export function CandleChart({
       setBehind(false);
     } else if (!opening.current) {
       const shift = keepLast && shownLast.current !== null ? keepShift(xBefore, ts.timeToCoordinate(shownLast.current), ts.options().barSpacing) : null;
-      if (shift !== null) ts.scrollToPosition(ts.scrollPosition() + shift, false);
+      if (shift !== null) {
+        const r = ts.getVisibleLogicalRange();
+        ts.scrollToPosition(ts.scrollPosition() + shift, false);
+        if (r) {
+          // A scroll moves the view by as many bars as it adds room after the last one.
+          const kept = { from: (r.from + shift) as Logical, to: (r.to + shift) as Logical };
+          keptView.current = kept;
+          // Applied by the library on its next frame: from then on the view it reports is this one.
+          requestAnimationFrame(() => {
+            if (keptView.current === kept) keptView.current = null;
+          });
+        }
+      }
       // New candles without a scroll: whether the latest one is still in view.
       checkBehindRef.current();
     }
@@ -1055,7 +1102,8 @@ export function CandleChart({
     // library then moves the view off the candles it showed: the view is kept where it was relative to the last candle.
     const ts = chart.timeScale();
     const lastTime = candles.length ? toTime((candles.at(-1) as Candle).t) : null;
-    const viewBefore = ts.getVisibleLogicalRange();
+    // FIX-KEEPPANES: the view new bars just kept, not the one the library still reports until its next frame.
+    const viewBefore = keptView.current ?? ts.getVisibleLogicalRange();
     const lastBefore = lastTime !== null ? ts.timeToIndex(lastTime, true) : null;
     const epoch = viewEpoch.current;
     for (const d of studies) {
@@ -1090,6 +1138,33 @@ export function CandleChart({
     const raf = requestAnimationFrame(keepView);
     return () => cancelAnimationFrame(raf);
   }, [chartApi, runtime, studies, bars, candles, layoutTick]);
+
+  // FD-VWAPIND: [DE] VWAP: its line and bands (each its colour, width and style), the fill between the bands in its own
+  // colour, the levels of each side's latest signal and the labels.
+  useEffect(() => {
+    const s = seriesRef.current;
+    if (!s) return;
+    const v = s.vwap;
+    const vp = vwapParams;
+    if (!vwap || !vp) {
+      for (const l of [v.line, v.upper, v.lower]) l.setData([]);
+      v.fill.setData([], '#000000', '#000000');
+      v.segments.setData([]);
+      v.markers.setData([]);
+      return;
+    }
+    // Only where drawn (a share's regular session; a break between sessions): elsewhere a gap.
+    const line = (vals: number[], on: boolean) => (on ? candles.map((c, i) => (vwap.drawn[i] && Number.isFinite(vals[i] as number) ? { time: toTime(c.t), value: vals[i] as number } : { time: toTime(c.t) })) : []);
+    v.line.applyOptions({ color: vp.vwapColor, lineWidth: vp.vwapWidth as 1 | 2 | 3 | 4, lineStyle: LINE_STYLE[vp.vwapStyle] });
+    v.upper.applyOptions({ color: vp.upperColor, lineWidth: vp.upperWidth as 1 | 2 | 3 | 4, lineStyle: LINE_STYLE[vp.upperStyle] });
+    v.lower.applyOptions({ color: vp.lowerColor, lineWidth: vp.lowerWidth as 1 | 2 | 3 | 4, lineStyle: LINE_STYLE[vp.lowerStyle] });
+    v.line.setData(line(vwap.vwap, true));
+    v.upper.setData(line(vwap.upper, vp.showUpper));
+    v.lower.setData(line(vwap.lower, vp.showLower));
+    v.fill.setData(vp.showFill ? candles.map((c, i) => ({ time: toTime(c.t), fast: vwap.drawn[i] ? (vwap.upper[i] as number) : NaN, slow: vwap.lower[i] as number, up: true })) : [], vp.fillColor, vp.fillColor, 1);
+    v.markers.setData(vwapShapes(vwap.markers, candles, vp));
+    v.segments.setData(vwapSegments(vwap, vp, candles.length, digits));
+  }, [chartApi, candles, vwap, vwapParams, digits]);
 
   // FD-STYLEUNIFY: the Slingshot EMAs' width and style (their colour is the trend's, set with their data).
   const emaKey = `${params.slowEmaWidth}|${params.slowEmaStyle}|${params.fastEmaWidth}|${params.fastEmaStyle}`;
@@ -1976,6 +2051,24 @@ export function CandleChart({
         </button>
       )}
       {boxes.plotWidth > 0 && <Legends chart={chartApi} count={candles.length} boxes={boxes} legends={legends} place={place} />}
+      {chartApi &&
+        boxes.plotWidth > 0 &&
+        paneOrder.map((key, i) => {
+          const r = boxes.panes[key];
+          if (!r) return null;
+          return (
+            <PaneFit
+              key={key}
+              chart={chartApi}
+              index={i}
+              top={r.top}
+              height={r.height}
+              plotWidth={boxes.plotWidth}
+              ring={bg.bottom}
+              onEnd={() => requestAnimationFrame(() => checkFactorsRef.current?.())}
+            />
+          );
+        })}
       {main && boxes.plotWidth > 0 && (
         // FD-CHARTTV §4, FD-CHARTPOLISH §3: "A" (the candles fit the height) and "L" (logarithmic), at the bottom of the
         // price scale (the candles' pane, not under the panes below it), on the chart's background over the prices there.
@@ -2045,5 +2138,79 @@ export function CandleChart({
         <HLinePlus chart={chartApi} series={seriesRef.current?.candle ?? null} main={main} plotWidth={boxes.plotWidth} precision={precision} blocked={hlineBlocked} onAdd={onAddHLine} cursor={plusCursor} />
       )}
     </div>
+  );
+}
+
+/** FIX-PANEFIT: the smallest a pane gets while its grip is dragged (px). */
+const PANE_MIN_PX = 40;
+
+/**
+ * FIX-PANEFIT: the heights of the panes after the separator under pane `index` (0: the price pane) moved by `dy` px: the
+ * pane above grows, the one below shrinks, neither under PANE_MIN_PX; as stretch factors of the price pane's height.
+ */
+export function gripFactors(heights: readonly number[], index: number, dy: number): number[] {
+  const h = [...heights];
+  const above = h[index] ?? 0;
+  const below = h[index + 1] ?? 0;
+  const d = Math.max(-(above - PANE_MIN_PX), Math.min(below - PANE_MIN_PX, dy));
+  h[index] = above + d;
+  h[index + 1] = below - d;
+  const main = h[0] ?? 1;
+  return h.map((x) => (main > 0 ? x / main : 1));
+}
+
+/**
+ * FIX-PANEFIT (1 dec. 2026, the user: „panoul de jos se redimensionează mult prea ușor … un grab handle poziționat undeva
+ * la mijloc și numai când trag de el”; „conținutul panoului de jos să nu poată fi redimensionat folosind scara din
+ * dreapta … să fie fix”): over a lower pane, the grab handle in the middle of the separator above it (the only place
+ * its height is dragged from: mouse, touch, the arrow keys) and a cover over its price scale (no scale drag: the pane
+ * always fits its data).
+ */
+function PaneFit({ chart, index, top, height, plotWidth, ring, onEnd }: { chart: IChartApi; index: number; top: number; height: number; plotWidth: number; ring: string; onEnd: () => void }) {
+  const drag = useRef<{ y: number; heights: number[] } | null>(null);
+  const apply = (heights: number[], dy: number) => {
+    const f = gripFactors(heights, index, dy);
+    chart.panes().forEach((p, k) => p.setStretchFactor(f[k] ?? 1));
+  };
+  const heightsNow = () => chart.panes().map((p) => p.getHeight());
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+  return (
+    <>
+      <div aria-hidden className="absolute z-10" style={{ left: plotWidth + 1, right: 0, top, height }} onPointerDown={stop} onMouseDown={stop} onTouchStart={stop} onDoubleClick={stop} onContextMenu={stop} />
+      <button
+        type="button"
+        aria-label="Trage ca să schimbi înălțimea panoului"
+        title="Trage ca să schimbi înălțimea panoului"
+        className="absolute z-10 grid h-6 w-[60px] -translate-x-1/2 -translate-y-1/2 cursor-row-resize touch-none place-items-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        style={{ left: Math.round(plotWidth / 2), top }}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { y: e.clientY, heights: heightsNow() };
+        }}
+        onPointerMove={(e) => {
+          if (drag.current) apply(drag.current.heights, e.clientY - drag.current.y);
+        }}
+        onPointerUp={(e) => {
+          if (!drag.current) return;
+          drag.current = null;
+          e.currentTarget.releasePointerCapture(e.pointerId);
+          onEnd();
+        }}
+        onPointerCancel={() => {
+          drag.current = null;
+          onEnd();
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+          e.preventDefault();
+          apply(heightsNow(), e.key === 'ArrowUp' ? -10 : 10);
+          onEnd();
+        }}
+      >
+        <span className="block h-[5px] w-9 rounded-full bg-muted/90" style={{ boxShadow: `0 0 0 3px ${ring}` }} />
+      </button>
+    </>
   );
 }

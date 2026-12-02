@@ -207,11 +207,13 @@ describe('daily index', () => {
     expect(toIndex(0.3, 5, DEFAULT_INDEX_PARAMS) + toIndex(-0.3, 5, DEFAULT_INDEX_PARAMS)).toBeCloseTo(100, 5);
   });
 
-  it('intraday series has one point per elapsed hour (+ partial hour)', () => {
+  it('intraday series: the day\'s start (FIX-MARKETFIRST), one point per elapsed hour (+ partial hour)', () => {
     const s = intradaySeries([item({ sentiment: 1, publishedAt: day.start + 2.5 * H })], day, day.start + 4.5 * H);
-    expect(s.map((p) => (p.t - day.start) / H)).toEqual([1, 2, 3, 4, 4.5]);
-    expect(s[1]!.index).toBe(50);
-    expect(s[2]!.index).toBeGreaterThan(50);
+    expect(s.map((p) => (p.t - day.start) / H)).toEqual([0, 1, 2, 3, 4, 4.5]);
+    // Without the markets' data the start is neutral.
+    expect(s[0]!.index).toBe(50);
+    expect(s[2]!.index).toBe(50);
+    expect(s[3]!.index).toBeGreaterThan(50);
   });
 
   it('handles DST days (Europe/Bucharest 2026-10-25 lasts 25 hours)', () => {

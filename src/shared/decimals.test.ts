@@ -28,6 +28,6 @@ describe('the decimals a number is shown with (FIX-DECIMALS)', () => {
   });
 
   it("the bots' words: the journal, the summary, the notifications", () => {
-    expect([num(0.01234567, 8), num(1234.567, 8), price(84_425.31), price(2.1234), price(0.253812), price(1.08453, true)]).toEqual(['0,0123', '1.234,57', '84.425,31', '2,12', '0,2538', '1,0845']);
+    expect([num(0.01234567, 8), num(1234.567, 8), price(84_425.31), price(2.1234), price(0.253812)]).toEqual(['0,0123', '1.234,57', '84.425,31', '2,12', '0,2538']);
   });
 });

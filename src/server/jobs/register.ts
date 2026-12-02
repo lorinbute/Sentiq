@@ -295,7 +295,7 @@ export function registerJobs(ctx: AppContext): void {
   });
 
   let simulatedMoved = false;
-  // FD-BOT §8: the trading bots, every 30 s (only here: one instance runs the jobs).
+  // FD-BOT §8: the trading bots, every 5 s (FIX-BOT5S; only here: one instance runs the jobs).
   scheduler.add({
     name: BOTS_JOB,
     everyMs: BOT_TICK_MS,
@@ -321,6 +321,17 @@ export function registerJobs(ctx: AppContext): void {
     timeoutMs: 4 * MIN,
     run: async (signal) => {
       await ctx.scanner.run(signal);
+    },
+  });
+
+  // FD-VWAPSIG: the VWAP signals of the users whose Today page is open, every minute (their 1-minute candles).
+  scheduler.add({
+    name: 'scanner.vwap',
+    everyMs: MIN,
+    firstDelayMs: 50_000,
+    timeoutMs: MIN,
+    run: async (signal) => {
+      await ctx.scanner.runLive(signal);
     },
   });
 

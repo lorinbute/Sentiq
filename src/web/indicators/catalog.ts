@@ -135,6 +135,8 @@ export interface StudyModule {
   requiredSymbols?: (inputs: Record<string, unknown>, chart?: ChartContext) => SymbolRequest[];
   /** Calculated again when the visible part of the chart changes. */
   usesVisibleRange?: boolean;
+  /** FIX-VOLSCALE: how its pane's scale writes values (the Volume's compact "85,3 mld."); absent: the chart's precision. */
+  scaleFormatter?: (v: number) => string;
   calculate: (bars: Bar[], inputs?: Record<string, unknown>, chart?: ChartContext) => IndicatorResult;
 }
 

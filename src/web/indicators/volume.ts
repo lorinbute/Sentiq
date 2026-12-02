@@ -46,4 +46,40 @@ export function calculate(bars: Bar[], inputs: Partial<VolumeInputs> = {}): Indi
   return { metadata: { title: metadata.title, shorttitle: metadata.shortTitle, overlay: false }, plots: { plot0: volume, plot1: ma } };
 }
 
-export const VolumeStudy = { overlay: false, calculate, metadata, defaultInputs, inputConfig, plotConfig };
+const ro = (digits: number) => new Intl.NumberFormat('ro-RO', { maximumFractionDigits: digits });
+const VOLUME_UNITS: [number, string][] = [
+  [1e12, 'tril.'],
+  [1e9, 'mld.'],
+  [1e6, 'mil.'],
+  [1e3, 'mii'],
+];
+const sigDigits = (x: number) => (Math.abs(x) >= 100 ? 0 : Math.abs(x) >= 10 ? 1 : 2);
+const roundSig = (x: number) => {
+  const f = 10 ** sigDigits(x);
+  return Math.round(x * f) / f;
+};
+
+/**
+ * FIX-VOLSCALE: the Volume pane's scale (and its crosshair label), compact as TradingView's: "0", "850", "12,5 mii",
+ * "4,69 mil.", "85,3 mld.", three significant digits, so the scale stays narrow (iOS: `ChartFormat.compactVolume`).
+ */
+export function compactVolume(v: number): string {
+  if (!Number.isFinite(v)) return '';
+  const a = Math.abs(v);
+  for (let k = 0; k < VOLUME_UNITS.length; k++) {
+    const [n, unit] = VOLUME_UNITS[k] as [number, string];
+    if (a < n) continue;
+    const x = v / n;
+    // 999,95 mii rounds to 1.000 mii: one unit up ("1 mil.").
+    if (Math.abs(roundSig(x)) >= 1000 && k > 0) {
+      const [n2, unit2] = VOLUME_UNITS[k - 1] as [number, string];
+      return `${ro(sigDigits(v / n2)).format(v / n2)} ${unit2}`;
+    }
+    return `${ro(sigDigits(x)).format(x)} ${unit}`;
+  }
+  if (Math.abs(roundSig(v)) >= 1000) return '1 mii';
+  return ro(sigDigits(v)).format(v);
+}
+
+/** FIX-VOLSCALE: its pane's scale written with `compactVolume`. */
+export const VolumeStudy = { overlay: false, calculate, metadata, defaultInputs, inputConfig, plotConfig, scaleFormatter: compactVolume };

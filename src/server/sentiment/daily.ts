@@ -7,18 +7,30 @@ import { readJobData, writeJobData } from '../jobs/scheduler.ts';
 import type { SettingsService } from '../settings.ts';
 import type { AiService } from '../ai/service.ts';
 import { MAX_ITEM_AGE_MS } from '../news/normalize.ts';
-import { computeIndex, DEFAULT_INDEX_PARAMS, effects, explainIndex, INDEX_RULES, intradaySeries, type Driver, type ExplainItem, type IndexExplain, type IndexItem, type IndexParams, type IndexResult, type ScoreWhy } from './daily-index.ts';
+import { computeIndex, DEFAULT_INDEX_PARAMS, effects, explainIndex, INDEX_RULES, intradaySeries, type Driver, type ExplainItem, type IndexExplain, type IndexItem, type IndexParams, type IndexPrior, type IndexResult, type ScoreWhy } from './daily-index.ts';
 import { stockScopeSql, usersWithStockScope, type StockScope } from '../news/stock-scope.ts';
 import { CRYPTO_COINS, MARKET_INDICES, type MarketTape } from './market-move.ts';
+
+/** BTC and ETH: the common index's coins, and a user's without coins of their own (FIX-CRYPTOMOVE). */
+const DEFAULT_COINS: string[] = CRYPTO_COINS.map((c) => c.id);
+
+/** FIX-CRYPTOMOVE: a user's coins make their own index when they are not just BTC and ETH. */
+export const ownCoins = (coins: string[]): boolean => coins.length > 0 && !(new Set(coins).size === DEFAULT_COINS.length && DEFAULT_COINS.every((c) => coins.includes(c)));
 
 export const MAX_FINALIZE_DAYS = 120;
 /**
  * Version of the way the index weighs news. A higher one than the history was built with recomputes it once
  * (`upgradeHistory`). 2 = FD-IMPACT: Claude's importance, geopolitics at 0.8. 3 = FD-MACRORULES: macro by the user's
  * rules, the other news moved to their subject. 4 = FIX-SENTWEIGHT: energy and AI stories × 1.5. 5 = FD-MARKETMOVE: the
- * stock market's reaction in the stocks part. 6 = the same for crypto (BTC and ETH over 24 hours).
+ * stock market's reaction in the stocks part. 6 = the same for crypto (BTC and ETH over 24 hours). 7 = FIX-CRYPTOMOVE:
+ * the user's watch-list coins, a normal day of ±3% that does not count, in the shadow of the day before's peak. 8 =
+ * FIX-STOCKSHADOW: the indices in the shadow of the day before too. 9 = FIX-STOCKCLOSE: a session's reaction whole until
+ * the next one opens. 10 = FIX-NEWSSHRINK: only the news pulled towards neutral by how few they are, not the markets;
+ * FIX-SHADOW7: the shadow of a fall for 7 days, until it is won back. 11 = FIX-CARRY: the news pulled towards the day
+ * before's instead of neutral (a part without news today is the day before's); the days rebuilt in order. 12 =
+ * FIX-HALFSHADOW (an index half its day, half from the 7 days' peak) and FIX-EXTSCORE (SPY / QQQ outside the session).
  */
-export const INDEX_VERSION = 6;
+export const INDEX_VERSION = 12;
 export const DAILY_JOB = 'sentiment.daily';
 /** Job data of the maintenance job: the latest retention threshold applied (news older than it are gone). */
 export const MAINTENANCE_JOB = 'maintenance';
@@ -126,6 +138,8 @@ export class DailySentimentService {
    * (null: tests, tools) the index is the news' alone and the days are frozen as before.
    */
   private readonly market: (() => Promise<MarketTape | null>) | null;
+  /** FIX-CRYPTOMOVE: the crypto coins in the users' watch lists (each enabled user's, or one user's). */
+  private readonly coinsOf: (userId?: number) => Promise<Map<number, string[]>>;
 
   constructor(
     db: Db,
@@ -133,34 +147,59 @@ export class DailySentimentService {
     ai: AiService | null = null,
     stockScopeOf: (userId: number) => Promise<StockScope | null> = async () => null,
     market: (() => Promise<MarketTape | null>) | null = null,
+    coinsOf: (userId?: number) => Promise<Map<number, string[]>> = async () => new Map(),
   ) {
     this.db = db;
     this.settings = settings;
     this.ai = ai;
     this.stockScopeOf = stockScopeOf;
     this.market = market;
+    this.coinsOf = coinsOf;
   }
 
-  /** The indices' data; a failure is the same as none (the index without the market's reaction, never frozen). */
-  private async tape(): Promise<MarketTape | null> {
-    if (!this.market) return null;
+  /** FIX-CRYPTOMOVE: a user's watch-list coins (none: BTC and ETH, as the common index). */
+  private async coinsFor(scope: IndexScope): Promise<string[]> {
+    if (scope === null) return DEFAULT_COINS;
+    const own = (await this.coinsOf(scope).catch(() => new Map<number, string[]>())).get(scope) ?? [];
+    return own.length ? own : DEFAULT_COINS;
+  }
+
+  /**
+   * The markets' data for an index (a failure is the same as none: the index without the market's reaction, never
+   * frozen). FIX-CRYPTOMOVE: its crypto part has the scope's coins that the exchange lists; none of them: BTC and ETH.
+   * `settled`: the days can be frozen, without a source of market data, or with every index's and every such coin's.
+   */
+  private async tapeOf(scope: IndexScope): Promise<{ tape: MarketTape | null; settled: boolean }> {
+    if (!this.market) return { tape: null, settled: true };
+    let full: MarketTape | null;
     try {
-      return await this.market();
+      full = await this.market();
     } catch {
-      return null;
+      full = null;
     }
+    if (!full) return { tape: null, settled: false };
+    const unlisted = new Set(full.unlisted ?? []);
+    const mine = (await this.coinsFor(scope)).filter((c) => !unlisted.has(c));
+    const from: 'lists' | 'default' = mine.length && scope !== null && ownCoins(mine) ? 'lists' : 'default';
+    const wanted = mine.length ? mine : DEFAULT_COINS;
+    // In the order of the lists.
+    const crypto = wanted.map((id) => (full.crypto ?? []).find((c) => c.id === id)).filter((c): c is NonNullable<typeof c> => c !== undefined);
+    const settled = MARKET_INDICES.every((ix) => full.series.some((x) => x.id === ix.id)) && wanted.every((c) => crypto.some((x) => x.id === c));
+    return { tape: { ...full, crypto, cryptoFrom: from }, settled };
   }
 
-  /** The days can be frozen: without a source of market data, or with every index's and every coin's data. */
-  private settledWith(tape: MarketTape | null): boolean {
-    if (this.market === null) return true;
-    return tape !== null && MARKET_INDICES.every((ix) => tape.series.some((x) => x.id === ix.id)) && CRYPTO_COINS.every((c) => (tape.crypto ?? []).some((x) => x.id === c.id));
+  private async tape(scope: IndexScope): Promise<MarketTape | null> {
+    return (await this.tapeOf(scope)).tape;
   }
 
-  /** The index a user sees: their own when their AI scores the news or their stock news are limited, the common one otherwise. */
+  /**
+   * The index a user sees: their own when their AI scores the news, their stock news are limited or their watch lists
+   * have other coins than BTC and ETH (FIX-CRYPTOMOVE), the common one otherwise.
+   */
   async scopeFor(userId: number): Promise<IndexScope> {
     if (this.ai && (await this.ai.isScoring(userId))) return userId;
-    return (await this.stockScopeOf(userId)) ? userId : null;
+    if (await this.stockScopeOf(userId)) return userId;
+    return ownCoins((await this.coinsOf(userId).catch(() => new Map<number, string[]>())).get(userId) ?? []) ? userId : null;
   }
 
   /**
@@ -215,17 +254,44 @@ export class DailySentimentService {
     return rows.map(toItem);
   }
 
+  /**
+   * FIX-CARRY: where `day`'s news start: the last day before it that has a snapshot (the user's own, or the common one
+   * where theirs has none, as `history`), its `carry` for the day and its parts'. Snapshots from before FIX-CARRY have
+   * none: neutral.
+   */
+  async priorOf(day: string, tz: string, scope: IndexScope = null): Promise<IndexPrior | null> {
+    type Row = { day: string; carry: number | null; breakdown: string };
+    const common = await this.db.get<Row>('SELECT TOP (1) day, carry, breakdown FROM daily_sentiment WHERE tz = ? AND day < ? ORDER BY day DESC', [tz, day]);
+    const own =
+      scope === null ? null : await this.db.get<Row>('SELECT TOP (1) day, carry, breakdown FROM ai_daily_sentiment WHERE user_id = ? AND tz = ? AND day < ? ORDER BY day DESC', [scope, tz, day]);
+    const row = own && (!common || own.day >= common.day) ? own : common;
+    if (!row) return null;
+    const parts: IndexPrior['parts'] = {};
+    try {
+      const b = JSON.parse(row.breakdown) as Record<string, { carry?: unknown }>;
+      for (const cat of ['crypto', 'macro', 'geopolitics', 'stocks'] as const) {
+        const c = b[cat]?.carry;
+        if (typeof c === 'number' && Number.isFinite(c)) parts[cat] = c;
+      }
+    } catch {
+      // A snapshot that cannot be read: its parts start neutral.
+    }
+    const dayCarry = row.carry !== null && Number.isFinite(row.carry) ? row.carry : undefined;
+    if (dayCarry === undefined && Object.keys(parts).length === 0) return null;
+    return { ...(dayCarry !== undefined ? { day: dayCarry } : {}), parts };
+  }
+
   /** `tape`: the indices' data when the caller already read it (`undefined`: read here). */
   async computeDay(day: string, tz: string, now: number, withIntraday = true, scope: IndexScope = null, tape?: MarketTape | null): Promise<DaySentiment> {
     const window = dayBounds(day, tz);
-    return this.dayFrom(await this.loadItems(window.start, window.end, scope), day, tz, now, withIntraday, tape === undefined ? await this.tape() : tape);
+    return this.dayFrom(await this.loadItems(window.start, window.end, scope), day, tz, now, withIntraday, tape === undefined ? await this.tape(scope) : tape, await this.priorOf(day, tz, scope));
   }
 
-  /** The day from its items (loaded once by the caller), with the market's reaction from `tape`. */
-  private async dayFrom(items: IndexItem[], day: string, tz: string, now: number, withIntraday: boolean, tape: MarketTape | null): Promise<DaySentiment> {
+  /** The day from its items (loaded once by the caller), with the market's reaction from `tape`, from the day before's `prior`. */
+  private async dayFrom(items: IndexItem[], day: string, tz: string, now: number, withIntraday: boolean, tape: MarketTape | null, prior: IndexPrior | null): Promise<DaySentiment> {
     const window = dayBounds(day, tz);
     const asOf = Math.min(now, window.end);
-    const res = computeIndex(items, window, asOf, DEFAULT_INDEX_PARAMS, tape);
+    const res = computeIndex(items, window, asOf, DEFAULT_INDEX_PARAMS, tape, prior);
     await this.attachCoins([...res.drivers.positive, ...res.drivers.negative]);
     return {
       ...res,
@@ -233,7 +299,7 @@ export class DailySentimentService {
       tz,
       asOf,
       final: now >= window.end,
-      intraday: withIntraday ? intradaySeries(items, window, asOf, DEFAULT_INDEX_PARAMS, tape) : [],
+      intraday: withIntraday ? intradaySeries(items, window, asOf, DEFAULT_INDEX_PARAMS, tape, prior) : [],
     };
   }
 
@@ -251,7 +317,7 @@ export class DailySentimentService {
    * FD-SCOREWHY: what gave each driver its score, as the News page tells it: the same score the index used (the user's
    * AI's where it gave one, else the common one). For the day as served; never stored with the snapshot.
    */
-  async explainDrivers(day: DaySentiment, scope: IndexScope = null, loaded?: IndexItem[], tape?: MarketTape | null): Promise<void> {
+  async explainDrivers(day: DaySentiment, scope: IndexScope = null, loaded?: IndexItem[], tape?: MarketTape | null, prior?: IndexPrior | null): Promise<void> {
     const drivers = [...day.drivers.positive, ...day.drivers.negative];
     if (drivers.length === 0) return;
     const ids = drivers.map((d) => d.id);
@@ -259,9 +325,10 @@ export class DailySentimentService {
     // FD-WHYPLAIN: the same items, window, moment and market as the day: why each weighs, and how much it moved the index.
     const window = dayBounds(day.day, day.tz);
     const items = loaded ?? (await this.loadItems(window.start, window.end, scope));
-    const market = tape === undefined ? await this.tape() : tape;
-    const terms = new Map(explainIndex(items, window, day.asOf, DEFAULT_INDEX_PARAMS, market).items.map((it) => [it.id, it]));
-    const moved = effects(items, window, day.asOf, ids, DEFAULT_INDEX_PARAMS, market);
+    const market = tape === undefined ? await this.tape(scope) : tape;
+    const from = prior === undefined ? await this.priorOf(day.day, day.tz, scope) : prior;
+    const terms = new Map(explainIndex(items, window, day.asOf, DEFAULT_INDEX_PARAMS, market, from).items.map((it) => [it.id, it]));
+    const moved = effects(items, window, day.asOf, ids, DEFAULT_INDEX_PARAMS, market, from);
     for (const d of drivers) {
       const w = why.get(d.id);
       if (w) d.why = w;
@@ -318,12 +385,13 @@ export class DailySentimentService {
     const window = dayBounds(day, tz);
     const asOf = Math.min(now, window.end);
     const items = await this.loadItems(window.start, window.end, scope);
-    const tape = await this.tape();
-    const e = explainIndex(items, window, asOf, DEFAULT_INDEX_PARAMS, tape);
+    const tape = await this.tape(scope);
+    const prior = await this.priorOf(day, tz, scope);
+    const e = explainIndex(items, window, asOf, DEFAULT_INDEX_PARAMS, tape, prior);
     const shown = e.items.slice(0, EXPLAIN_ITEMS);
     const rest = e.items.slice(EXPLAIN_ITEMS);
     const why = await this.whyOf(shown.map((it) => it.id), scope);
-    const moved = effects(items, window, asOf, shown.map((it) => it.id), DEFAULT_INDEX_PARAMS, tape);
+    const moved = effects(items, window, asOf, shown.map((it) => it.id), DEFAULT_INDEX_PARAMS, tape, prior);
     return {
       ...e,
       day,
@@ -352,10 +420,11 @@ export class DailySentimentService {
     const day = dayKey(now, tz);
     const window = dayBounds(day, tz);
     const items = await this.loadItems(window.start, window.end, scope);
-    const tape = await this.tape();
-    const res = await this.dayFrom(items, day, tz, now, true, tape);
+    const tape = await this.tape(scope);
+    const prior = await this.priorOf(day, tz, scope);
+    const res = await this.dayFrom(items, day, tz, now, true, tape, prior);
     await this.save(res, false, scope);
-    await this.explainDrivers(res, scope, items, tape);
+    await this.explainDrivers(res, scope, items, tape, prior);
     return res;
   }
 
@@ -366,11 +435,11 @@ export class DailySentimentService {
     const [table, who, whoCol, whoVal] = scope === null ? ['daily_sentiment', '', '', ''] : ['ai_daily_sentiment', 'user_id = @u AND ', 'user_id, ', '@u, '];
     await this.db.run(
       `UPDATE ${table} SET value = @value, raw = @raw, confidence = @confidence, counts = @counts, breakdown = @breakdown, drivers = @drivers,
-         computed_at = @computed_at, final = @final
+         computed_at = @computed_at, final = @final, carry = @carry
        WHERE ${who}day = @day AND tz = @tz AND (final = 0 OR @final = 1);
        IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE ${who}day = @day AND tz = @tz)
-         INSERT INTO ${table}(${whoCol}day, tz, value, raw, confidence, counts, breakdown, drivers, computed_at, final)
-         VALUES (${whoVal}@day, @tz, @value, @raw, @confidence, @counts, @breakdown, @drivers, @computed_at, @final)`,
+         INSERT INTO ${table}(${whoCol}day, tz, value, raw, confidence, counts, breakdown, drivers, computed_at, final, carry)
+         VALUES (${whoVal}@day, @tz, @value, @raw, @confidence, @counts, @breakdown, @drivers, @computed_at, @final, @carry)`,
       {
         ...(scope === null ? {} : { u: scope }),
         day: r.day,
@@ -383,18 +452,22 @@ export class DailySentimentService {
         drivers: JSON.stringify(r.drivers),
         computed_at: Date.now(),
         final: final ? 1 : 0,
+        carry: r.carry,
       },
     );
   }
 
   /**
-   * `refreshZone` for every time zone in use (the common index), then for each user whose own AI scores the news (their
-   * index, in their time zone); the common days frozen, without repeats.
+   * `refreshZone` for every time zone in use (the common index), then for each user with an index of their own (their AI
+   * scores the news, their stock news are limited, their watch lists have other coins: FIX-CRYPTOMOVE), in their time
+   * zone; the common days frozen, without repeats.
    */
   async refresh(now = Date.now()): Promise<{ finalized: string[] }> {
     const finalized = new Set<string>();
     for (const tz of await this.settings.timezones()) for (const d of (await this.refreshZone(tz, now)).finalized) finalized.add(d);
-    const own = new Set([...(this.ai ? await this.ai.scoringUsers() : []), ...(await usersWithStockScope(this.db))]);
+    const coins = await this.coinsOf().catch(() => new Map<number, string[]>());
+    const withCoins = [...coins.entries()].filter(([, c]) => ownCoins(c)).map(([id]) => id);
+    const own = new Set([...(this.ai ? await this.ai.scoringUsers() : []), ...(await usersWithStockScope(this.db)), ...withCoins]);
     for (const userId of own) {
       await this.refreshZone((await this.settings.forUser(userId)).timezone, now, userId);
     }
@@ -409,8 +482,7 @@ export class DailySentimentService {
   async refreshZone(tz: string, now = Date.now(), scope: IndexScope = null): Promise<{ today: DaySentiment; finalized: string[] }> {
     const todayKey = dayKey(now, tz);
     const finalized: string[] = [];
-    const tape = await this.tape();
-    const complete = this.settledWith(tape);
+    const { tape, settled: complete } = await this.tapeOf(scope);
     // Days before Sentiq started collecting only hold the few items the feeds still carried (backlog):
     // they would enter the history as if complete, so history starts on the first collection day. A user's own index
     // starts on the first day their AI scored: before it, theirs would be the common one again.
@@ -513,7 +585,7 @@ export class DailySentimentService {
     const state = await readJobData(this.db, DAILY_JOB, { indexVersion: 1 });
     if (state.indexVersion >= INDEX_VERSION) return false;
     // FD-MARKETMOVE: the history is rebuilt with the market's reaction; without the indices' data, on a later run.
-    if (!this.settledWith(await this.tape())) return false;
+    if (!(await this.tapeOf(null)).settled) return false;
     await this.recomputeHistory(now);
     await writeJobData(this.db, DAILY_JOB, { ...state, indexVersion: INDEX_VERSION });
     return true;

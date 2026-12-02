@@ -1,14 +1,15 @@
 // Stock market data (FD-SENTIQ §4, TD-SENTIQ §5): candles from Twelve Data (free key) or Nasdaq (no key),
 // quotes / search / earnings / market status from Nasdaq, and a local budget for Twelve Data's free plan.
-import { commodityName, FX_SYMBOL_RE, fxBase, fxOpen, fxQuote, type FxKind, fxAliases } from '../../shared/fx.ts';
 import type { Candle } from '../../shared/indicator/slingshot.ts';
 import { INDEX_TIMEFRAMES, isIndexId } from '../../shared/indices.ts';
 import { tfSeconds, type Timeframe } from '../../shared/time.ts';
 import type { Db } from '../db/database.ts';
 import { HttpError, httpRequest } from '../net/http.ts';
-import type { CnbcClient } from './cnbc.ts';
+import { CnbcClient, type CnbcQuote } from './cnbc.ts';
+import { aggregateSession, candleEnd, candleStart, cnbcCandles, EARLY_CLOSE, earlyCloseDay, extBaseInterval, extCandles, nyClock, nyToUtc, POST_END, PRE_START, REG_CLOSE, REG_OPEN, sessionsByRules, sessionsOf, withCnbcVolume, withExtended, withLivePrice } from './ext-hours.ts';
 import { type CboeClient, IndexData, sourceOf } from './indices.ts';
 import { MarketError, type CandlesResult } from './market.ts';
+import { withStreamed, type YahooStream } from './yahoo-stream.ts';
 
 export const STOCK_SYMBOL_RE = /^[A-Z][A-Z0-9.-]{0,9}$/;
 const NY = 'America/New_York';
@@ -99,6 +100,33 @@ export interface TdPlan {
   perDay: number | null;
 }
 
+/** FD-YAHOOLIVE: the bars (oldest first) of the last `count` candles of `tfMs`: from the end back to the first of them. */
+export function lastCandlesBars(bars: readonly Candle[], count: number, tfMs: number, sessionOf: (day: string) => { open: number; close: number }): Candle[] {
+  const starts = new Set<number>();
+  let i = bars.length;
+  while (i > 0) {
+    const t = candleStart((bars[i - 1] as Candle).t, tfMs, sessionOf);
+    if (!starts.has(t)) {
+      if (starts.size === count) break;
+      starts.add(t);
+    }
+    i--;
+  }
+  return bars.slice(i);
+}
+
+/** FD-YAHOOLIVE: the candles a chart's every-second read gives (the one forming, the one before it closing, one more). */
+export const LIVE_TAIL = 3;
+
+/** FIX-CHARTFAST: a chart's live price (CNBC, free) is read again after this long. */
+export const CHART_LIVE_MS = 4_500;
+/** FIX-CHARTFAST: a chart's Twelve Data candles, once a new closed one should have come, are read again after this long. */
+export const CHART_BAR_MS = 10_000;
+/** FIX-BOTWATCH: how often a bot waiting for a bar reads its candles, at most (the user: „la fiecare 5 secunde maxim”). */
+export const BOT_WATCH_MS = 5_000;
+/** FIX-BOTWATCH: a symbol's reads a minute, at most, while its bar is awaited. */
+export const BOT_READS_PER_MINUTE = 60_000 / BOT_WATCH_MS;
+
 /** The job that reads the plan (FD-TDPLAN). */
 export const TD_PLAN_JOB = 'twelvedata.plan';
 /** FD-KEYIDLE: while its user uses Sentiq, a key's plan is read again once older than this. */
@@ -143,7 +171,8 @@ export const BOT_RESERVE_WINDOW_MS = 15 * 60_000;
 export class CreditBudget {
   private minute: number[] = [];
   /** FIX-TDBOTS: the bots' reads of the last `BOT_RESERVE_WINDOW_MS` (one credit each), by what they read. */
-  private readonly botReads = new Map<string, number>();
+  /** FIX-TDBOTS: what the bots read (a symbol and timeframe, a price), when, and its reads a minute (FIX-BOTWATCH). */
+  private readonly botReads = new Map<string, { at: number; perMinute: number }>();
   private day = '';
   private used = 0;
   private readonly db: Db | null;
@@ -293,14 +322,27 @@ export class CreditBudget {
    */
   reserve(): number {
     const now = this.now();
-    for (const [k, at] of this.botReads) if (now - at >= BOT_RESERVE_WINDOW_MS) this.botReads.delete(k);
-    return Math.min(this.botReads.size, this.perMinute - Math.max(1, Math.ceil(this.perMinute / 4)));
+    let sum = 0;
+    for (const [k, r] of this.botReads) {
+      if (now - r.at >= BOT_RESERVE_WINDOW_MS) this.botReads.delete(k);
+      else sum += r.perMinute;
+    }
+    // FIX-BOTWATCH: a symbol a bot waits on reads up to every `BOT_WATCH_MS` (12 a minute), anything else once.
+    return Math.min(sum, this.botCap());
+  }
+
+  /** FIX-BOTWATCH: the most of a minute the bots may keep (the rest, a quarter at least, stays for the charts). */
+  botCap(): number {
+    return this.perMinute - Math.max(1, Math.ceil(this.perMinute / 4));
   }
 
   /** FIX-TDBOTS: a bot read `what` (a symbol and timeframe, or a price): it counts in the reserve for 15 minutes. */
-  noteBot(what: string): void {
+  noteBot(what: string, perMinute = 1): void {
+    const prev = this.botReads.get(what);
+    const now = this.now();
     this.botReads.delete(what);
-    this.botReads.set(what, this.now());
+    // The most it was read at lately (the watch's 12 a minute stay while its look reads the same once).
+    this.botReads.set(what, { at: now, perMinute: Math.max(perMinute, prev && now - prev.at < BOT_RESERVE_WINDOW_MS ? prev.perMinute : 0) });
     while (this.botReads.size > 500) this.botReads.delete(this.botReads.keys().next().value as string);
   }
 
@@ -379,6 +421,42 @@ export interface StockQuote {
   fetchedAt: number;
   /** An index's quote from a delayed source (Cboe, up to 15 minutes; FD-INDEXINTRA). */
   delayed?: boolean;
+  /**
+   * FD-EXTHOURS: which price `last` is (a share's, from CNBC): the regular session's, or the last one of the pre-market,
+   * the after-hours or the night, with its change from the session's close. Absent: Nasdaq's quote (or an index's).
+   */
+  session?: QuoteSession;
+}
+
+/** FD-EXTHOURS: the session a share's live price is from. */
+export type QuoteSession = 'pre' | 'regular' | 'post' | 'night';
+
+/** FD-EXTHOURS: CNBC writes a share class with a dot (BRK.B), never a hyphen. */
+export const cnbcSymbol = (sym: string): string => sym.replace(/-/g, '.');
+
+const CNBC_STATUS: Record<string, string> = { REG_MKT: 'Market Open', PRE_MKT: 'Pre-Market', POST_MKT: 'After-Hours' };
+const NASDAQ_STATUS: Record<MarketStatus['state'], string> = { open: 'Market Open', pre: 'Pre-Market', after: 'After-Hours', closed: 'Market Closed' };
+
+/**
+ * FD-EXTHOURS: a share's live quote from CNBC's: in the session its price and the day's change; outside it the last
+ * price of the hours outside (pre-market, after-hours, the night) and its change from the session's close, when there
+ * is one; otherwise the session's close. Null when CNBC does not know the symbol. `market`: the US market's state
+ * (Nasdaq), which names the status when known.
+ */
+export function cnbcStockQuote(sym: string, q: CnbcQuote, now: number, market: MarketStatus | null): StockQuote | null {
+  if (q.code !== 0 || q.last === null || !(q.last > 0)) return null;
+  const ext = q.status !== 'REG_MKT' ? q.ext : null;
+  const session: QuoteSession = !ext ? 'regular' : /PRE/i.test(ext.type) ? 'pre' : /POST|AFTER/i.test(ext.type) ? 'post' : 'night';
+  return {
+    symbol: sym,
+    name: q.name,
+    last: ext ? ext.last : q.last,
+    change: ext ? ext.change : q.change,
+    changePct: ext ? ext.changePct : q.changePct,
+    status: market ? NASDAQ_STATUS[market.state] : (CNBC_STATUS[q.status ?? ''] ?? 'Market Closed'),
+    fetchedAt: now,
+    session,
+  };
 }
 
 export interface StockSearchHit {
@@ -597,34 +675,6 @@ export class TwelveDataClient {
     return j;
   }
 
-  /** FD-FXCOMMODITIES: the forex pairs or the commodities Twelve Data has (reference data, one credit). */
-  async fxCatalog(kind: FxKind): Promise<FxEntry[]> {
-    const j = await this.get(kind === 'forex' ? '/forex_pairs' : '/commodities', {}, 1);
-    const rows = Array.isArray(j.data) ? (j.data as Record<string, unknown>[]) : [];
-    return rows
-      .map((r): FxEntry | null => {
-        const symbol = typeof r.symbol === 'string' ? r.symbol : '';
-        // Upper case only (FX_SYMBOL_RE): the silver gram's "XAGg/…" is left out.
-        if (!FX_SYMBOL_RE.test(symbol)) return null;
-        return kind === 'forex'
-          ? { symbol, name: [r.currency_base, r.currency_quote].filter((x) => typeof x === 'string' && x).join(' / ') || symbol, group: typeof r.currency_group === 'string' ? r.currency_group : '' }
-          : (typeof r.name === 'string' && fxEnglish.set(symbol, r.name),
-            { symbol, name: commodityName(symbol, typeof r.name === 'string' ? r.name : null), group: typeof r.category === 'string' ? r.category : '' });
-      })
-      .filter((x): x is FxEntry => x !== null);
-  }
-
-  /** FD-FXCOMMODITIES: a pair's or a commodity's price now and its day's change (one credit). */
-  async fxQuote(sym: string, who: TdWho = 'app'): Promise<{ last: number | null; change: number | null; changePct: number | null; open: boolean | null }> {
-    const j = await this.get('/quote', { symbol: sym }, 1, undefined, who);
-    return {
-      last: nasdaqNumber(j.close),
-      change: nasdaqNumber(j.change),
-      changePct: nasdaqNumber(j.percent_change),
-      open: typeof j.is_market_open === 'boolean' ? j.is_market_open : null,
-    };
-  }
-
   /** FIX-LOGOBACKUP: the address of a company's logo picture (one credit); null when Twelve Data gives none. */
   async logo(sym: string): Promise<string | null> {
     const j = await this.get('/logo', { symbol: sym }, 1);
@@ -697,44 +747,6 @@ interface TdAccount {
   budget: CreditBudget;
 }
 
-/** FD-FXCOMMODITIES: a forex pair or a commodity of Twelve Data's lists. */
-/** FD-FXCOMMODITIES: a commodity's own name at Twelve Data (English), searched beside the Romanian one. */
-const fxEnglish = new Map<string, string>();
-
-export interface FxEntry {
-  /** Twelve Data's symbol ("EUR/USD", "XAU/USD", "HG1"). */
-  symbol: string;
-  /** „Euro / US Dollar”; a commodity's in Romanian („Aur”). */
-  name: string;
-  /** Major / Minor / Exotic / Exotic-Cross; a commodity's category (Precious Metal…). */
-  group: string;
-}
-
-/** FD-FXCOMMODITIES: a pair's or a commodity's quote (Twelve Data). */
-export interface FxQuote {
-  symbol: string;
-  last: number | null;
-  change: number | null;
-  changePct: number | null;
-  /** The 24/5 week's state now. */
-  open: boolean;
-  fetchedAt: number;
-}
-
-const FX_GROUP_RANK: Record<string, number> = { Major: 0, Minor: 1, Exotic: 2, 'Exotic-Cross': 3 };
-/** The commodities most followed first (gold, silver, oil…), those in USD before their other currencies. */
-const COMMODITY_ORDER = ['XAU', 'XAG', 'WTI', 'XBR', 'XPT', 'XPD', 'HG1', 'URALS', 'GAU'];
-const fxRank = (kind: FxKind, r: FxEntry): number => {
-  if (kind === 'forex') return FX_GROUP_RANK[r.group] ?? 9;
-  const i = COMMODITY_ORDER.indexOf(fxBase(r.symbol));
-  return (i < 0 ? COMMODITY_ORDER.length : i) * 2 + (fxQuote(r.symbol) === 'USD' ? 0 : 1);
-};
-/** Twelve Data's lists, the same for everyone: read once a day. */
-const fxCatalogs = new Map<FxKind, { at: number; rows: FxEntry[] }>();
-
-/** FD-FXCOMMODITIES: the forex and commodities week as a market state (no source to ask: its hours are known). */
-const fxStatus = (now: number): MarketStatus => (fxOpen(now) ? { state: 'open', label: 'Deschis (24/5)', opensAt: null, closesAt: null, fetchedAt: now } : { state: 'closed', label: 'Închis (weekend)', opensAt: null, closesAt: null, fetchedAt: now });
-
 interface CacheEntry {
   candles: Candle[];
   fetchedAt: number;
@@ -751,6 +763,8 @@ const dayKey = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const SOURCE_NAME: Record<string, string> = { twelvedata: 'Twelve Data', nasdaq: 'Nasdaq', cboe: 'Cboe', cnbc: 'CNBC' };
 /** FIX-TDBOTS: candle series kept in memory (each user's Twelve Data ones, Nasdaq's, the indices'). */
 const CANDLE_CACHE_MAX = 400;
+/** FD-VWAPSIG: how long a share's session bars (CNBC) are kept: under the Today page's minute. */
+export const SESSION_BARS_MS = 50_000;
 
 /** Known to be outside the regular session (an unknown state counts as open: the short TTL then applies). */
 const outsideSession = (status: MarketStatus | null): boolean => status !== null && status.state !== 'open';
@@ -795,14 +809,28 @@ export class StockData {
   /** US indices (FD-INDICES): an id with "^" in front is served from here. */
   readonly indices: IndexData;
   private readonly cache = new Map<string, CacheEntry>();
-  /** FD-FXCOMMODITIES: the pairs' and commodities' quotes, by user and symbol. */
-  private readonly fxQuotes = new Map<string, FxQuote>();
   /** FIX-STOCKLIVE: each user's live price of a share (one credit), kept 25 s. */
   private readonly livePrices = new Map<string, { price: number; at: number }>();
   /** FIX-STOCKLIVE: the candles Twelve Data has not published yet, built from the live prices read, by the cache key. */
   private readonly liveBars = new Map<string, Candle[]>();
+  /** FD-YAHOOLIVE: Yahoo's price stream (the server's; none in the tests): a chart's minutes CNBC has not published. */
+  private readonly yahoo: YahooStream | null;
+  /** FD-YAHOOLIVE: whether each user has a key, for the every-second read. */
+  private readonly keyKept = new Map<number, { has: boolean; at: number }>();
+  /** FD-CNBCBARS: by share, the minutes CNBC has not published yet, from the live price (a chart's reads). */
+  private readonly liveMinutes = new Map<string, Candle[]>();
   private readonly inflight = new Map<string, Promise<CandlesResult>>();
   private readonly quotes = new Map<string, StockQuote>();
+  /** FD-EXTHOURS: shares' quotes and bars outside the session (CNBC, free). */
+  private readonly cnbc: CnbcClient;
+  /** FD-EXTHOURS: CNBC's bars of a share by symbol and interval: every hour of the days read, kept and topped up. */
+  private readonly extBars = new Map<string, { fromDay: string; bars: Candle[]; fetchedAt: number }>();
+  /** FD-EXTHOURS: when CNBC last failed for a symbol and interval (asked again after a minute). */
+  private readonly extFailed = new Map<string, number>();
+  /** FD-VWAPSIG: each share's 1-minute regular bars of its last two sessions (CNBC), for everyone, and when they were read. */
+  private readonly sessionCache = new Map<string, { bars: Candle[]; at: number }>();
+  private readonly sessionInflight = new Map<string, Promise<Candle[]>>();
+  private readonly extInflight = new Map<string, Promise<Candle[] | null>>();
   private readonly sparks = new Map<string, { symbol: string; closes: number[]; fetchedAt: number }>();
   private readonly accounts = new Map<number, TdAccount>();
   private status: MarketStatus | null = null;
@@ -812,13 +840,15 @@ export class StockData {
   private readonly fixedBudget: CreditBudget | null;
 
   /** `key`: a user's Twelve Data key; `budget`: one budget for every user (tests), else each user's own. */
-  constructor(opts: { db?: Db | null; key: (userId: number) => Promise<string | null>; now?: () => number; nasdaq?: NasdaqClient; budget?: CreditBudget; cboe?: CboeClient; cnbc?: CnbcClient }) {
+  constructor(opts: { db?: Db | null; key: (userId: number) => Promise<string | null>; now?: () => number; nasdaq?: NasdaqClient; budget?: CreditBudget; cboe?: CboeClient; cnbc?: CnbcClient; yahoo?: YahooStream | null }) {
     this.db = opts.db ?? null;
+    this.yahoo = opts.yahoo ?? null;
     this.now = opts.now ?? Date.now;
     this.fixedBudget = opts.budget ?? null;
     this.nasdaq = opts.nasdaq ?? new NasdaqClient();
     this.key = opts.key;
-    this.indices = new IndexData({ nasdaq: this.nasdaq, cboe: opts.cboe, cnbc: opts.cnbc, now: this.now, status: () => this.confirmedStatus() });
+    this.cnbc = opts.cnbc ?? new CnbcClient();
+    this.indices = new IndexData({ nasdaq: this.nasdaq, cboe: opts.cboe, cnbc: this.cnbc, now: this.now, status: () => this.confirmedStatus() });
   }
 
   private account(userId: number): TdAccount {
@@ -926,101 +956,17 @@ export class StockData {
    * How long candles stay fresh: shorter for short timeframes; read outside the session, until it opens again (the
    * state is re-read every 5 minutes, so the first bars of a new session come at most that late).
    */
-  private fresh(tf: Timeframe, entry: CacheEntry, status: MarketStatus | null, now: number): boolean {
+  private fresh(tf: Timeframe, entry: CacheEntry, status: MarketStatus | null, now: number, maxAge?: number): boolean {
     // FIX-STOCKLIVE: Twelve Data publishes a candle once it has closed (about a minute late): its candles kept a minute,
-    // the forming one built from the live price (`liveCandles`), read every 30 s.
+    // the forming one built from the live price (`liveCandles`), read every 30 s. FIX-BOTWATCH, FIX-CHARTFAST: shorter
+    // when asked (a bot waiting for a bar, a chart), never while the market is closed (nothing new comes).
     const base = tfSeconds(tf) <= 3600 ? 60_000 : tfSeconds(tf) <= 4 * 3600 ? 5 * 60_000 : 15 * 60_000;
-    if (now - entry.fetchedAt < base) return true;
+    if (now - entry.fetchedAt < Math.min(base, maxAge ?? base)) return true;
     return entry.closedAt && outsideSession(status);
   }
 
-  /** A share's candles for the user: from Twelve Data with their key (their credits, their cache), else Nasdaq's daily. */
-  /** `live` (FIX-STOCKLIVE, the chart only): with the candles Twelve Data has not published, from the live price. */
-  /** FD-FXCOMMODITIES: Twelve Data's forex pairs or commodities (read with the user's key, once a day for everyone). */
-  async fxCatalog(userId: number, kind: FxKind): Promise<FxEntry[]> {
-    const now = this.now();
-    const kept = fxCatalogs.get(kind);
-    if (kept && now - kept.at < 24 * 3600_000) return kept.rows;
-    if (!(await this.hasKey(userId))) return kept?.rows ?? [];
-    try {
-      const rows = await this.td(userId).fxCatalog(kind);
-      if (rows.length) fxCatalogs.set(kind, { at: now, rows });
-      return rows.length ? rows : (kept?.rows ?? []);
-    } catch (err) {
-      if (kept) return kept.rows;
-      throw err;
-    }
-  }
-
-  /**
-   * FD-FXCOMMODITIES: the pairs or commodities matching what was typed (the symbol with or without "/", the names);
-   * the majors first, then by symbol. Without a key: none (the categories are hidden).
-   */
-  async fxSearch(userId: number, kind: FxKind, q: string, limit = 40): Promise<FxEntry[]> {
-    if (!(await this.hasKey(userId))) return [];
-    const rows = await this.fxCatalog(userId, kind);
-    const t = q.trim().toLowerCase();
-    const flat = t.replace(/[\s/]/g, '');
-    const starts = (r: FxEntry) => r.symbol.toLowerCase().replace('/', '').startsWith(flat);
-    // The user: „de ce nu există crude oil în mărfuri?”: a commodity is found by its Romanian name, Twelve Data's English
-    // one („Crude Oil WTI Spot”) and its aliases („crude oil”, „gold”).
-    const hit = (r: FxEntry) =>
-      !t ||
-      starts(r) ||
-      r.symbol.toLowerCase().includes(t) ||
-      r.name.toLowerCase().includes(t) ||
-      (fxEnglish.get(r.symbol) ?? '').toLowerCase().includes(t) ||
-      (kind === 'commodity' && fxAliases(kind, r.symbol).some((a) => a.toLowerCase().includes(t)));
-    const rank = (r: FxEntry) => fxRank(kind, r);
-    return rows
-      .filter(hit)
-      .sort((a, b) => Number(!starts(a)) - Number(!starts(b)) || rank(a) - rank(b) || a.symbol.localeCompare(b.symbol))
-      .slice(0, limit);
-  }
-
-  /** FD-FXCOMMODITIES: one of Twelve Data's pairs or commodities (its exact symbol), else null. */
-  async fxEntry(userId: number, kind: FxKind, symbol: string): Promise<FxEntry | null> {
-    return (await this.fxCatalog(userId, kind)).find((r) => r.symbol === symbol) ?? null;
-  }
-
-  /** FD-FXCOMMODITIES: a pair's or a commodity's candles: Twelve Data only (the user's key), the 24/5 week. */
-  async fxCandles(symbol: string, tf: Timeframe, count: number, userId: number, live = false, who: TdWho = 'app'): Promise<CandlesResult> {
-    if (!(await this.hasKey(userId))) throw new MarketError('UNSUPPORTED_TIMEFRAME', `Forex și mărfurile cer cheia ta Twelve Data (${TD_KEY_PLACE})`);
-    if (TD_INTERVALS[tf] === undefined) throw new MarketError('UNSUPPORTED_TIMEFRAME', `Timeframe-ul ${tf} nu există la Twelve Data (alege 1m, 5m, 15m, 30m, 1h, 2h, 4h, 1d sau 1w)`);
-    const key = `fx|${userId}|${symbol}|${tf}`;
-    // FIX-TDBOTS: a bot's read counts in the bots' reserve and never waits on another's (that one may be refused).
-    if (who === 'bot') this.budget(userId).noteBot(`${symbol}|${tf}`);
-    const flight = `${live ? `${key}|live` : key}${who === 'bot' ? '|bot' : ''}`;
-    const pending = this.inflight.get(flight);
-    if (pending) return pending;
-    const p = this.load(symbol, tf, count, key, 'fx', userId, live, who).finally(() => this.inflight.delete(flight));
-    this.inflight.set(flight, p);
-    return p;
-  }
-
-  /**
-   * FD-FXCOMMODITIES: a pair's or a commodity's quote, kept a minute per user (a credit each); `maxAge` shorter for a
-   * bot's look (25 s, as a share's, the user's choice).
-   */
-  async fxQuote(userId: number, symbol: string, maxAge = 60_000, who: TdWho = 'app'): Promise<FxQuote> {
-    const now = this.now();
-    const k = `${userId}|fxq|${symbol}`;
-    if (who === 'bot') this.budget(userId).noteBot(`${symbol}|quote`);
-    const kept = this.fxQuotes.get(k);
-    if (kept && now - kept.fetchedAt < maxAge) return kept;
-    try {
-      const q = await this.td(userId).fxQuote(symbol, who);
-      const out: FxQuote = { symbol, last: q.last, change: q.change, changePct: q.changePct, open: q.open ?? fxOpen(now), fetchedAt: now };
-      this.fxQuotes.set(k, out);
-      while (this.fxQuotes.size > 500) this.fxQuotes.delete(this.fxQuotes.keys().next().value as string);
-      return out;
-    } catch (err) {
-      if (kept) return kept;
-      throw err;
-    }
-  }
-
-  async candles(symbol: string, tf: Timeframe, count: number, userId: number, live = false, who: TdWho = 'app'): Promise<CandlesResult> {
+  /** `maxAge` (FIX-BOTWATCH, a bot's watch): the kept candles of Twelve Data at most this old while its market trades. */
+  async candles(symbol: string, tf: Timeframe, count: number, userId: number, live = false, who: TdWho = 'app', maxAge?: number): Promise<CandlesResult> {
     const sym = symbol.toUpperCase();
     if (isIndexId(sym)) return this.indexCandles(sym, tf, count);
     if (!STOCK_SYMBOL_RE.test(sym)) throw new MarketError('UNKNOWN_SYMBOL', `Simbol invalid: ${symbol}`);
@@ -1036,17 +982,183 @@ export class StockData {
     }
     // Twelve Data's candles are the user's (bought with their key); Nasdaq's are everyone's.
     const key = useTd ? `td|${userId}|${sym}|${tf}` : `nq|${sym}|${tf}`;
+    // FD-CNBCBARS: a share's intraday candles from CNBC (everyone's, free); Twelve Data's only when CNBC has none.
+    if (useTd && tfSeconds(tf) < 86_400) {
+      const flight = `cn|${sym}|${tf}|${count}${live ? '|live' : ''}${who === 'bot' ? '|bot' : ''}`;
+      const pending = this.inflight.get(flight);
+      if (pending) return pending;
+      const p = this.cnbcIntraday(sym, tf, count, live, maxAge)
+        .then(async (r) => {
+          if ('ok' in r) return r.ok;
+          try {
+            return await this.tdCandles(sym, tf, count, key, userId, live, who, maxAge);
+          } catch (err) {
+            // Twelve Data refuses too: CNBC's candles read before, with a note.
+            if (r.kept) return r.kept;
+            throw err;
+          }
+        })
+        .catch((err: unknown) => this.withSuggestions(sym, err, userId))
+        .finally(() => this.inflight.delete(flight));
+      this.inflight.set(flight, p);
+      return p;
+    }
     // FIX-TDBOTS: a bot's read counts in the bots' reserve and never waits on another's (that one may be refused).
-    if (useTd && who === 'bot') this.budget(userId).noteBot(`${sym}|${tf}`);
+    if (useTd && who === 'bot') this.budget(userId).noteBot(`${sym}|${tf}`, maxAge !== undefined ? BOT_READS_PER_MINUTE : 1);
     // A chart's read (with the candles built from the live price) apart from a bot's or the scanner's.
     const flight = `${live ? `${key}|live` : key}${who === 'bot' ? '|bot' : ''}`;
     const pending = this.inflight.get(flight);
     if (pending) return pending;
-    const p = this.load(sym, tf, count, key, useTd ? 'td' : 'nq', userId, live, who)
+    const p = this.load(sym, tf, count, key, useTd ? 'td' : 'nq', userId, live, who, maxAge)
       .catch((err: unknown) => this.withSuggestions(sym, err, userId))
       .finally(() => this.inflight.delete(flight));
     this.inflight.set(flight, p);
     return p;
+  }
+
+  /**
+   * FD-YAHOOLIVE: a share chart's last `LIVE_TAIL` candles, asked every second: CNBC's kept bars and Yahoo's minutes only.
+   * Never Twelve Data's (a credit a second): CNBC without the share or down, its candles read before, else an error (the
+   * chart keeps its own until the next full read).
+   */
+  async liveTail(symbol: string, tf: Timeframe, userId: number): Promise<CandlesResult> {
+    const sym = symbol.toUpperCase();
+    if (!STOCK_SYMBOL_RE.test(sym) || isIndexId(sym)) throw new MarketError('UNKNOWN_SYMBOL', `Simbol invalid: ${symbol}`);
+    if (!((await this.hasKeyKept(userId)) && TD_INTERVALS[tf] !== undefined && tfSeconds(tf) < 86_400)) throw new MarketError('UNSUPPORTED_TIMEFRAME', `Timeframe-ul ${tf} nu are actualizare la secundă`);
+    const flight = `live|${sym}|${tf}`;
+    const pending = this.inflight.get(flight);
+    if (pending) return pending;
+    const p = this.cnbcIntraday(sym, tf, LIVE_TAIL, true)
+      .then((r) => {
+        if ('ok' in r) return r.ok;
+        if (r.kept) return r.kept;
+        throw new MarketError('EXCHANGE_ERROR', 'CNBC nu răspunde');
+      })
+      .finally(() => this.inflight.delete(flight));
+    this.inflight.set(flight, p);
+    return p;
+  }
+
+  /** FD-YAHOOLIVE: whether a user has a key, kept a minute (asked every second: no database read each time). */
+  private async hasKeyKept(userId: number): Promise<boolean> {
+    const now = this.now();
+    const kept = this.keyKept.get(userId);
+    if (kept && now - kept.at < 60_000) return kept.has;
+    const has = await this.hasKey(userId);
+    this.keyKept.set(userId, { has, at: now });
+    while (this.keyKept.size > 500) this.keyKept.delete(this.keyKept.keys().next().value as number);
+    return has;
+  }
+
+  /** FD-YAHOOLIVE: Yahoo's stream closed (the server's end). */
+  stopLive(): void {
+    this.yahoo?.stop();
+  }
+
+  /** FD-CNBCBARS: Twelve Data's intraday candles of a share, when CNBC has none (FIX-TDBOTS: a bot's in its reserve). */
+  private tdCandles(sym: string, tf: Timeframe, count: number, key: string, userId: number, live: boolean, who: TdWho, maxAge?: number): Promise<CandlesResult> {
+    if (who === 'bot') this.budget(userId).noteBot(`${sym}|${tf}`, maxAge !== undefined ? BOT_READS_PER_MINUTE : 1);
+    return this.load(sym, tf, count, key, 'td', userId, live, who, maxAge);
+  }
+
+  /**
+   * FD-CNBCBARS (2 Dec 2026, the user: „da, fă așa”, after Twelve Data sent CRWV's 1-minute candles 5 minutes apart and
+   * its real-time volume is about 5% of the market's, FIX-TDVOLUME): a share's intraday candles from CNBC's bars, the
+   * whole market's, as TradingView's, for everyone (no credits).
+   *
+   * - The days before today from the timeframe's bars (`extBaseInterval`: 1, 5 or 30 minutes; CNBC keeps about 100
+   *   days), today's from its 1-minute bars read past CNBC's cache: a 5- or 30-minute bar of today would be the running
+   *   one, a snapshot of it. Enough days for `count` candles (the illiquid's minutes without trades: half more).
+   * - A chart (`live`): the minutes CNBC has not published yet (it publishes one 9–39 s after it ends) from the live
+   *   price, CNBC's, read every `CHART_LIVE_MS`; the bars read again after `CHART_BAR_MS`. A bot's: those of the bars only,
+   *   read again after `maxAge` (a bar awaited).
+   * - A candle is closed once CNBC has the bar of its last minute (or a later one), or a minute after its end (a minute
+   *   without trades has no bar): a bot never takes a candle CNBC has not finished.
+   * - CNBC without the share, or not answering: `{ kept }`, its candles read before (with a note) if any, for Twelve
+   *   Data's to be tried first.
+   */
+  private async cnbcIntraday(sym: string, tf: Timeframe, count: number, live: boolean, maxAge?: number): Promise<{ ok: CandlesResult } | { kept: CandlesResult | null }> {
+    const now = this.now();
+    const status = await this.confirmedStatus().catch(() => null);
+    const tfMs = tfSeconds(tf) * 1000;
+    const tfMin = tfMs / 60_000;
+    const today = nyClock(now).day;
+    const perDay = Math.ceil((REG_OPEN - PRE_START) / tfMin) + Math.ceil((REG_CLOSE - REG_OPEN) / tfMin) + Math.ceil((POST_END - REG_CLOSE) / tfMin);
+    const days = Math.min(120, Math.ceil(((count * 1.5) / perDay) * (7 / 5)) + 4);
+    const fromDay = nyClock(now - days * 86_400_000).day;
+    const interval = extBaseInterval(tfMs);
+    const closed = status?.state === 'closed';
+    const base = closed ? 15 * 60_000 : 30_000;
+    // While the market is closed nothing new comes: 15 minutes for all.
+    const age = closed ? base : (maxAge ?? (live ? CHART_BAR_MS : base));
+    const minutes = await this.extBarsFor(sym, '1M', interval === '1M' ? fromDay : today, status, now, Math.min(base, age));
+    const history = interval === '1M' ? [] : await this.extBarsFor(sym, interval, fromDay, status, now, 15 * 60_000);
+    const failing = this.extFailed.has(`${sym}|1M`) || (interval !== '1M' && this.extFailed.has(`${sym}|${interval}`));
+    const mins = (minutes ?? []).filter((b) => interval === '1M' || nyClock(b.t).day === today);
+    const bars = interval === '1M' ? mins : [...(history ?? []).filter((b) => nyClock(b.t).day < today), ...mins];
+    if (!bars.length) return { kept: null };
+    // Today's session from the market's state (an early close says so), the days before by the NYSE's rules.
+    const sameDay = (t: number | null) => t !== null && nyClock(t).day === today;
+    const session = { open: status && sameDay(status.opensAt) ? nyClock(status.opensAt as number).min : REG_OPEN, close: status && sameDay(status.closesAt) ? nyClock(status.closesAt as number).min : earlyCloseDay(today) ? EARLY_CLOSE : REG_CLOSE };
+    const sessionOf = sessionsByRules({ day: today, session });
+    const lastMinute = mins.at(-1)?.t ?? Number.NEGATIVE_INFINITY;
+    // FD-YAHOOLIVE: a chart's minutes CNBC has not published, Yahoo's (about one price a second, with the volume); while
+    // Yahoo has none (its stream down, a share without trades since), CNBC's price every `CHART_LIVE_MS`.
+    if (live) this.yahoo?.want(sym);
+    // Only while a part of the day trades (04:00–20:00, the market not closed), as the CNBC price's minutes.
+    const trading = status?.state !== 'closed';
+    const streamed =
+      live && !failing && trading
+        ? (this.yahoo?.minutes(sym, lastMinute) ?? []).filter((b) => {
+            const m = nyClock(b.t).min;
+            return m >= PRE_START && m < POST_END;
+          })
+        : [];
+    const fromPrice = !live || failing ? [] : await this.liveMinuteBars(sym, now, lastMinute, (bars.at(-1) as Candle).c, status, session);
+    const own = withStreamed(fromPrice, streamed);
+    // Only the bars of the last `count` candles put together (the chart's every-second read wants three, not thousands).
+    const candles = cnbcCandles([...lastCandlesBars(bars, count, tfMs, sessionOf), ...own], tfMs, sessionOf).slice(-count);
+    const covered = lastMinute + 60_000;
+    let lastClosedIndex = candles.length - 1;
+    while (lastClosedIndex >= 0) {
+      const end = candleEnd((candles[lastClosedIndex] as Candle).t, tfMs, sessionOf);
+      if (end <= covered || now >= end + 60_000) break;
+      lastClosedIndex--;
+    }
+    const lastPrice = candles.at(-1)?.c ?? 1;
+    const result: CandlesResult = { exchange: 'cnbc', symbol: sym, tf, candles, pricePrecision: lastPrice < 1 ? 4 : 2, lastClosedIndex, fetchedAt: now };
+    return failing ? { kept: { ...result, notice: 'CNBC nu răspunde: lumânările noi lipsesc.' } } : { ok: result };
+  }
+
+  /**
+   * FD-CNBCBARS: the chart's minutes after CNBC's last bar (`after`), from the live price while its part of the day
+   * trades (the pre-market's, the session's or the after-hours' price, the market's state agreeing): the minute
+   * running grows (high, low, close), a new one opens at the close before it; volume none until CNBC's bar replaces it.
+   */
+  private async liveMinuteBars(sym: string, now: number, after: number, prevClose: number, status: MarketStatus | null, session: { open: number; close: number }): Promise<Candle[]> {
+    let list = (this.liveMinutes.get(sym) ?? []).filter((b) => b.t > after && b.t <= now);
+    const m = nyClock(now).min;
+    const part = m >= PRE_START && m < session.open ? 'pre' : m >= session.open && m < session.close ? 'regular' : m >= session.close && m < POST_END ? 'post' : null;
+    const state = part === 'pre' ? 'pre' : part === 'regular' ? 'open' : part === 'post' ? 'after' : null;
+    if (part && status?.state === state) {
+      const q = await this.quote(sym, CHART_LIVE_MS).catch(() => null);
+      const price = q && q.session === part && q.last !== null && q.last > 0 ? q.last : null;
+      const t = Math.floor(now / 60_000) * 60_000;
+      if (price !== null && t > after) {
+        const at = list.findIndex((b) => b.t === t);
+        if (at >= 0) {
+          const b = list[at] as Candle;
+          list[at] = { ...b, h: Math.max(b.h, price), l: Math.min(b.l, price), c: price };
+        } else {
+          const open = list.at(-1)?.c ?? prevClose;
+          list = [...list, { t, o: open, h: Math.max(open, price), l: Math.min(open, price), c: price, v: 0 }];
+        }
+      }
+    }
+    this.liveMinutes.delete(sym);
+    this.liveMinutes.set(sym, list);
+    while (this.liveMinutes.size > 200) this.liveMinutes.delete(this.liveMinutes.keys().next().value as string);
+    return list;
   }
 
   /** An index's candles (FD-INDICES, FD-INDEXINTRA): daily / weekly from its daily history, intraday from CNBC. */
@@ -1077,20 +1189,24 @@ export class StockData {
     throw new MarketError('UNKNOWN_SYMBOL', `${err.message}; încearcă ${suggestions.join(', ')}`, suggestions);
   }
 
-  private async load(sym: string, tf: Timeframe, count: number, key: string, mode: 'td' | 'nq' | 'ix' | 'fx', userId: number | null, live = false, who: TdWho = 'app'): Promise<CandlesResult> {
+  private async load(sym: string, tf: Timeframe, count: number, key: string, mode: 'td' | 'nq' | 'ix', userId: number | null, live = false, who: TdWho = 'app', maxAge?: number): Promise<CandlesResult> {
     const now = this.now();
     const cached = this.cache.get(key);
     // A state Nasdaq could not confirm for a while is not trusted (a Friday "closed" must not freeze Monday's chart).
-    // FD-FXCOMMODITIES: forex and commodities keep their own week (24/5), not the US stock market's hours.
-    const status = mode === 'fx' ? fxStatus(now) : await this.confirmedStatus();
+    const status = await this.confirmedStatus();
     let entry: CacheEntry;
     let notice: string | undefined;
-    if (cached && cached.count >= count && this.fresh(tf, cached, status, now)) {
+    // FIX-CHARTFAST (the user: „vreau ca charturile să se actualizeze cât mai repede posibil”): a chart's Twelve Data
+    // candles read again at most `CHART_BAR_MS` after a new one should have come (a closed bar it does not have yet).
+    const lastT = cached?.candles.at(-1)?.t;
+    const due = lastT !== undefined && now >= lastT + 2 * tfSeconds(tf) * 1000;
+    const age = maxAge ?? (live && due && mode === 'td' ? CHART_BAR_MS : undefined);
+    if (cached && cached.count >= count && this.fresh(tf, cached, status, now, age)) {
       entry = cached;
     } else {
       try {
-        if ((mode === 'td' || mode === 'fx') && userId !== null) {
-          const r = await this.td(userId).timeSeries(sym, TD_INTERVALS[tf] as string, count, mode === 'fx' ? 'UTC' : undefined, who);
+        if (mode === 'td' && userId !== null) {
+          const r = await this.td(userId).timeSeries(sym, TD_INTERVALS[tf] as string, count, undefined, who);
           entry = { candles: r.candles, fetchedAt: now, count, exchange: 'twelvedata', closedAt: outsideSession(status) };
         } else if (mode === 'ix') {
           // Daily and weekly from the index's daily history; intraday from CNBC (FD-INDEXINTRA).
@@ -1127,16 +1243,24 @@ export class StockData {
       }
     }
     // FIX-STOCKLIVE: intraday, while the session trades: the candles Twelve Data has not given yet, from the live price.
-    const built = live && (mode === 'td' || mode === 'fx') && userId !== null && tfSeconds(tf) < 86_400 && !outsideSession(status) ? await this.liveCandles(key, sym, tf, entry.candles, userId, now) : null;
+    const built = live && mode === 'td' && userId !== null && tfSeconds(tf) < 86_400 && !outsideSession(status) ? await this.liveCandles(key, sym, tf, entry.candles, userId, now) : null;
     // A forming candle Twelve Data gives (5m and up: it updates it with each minute closed) follows the live price too.
     const own = built?.forming ? [...entry.candles.slice(0, -1), built.forming] : entry.candles;
-    const candles = [...own, ...(built?.bars ?? [])].slice(-count);
+    let all = [...own, ...(built?.bars ?? [])];
     const tfMs = tfSeconds(tf) * 1000;
+    // FD-EXTHOURS: a share's intraday candles with the pre-market and after-hours ones (CNBC), always.
+    if (mode === 'td' && tfSeconds(tf) < 86_400 && all.length > 0) {
+      const ext = await this.extendedCandles(sym, tfMs, all, status, now, live);
+      all = ext.candles;
+      if (ext.notice && !notice) notice = ext.notice;
+    }
+    const candles = all.slice(-count);
+    // A candle is closed once its time has passed or a later one has begun (FD-EXTHOURS: a session's last candle ends
+    // at the session's edge: 09:00–09:30, 15:30–16:00 on 1h).
     let lastClosedIndex = candles.length - 1;
-    while (lastClosedIndex >= 0 && (candles[lastClosedIndex] as Candle).t + tfMs > now) lastClosedIndex--;
+    if (lastClosedIndex >= 0 && (candles[lastClosedIndex] as Candle).t + tfMs > now) lastClosedIndex--;
     const lastPrice = candles.at(-1)?.c ?? 1;
-    // FD-FXCOMMODITIES: a pair or a commodity under 10 with four decimals (1,0971), as in the lists and on Today.
-    const pricePrecision = mode === 'fx' ? (lastPrice < 10 ? 4 : 2) : lastPrice < 1 ? 4 : 2;
+    const pricePrecision = lastPrice < 1 ? 4 : 2;
     return { exchange: entry.exchange, symbol: sym, tf, candles, pricePrecision, lastClosedIndex, fetchedAt: entry.fetchedAt, ...(notice ? { notice } : {}) };
   }
 
@@ -1175,6 +1299,156 @@ export class StockData {
     return { forming: null, bars };
   }
 
+  /**
+   * FD-EXTHOURS: a share's candles (Twelve Data's, the regular session) with those outside the session between them,
+   * made from CNBC's bars from the first candle's day on (CNBC keeps about 100 days). `live` (the chart): outside the
+   * session, the candle forming follows the live price (CNBC's quote). CNBC down: the bars read before; none read: the
+   * session's candles and a note. FIX-TDVOLUME: the session's candles with CNBC's volume (`withCnbcVolume`); CNBC down
+   * while the session trades: a note (the newest candles have no volume until it answers).
+   */
+  private async extendedCandles(sym: string, tfMs: number, regular: Candle[], status: MarketStatus | null, now: number, live: boolean): Promise<{ candles: Candle[]; notice?: string }> {
+    const first = regular[0] as Candle;
+    const today = nyClock(now).day;
+    const sameDay = (t: number | null) => t !== null && nyClock(t).day === today;
+    // Today's session from the market's state (an early close says so), else 09:30–16:00.
+    const session = { open: status && sameDay(status.opensAt) ? nyClock(status.opensAt as number).min : REG_OPEN, close: status && sameDay(status.closesAt) ? nyClock(status.closesAt as number).min : REG_CLOSE };
+    const sessionOf = sessionsOf(regular, { day: today, session });
+    const interval = extBaseInterval(tfMs);
+    const bars = await this.extBarsFor(sym, interval, nyClock(first.t).day, status, now);
+    if (!bars) return { candles: regular, notice: 'CNBC nu răspunde: lipsesc orele extinse.' };
+    let candles = withExtended(withCnbcVolume(regular, bars, tfMs, sessionOf), extCandles(bars, tfMs, sessionOf, first.t));
+    // FIX-TDVOLUME: its last read failed (those before kept): the session's newest candles have no volume yet.
+    const notice = status?.state === 'open' && this.extFailed.has(`${sym}|${interval}`) ? 'CNBC nu răspunde: volumul lumânărilor noi lipsește.' : undefined;
+    // In the pre-market or the after-hours only (never a weekend's or a holiday's), with a price of that very session
+    // (at 04:01 the last one may still be Friday's after-hours: no candle from it).
+    const want = status?.state === 'pre' ? 'pre' : status?.state === 'after' ? 'post' : null;
+    // …and while that session lasts by the clock (the state is read every 5 minutes: at 20:03 it may still say "after").
+    const m = nyClock(now).min;
+    const inside = want === 'pre' ? m >= PRE_START && m < session.open : want === 'post' ? m >= session.close && m < POST_END : false;
+    if (live && want && inside) {
+      const q = await this.quote(sym, 25_000).catch(() => null);
+      if (q && q.session === want && q.last !== null) candles = withLivePrice(candles, q.last, now, tfMs, sessionOf);
+    }
+    return { candles, ...(notice ? { notice } : {}) };
+  }
+
+  /**
+   * FD-EXTHOURS: CNBC's bars of a share (every hour), by interval, from a day on: the days before kept, today's read
+   * again every 30 s while the market trades (FIX-TDVOLUME: in the session too, its volume is the candles'), each 15
+   * minutes while it is closed. CNBC down: those kept (a new try after a minute); null without any.
+   */
+  /**
+   * FIX-EXTSCORE: a share's (an ETF's) 30-minute bars with the pre-market and the after-hours (CNBC), from a day on; none
+   * when CNBC is down and nothing was read before.
+   */
+  async extendedBars(sym: string, fromDay: string, now = Date.now()): Promise<Candle[]> {
+    return (await this.extBarsFor(sym, '30M', fromDay, null, now)) ?? [];
+  }
+
+  private async extBarsFor(sym: string, interval: '1M' | '5M' | '30M', fromDay: string, status: MarketStatus | null, now: number, ttlMs?: number): Promise<Candle[] | null> {
+    const key = `${sym}|${interval}`;
+    const kept = this.extBars.get(key);
+    const covers = kept !== undefined && kept.fromDay <= fromDay;
+    // FD-CNBCBARS: `ttlMs`, the caller's (today's minutes, a chart's or a bot's; the days before, 15 minutes).
+    const ttl = ttlMs ?? (status?.state === 'closed' ? 15 * 60_000 : 30_000);
+    if (covers && now - kept.fetchedAt < ttl) return kept.bars;
+    const failed = this.extFailed.get(key);
+    if (failed !== undefined && now - failed < 60_000) return kept?.bars ?? null;
+    const pending = this.extInflight.get(key);
+    if (pending) return pending;
+    const today = nyClock(now).day;
+    const p = (async () => {
+      try {
+        // Kept from the day asked: only the days since the last bar kept are read again (today's, usually).
+        const lastDay = covers && kept.bars.length ? nyClock((kept.bars.at(-1) as Candle).t).day : null;
+        const from = lastDay ?? (kept && kept.fromDay < fromDay ? kept.fromDay : fromDay);
+        // FD-CNBCBARS: past CNBC's cache while the market trades (by the same address its bars came up to 2.5 minutes late).
+        const read = await this.cnbc.bars(cnbcSymbol(sym), interval, from < today ? from : today, today, true, status?.state !== 'closed');
+        const byT = new Map((lastDay ? kept!.bars : []).map((b) => [b.t, b]));
+        for (const b of read) byT.set(b.t, b);
+        // About 100 days at CNBC; what is older than that is not kept.
+        const oldest = now - 120 * 86_400_000;
+        const bars = [...byT.values()].filter((b) => b.t >= oldest).sort((a, b) => a.t - b.t);
+        this.extBars.delete(key);
+        this.extBars.set(key, { fromDay: covers ? kept.fromDay : from, bars, fetchedAt: now });
+        while (this.extBars.size > 200) this.extBars.delete(this.extBars.keys().next().value as string);
+        this.extFailed.delete(key);
+        return bars;
+      } catch {
+        this.extFailed.set(key, now);
+        while (this.extFailed.size > 500) this.extFailed.delete(this.extFailed.keys().next().value as string);
+        return kept?.bars ?? null;
+      }
+    })().finally(() => this.extInflight.delete(key));
+    this.extInflight.set(key, p);
+    return p;
+  }
+
+  /**
+   * FD-VWAPSIG: a share's candles of its last two days, the pre-market (04:00, FD-VWAPPRE) and the regular session, at `tf`
+   * from each part's start (04:00, 09:30), with their
+   * volume: CNBC's 1-minute bars (no key, no Twelve Data credits), read again after `SESSION_BARS_MS` (everyone's).
+   * The session ends at 16:00, at 13:00 on an early close (today's from the market's state, a past day's by the NYSE's
+   * rules: CNBC's bars go on in the after-hours, with volumes that are not the session's, FIX-CNBCVOLUME). `close(t)`: when
+   * the session of a candle starting at `t` ends (UTC ms).
+   */
+  async sessionBars(symbol: string, tf: Timeframe, now = this.now()): Promise<{ candles: Candle[]; close: (t: number) => number; preEnd: (t: number) => number }> {
+    const sym = symbol.toUpperCase();
+    if (!STOCK_SYMBOL_RE.test(sym)) throw new MarketError('UNKNOWN_SYMBOL', `Simbol invalid: ${symbol}`);
+    const status = await this.confirmedStatus().catch(() => null);
+    const today = nyClock(now).day;
+    const todayClose = status && status.closesAt !== null && nyClock(status.closesAt).day === today ? nyClock(status.closesAt).min : null;
+    const closeMin = (day: string) => (day === today && todayClose !== null ? todayClose : earlyCloseDay(day) ? EARLY_CLOSE : REG_CLOSE);
+    const kept = this.sessionCache.get(sym);
+    let bars: Candle[];
+    if (kept && now - kept.at < SESSION_BARS_MS) bars = kept.bars;
+    else {
+      let pending = this.sessionInflight.get(sym);
+      if (!pending) {
+        pending = (async () => {
+          const from = new Date(Date.parse(`${today}T00:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10);
+          // FIX-VWAPFRESH (2 Dec 2026, the user: „repară citirea pentru boții vwap”): past CNBC's cache while the market
+          // trades (by the same address its bars came 34–159 s late, FD-CNBCBARS); a read from one of its servers a
+          // minute behind never takes away the minutes kept.
+          const read = await this.cnbc.bars(cnbcSymbol(sym), '1M', from, today, true, status?.state !== 'closed');
+          const byT = new Map((kept?.bars ?? []).map((b) => [b.t, b]));
+          for (const b of read) byT.set(b.t, b);
+          const merged = [...byT.values()].sort((x, y) => x.t - y.t);
+          // FD-VWAPPRE: the pre-market too (04:00 on, with its volume): VWAP's day starts there.
+          const regular = merged.filter((b) => {
+            const { day, min } = nyClock(b.t);
+            return min >= PRE_START && min < closeMin(day);
+          });
+          const days = [...new Set(regular.map((b) => nyClock(b.t).day))].slice(-2);
+          const out = regular.filter((b) => days.includes(nyClock(b.t).day));
+          this.sessionCache.delete(sym);
+          this.sessionCache.set(sym, { bars: out, at: now });
+          while (this.sessionCache.size > 300) this.sessionCache.delete(this.sessionCache.keys().next().value as string);
+          return out;
+        })().finally(() => this.sessionInflight.delete(sym));
+        this.sessionInflight.set(sym, pending);
+      }
+      try {
+        bars = await pending;
+      } catch (err) {
+        // CNBC down a moment: the bars read before.
+        if (!kept) throw err;
+        bars = kept.bars;
+      }
+    }
+    if (!bars.length) throw new MarketError('UNKNOWN_SYMBOL', `${sym}: nicio lumânare de la CNBC`);
+    const close = (t: number) => {
+      const { day, dayStart } = nyClock(t);
+      return nyToUtc(dayStart + closeMin(day) * 60_000);
+    };
+    // FD-VWAPPRE: a pre-market candle ends by the open at the latest (the next part starts at 09:30).
+    const preEnd = (t: number) => {
+      const { min, dayStart } = nyClock(t);
+      return min < REG_OPEN ? nyToUtc(dayStart + REG_OPEN * 60_000) : Number.POSITIVE_INFINITY;
+    };
+    return { candles: aggregateSession(bars, Math.round(tfSeconds(tf) / 60)), close, preEnd };
+  }
+
   /** FD-TRADESALL: one unit of a currency in USD from the user's Twelve Data key (a credit, kept 10 minutes); null without one. */
   async usdRate(userId: number, currency: string): Promise<number | null> {
     const cur = currency.toUpperCase();
@@ -1188,8 +1462,13 @@ export class StockData {
     return p !== null && p > 0 ? p : null;
   }
 
-  /** FIX-STOCKLIVE: the user's live price of a share, one read each 25 s (a credit), whatever the timeframes open. */
+  /**
+   * FIX-STOCKLIVE: the user's live price of a share for the candle forming. FIX-CHARTFAST: CNBC's (free, real-time, the
+   * list's), read again each `CHART_LIVE_MS`; Twelve Data's (a credit, each 25 s) only without it.
+   */
   private async livePrice(userId: number, sym: string, now: number): Promise<number | null> {
+    const q = await this.quote(sym, CHART_LIVE_MS).catch(() => null);
+    if (q?.session === 'regular' && q.last !== null && q.last > 0) return q.last;
     const k = `${userId}|${sym}`;
     const kept = this.livePrices.get(k);
     if (kept && now - kept.at < 25_000) return kept.price;
@@ -1201,21 +1480,74 @@ export class StockData {
     return p;
   }
 
-  /** Last price and day change (Nasdaq; an index from its source): a minute per symbol, 15 minutes while the market is closed. */
-  /** `maxAge`: how old a kept quote may be while the market trades (FIX-BOTPRICE: a bot's look, 25 s). */
+  /**
+   * Last price and change: a share's live one from CNBC (FD-EXTHOURS: outside the session, the pre-market's or the
+   * after-hours'), Nasdaq's when CNBC does not have it or does not answer (the last CNBC one kept first); an index's
+   * from its source. Kept a minute per symbol, 15 minutes while the market is closed.
+   * `maxAge`: how old a kept quote may be while the market trades (FIX-BOTPRICE: a bot's look, 25 s).
+   */
   async quote(sym: string, maxAge = 60_000): Promise<StockQuote> {
+    const [q] = await this.readQuotes([sym], maxAge);
+    if (q instanceof Error) throw q;
+    return q as StockQuote;
+  }
+
+  /** FD-EXTHOURS: several symbols' quotes, the shares from CNBC in one request; each one's error in its place. */
+  async quoteMany(symbols: string[], maxAge = 60_000): Promise<(StockQuote | Error)[]> {
+    return this.readQuotes(symbols, maxAge);
+  }
+
+  private async readQuotes(symbols: string[], maxAge: number): Promise<(StockQuote | Error)[]> {
     const now = this.now();
-    const c = this.quotes.get(sym);
     const ttl = this.status?.state === 'closed' && now - this.status.fetchedAt < 10 * 60_000 ? 15 * 60_000 : maxAge;
-    if (c && now - c.fetchedAt < ttl) return c;
-    try {
-      const q = isIndexId(sym) ? await this.indices.quote(sym) : await this.nasdaq.quote(sym, now);
-      this.quotes.set(sym, q);
-      return q;
-    } catch (err) {
-      if (c) return c;
-      throw err;
+    const fresh = (sym: string) => {
+      const c = this.quotes.get(sym);
+      return c && now - c.fetchedAt < ttl ? c : null;
+    };
+    const shares = symbols.filter((s) => !isIndexId(s) && !fresh(s));
+    let fromCnbc = new Map<string, StockQuote>();
+    if (shares.length) {
+      try {
+        const market = await this.confirmedStatus();
+        const list = await this.cnbc.quotes([...new Set(shares.map(cnbcSymbol))]);
+        const byCnbc = new Map(list.map((q) => [q.symbol.toUpperCase(), q]));
+        fromCnbc = new Map(
+          shares
+            .map((s) => {
+              const raw = byCnbc.get(cnbcSymbol(s));
+              return [s, raw ? cnbcStockQuote(s, raw, now, market) : null] as const;
+            })
+            .filter((x): x is readonly [string, StockQuote] => x[1] !== null),
+        );
+      } catch {
+        // Nasdaq below
+      }
     }
+    const one = async (sym: string): Promise<StockQuote | Error> => {
+      const c = this.quotes.get(sym);
+      const kept = fresh(sym);
+      if (kept) return kept;
+      const got = fromCnbc.get(sym);
+      if (got) {
+        this.quotes.set(sym, got);
+        return got;
+      }
+      // CNBC did not answer: its last quote of the symbol while recent, before Nasdaq's (FD-EXTHOURS: Nasdaq's can be a
+      // day late); an older one never holds a bot on a stale price when Nasdaq answers.
+      if (c?.session && !isIndexId(sym) && now - c.fetchedAt < 15 * 60_000) return c;
+      try {
+        const q = isIndexId(sym) ? await this.indices.quote(sym) : await this.nasdaq.quote(sym, now);
+        this.quotes.set(sym, q);
+        return q;
+      } catch (err) {
+        if (c) return c;
+        return err instanceof Error ? err : new Error(String(err));
+      }
+    };
+    // Five at a time: gentle with Nasdaq when CNBC lacks several; the order is kept.
+    const out: (StockQuote | Error)[] = [];
+    for (let i = 0; i < symbols.length; i += 5) out.push(...(await Promise.all(symbols.slice(i, i + 5).map(one))));
+    return out;
   }
 
   /** Search: Twelve Data with the user's key (free of credits), else Nasdaq. */

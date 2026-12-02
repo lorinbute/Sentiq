@@ -128,7 +128,7 @@ describe('eToro (FD-TRADING)', () => {
     const sent = serve([
       ['GET /market-data/search', (x) => ({ body: x.url.includes('internalSymbolFull=ANT&') ? { totalItems: 101, items: x.url.includes('pageNumber=2') ? [{ instrumentId: 15781, internalSymbolFull: 'ANT', displayname: 'Anthropic, PBC', internalAssetClassName: 'Stocks', internalExchangeName: 'Nasdaq' }] : partial } : { totalItems: 0, items: [] } })],
       ['GET instrumentsmetadata', () => ({ body: { InstrumentDisplayDatas: [{ InstrumentID: 16001, SymbolFull: 'NEWCO', InstrumentDisplayName: 'NewCo', InstrumentTypeID: 5, ExchangeID: 5 }] } })],
-      ['GET /instruments/rates', (x) => ({ body: { rates: [{ instrumentID: Number(/instrumentIds=(\d+)/.exec(x.url)?.[1]), lastExecution: 101.5, date: fresh }] } })],
+      ['GET /instruments/rates', (x) => ({ body: { rates: (/instrumentIds=([\d,]+)/.exec(x.url)?.[1] ?? '').split(',').map((id) => ({ instrumentID: Number(id), lastExecution: 101.5, date: fresh })) } })],
     ]);
     const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
     expect(await t.price('ANT', now)).toBe(101.5);
@@ -139,7 +139,8 @@ describe('eToro (FD-TRADING)', () => {
     expect(sent.some((x) => x.url.includes('instrumentsmetadata'))).toBe(false);
     // Not found by the search: eToro's own list of its instruments gives its id.
     expect(await t.price('NEWCO', now)).toBe(101.5);
-    expect(sent.filter((x) => x.url.includes('/instruments/rates')).at(-1)?.url).toContain('instrumentIds=16001');
+    // FIX-BOT5S: the rates of every instrument asked lately, in one request.
+    expect(sent.filter((x) => x.url.includes('/instruments/rates')).at(-1)?.url).toContain('instrumentIds=15781,16001');
     // In neither: refused, as before.
     await expect(t.price('NOPE', now)).rejects.toThrow('eToro nu are simbolul NOPE.');
   });
@@ -161,10 +162,11 @@ describe('eToro (FD-TRADING)', () => {
     const later = now + 11 * 60_000;
     date = new Date(later - 55_000).toISOString();
     expect(await t.price('EURUSD', later)).toBe(1.09706);
+    // FIX-BOT5S: a rate is kept 4 s; the next reads 5 s apart.
     date = undefined;
-    expect(await t.price('EURUSD', later)).toBeNull();
-    date = new Date(later - 61_000).toISOString();
-    expect(await t.price('EURUSD', later)).toBeNull();
+    expect(await t.price('EURUSD', later + 5_000)).toBeNull();
+    date = new Date(later + 10_000 - 61_000).toISOString();
+    expect(await t.price('EURUSD', later + 10_000)).toBeNull();
     expect(rates()).toBe(4);
     // The instrument was searched once (its id never changes).
     expect(sent.filter((x) => x.url.includes('/market-data/search'))).toHaveLength(1);
@@ -435,6 +437,31 @@ describe('changing a stop loss / take profit at the brokers (FD-ORDEREDIT)', () 
     expect(patch).toHaveLength(1);
     expect(patch[0]).toMatchObject({ body: { stopLossRate: 160, clearTakeProfit: true }, headers: { 'x-request-id': KEY } });
   });
+
+  it('FIX-ETOROSLOW: eToro does not answer a change: the position read again shows it (done) or not yet (unknown, said so)', async () => {
+    let tp = 230;
+    const pf = () => ({ clientPortfolio: { credit: 5000, positions: [{ positionID: 111, instrumentID: 1001, units: 2, isBuy: true, leverage: 1, openRate: 180, stopLossRate: 150, takeProfitRate: tp, unrealizedPnL: { closeRate: 200 } }] } });
+    serve([
+      ['GET /trading/info/real/pnl', () => ({ body: pf() })],
+      // eToro times out (504) though it applies the change.
+      ['PATCH /api/v2/trading/positions/111', (s) => {
+        tp = (s.body as { takeProfitRate: number }).takeProfitRate;
+        return { status: 504 };
+      }],
+    ]);
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real');
+    const r = await t.modify(await t.normalizeModify(change([{ what: 'tp', orderId: 'tp-111', level: 240 }])));
+    expect(r.status).toBe('done');
+    expect(r.steps[0]).toMatchObject({ ok: true, what: 'aplicată la eToro (verificat după)' });
+    // Not applied (eToro lost it): unknown, with what to do.
+    serve([
+      ['GET /trading/info/real/pnl', () => ({ body: pf() })],
+      ['PATCH /api/v2/trading/positions/111', () => ({ status: 504 })],
+    ]);
+    const lost = await t.modify(await t.normalizeModify(change([{ what: 'tp', orderId: 'tp-111', level: 250 }])));
+    expect(lost.status).not.toBe('done');
+    expect(lost.steps[0]?.message).toMatch(/eToro n-a răspuns, iar poziția nu arată încă nivelul nou: verifică în Tranzacții peste un minut\.$/);
+  }, 20_000);
 
   it('eToro: a stop loss over the price refused; a new one added through the position id; a pending order is not changed', async () => {
     const pf = { clientPortfolio: { positions: [{ positionID: 111, instrumentID: 1001, units: 2, isBuy: true, leverage: 2, openRate: 180, isNoStopLoss: true, unrealizedPnL: { closeRate: 200 } }] } };

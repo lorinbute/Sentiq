@@ -1,5 +1,5 @@
-// FD-PAPER §2: a Paper Trading profile: made (its name, market, budget and commission), its settings changed (the name
-// and the commission), reset with a new budget; and its badge wherever an account is named.
+// FD-PAPER §2: a Paper Trading profile: made (its name, market, budget and commission), its settings changed (the name,
+// the commission and, FD-PAPERBUDGET, the budget), reset with a new budget; and its badge wherever an account is named.
 import { useId, useState } from 'react';
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Loader2, RotateCcw } from 'lucide-react';
@@ -92,7 +92,8 @@ export function PaperForm({ onBack, onCreated }: { onBack: () => void; onCreated
   const nameId = useId();
   const budgetId = useId();
   const [label, setLabel] = useState('Paper Trading');
-  const [kind, setKind] = useState<PaperKind>('crypto');
+  // FIX-STOCKSFIRST: a new profile starts on the shares, shown first.
+  const [kind, setKind] = useState<PaperKind>('stocks');
   const [budget, setBudget] = useState(plain(PAPER_DEFAULT_BUDGET));
   const [type, setType] = useState<CommissionType>(PAPER_DEFAULT_COMMISSION.type);
   const [value, setValue] = useState(plain(PAPER_DEFAULT_COMMISSION.value));
@@ -136,7 +137,7 @@ export function PaperForm({ onBack, onCreated }: { onBack: () => void; onCreated
         </label>
         <div className="flex flex-col gap-1.5 text-[13px]">
           <span className="text-muted">Piața</span>
-          <Seg label="Piața" value={kind} options={(['crypto', 'stocks'] as const).map((k) => ({ value: k, label: PAPER_KIND_RO[k] }))} onChange={setKind} className="max-sm:row-fill" />
+          <Seg label="Piața" value={kind} options={(['stocks', 'crypto'] as const).map((k) => ({ value: k, label: PAPER_KIND_RO[k] }))} onChange={setKind} className="max-sm:row-fill" />
         </div>
         <label htmlFor={budgetId} className="flex flex-col gap-1.5 text-[13px]">
           <span className="text-muted">Buget (USD)</span>
@@ -157,12 +158,19 @@ export function PaperForm({ onBack, onCreated }: { onBack: () => void; onCreated
   );
 }
 
-/** „Setări profil”: the name and the commission (from the next execution). */
+/**
+ * „Setări profil”: the name and the commission (from the next execution); FD-PAPERBUDGET: the budget, its difference
+ * added to (or taken from) the money, nothing else touched.
+ */
 export function PaperSettingsDialog({ account, onClose }: { account: AccountView; onClose: () => void }) {
   const qc = useQueryClient();
   const nameId = useId();
+  const budgetId = useId();
   const p = account.paper;
   const [label, setLabel] = useState(account.label);
+  // The budget as shown (at most 4 decimals): sent only when changed, so a rename never moves the money by a rounding.
+  const shownBudget = plain(p?.budget ?? PAPER_DEFAULT_BUDGET);
+  const [budget, setBudget] = useState(shownBudget);
   const [type, setType] = useState<CommissionType>(p?.commissionType ?? 'percent');
   const [value, setValue] = useState(plain(p?.commissionValue ?? 0));
   const [local, setLocal] = useState<string | null>(null);
@@ -175,21 +183,26 @@ export function PaperSettingsDialog({ account, onClose }: { account: AccountView
   });
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
+    const b = readAmount(budget);
     const c = readAmount(value);
-    const problem = !label.trim() ? 'Numele lipsește.' : commissionError(type, c);
+    const problem = !label.trim() ? 'Numele lipsește.' : (budgetError(b) ?? commissionError(type, c));
     setLocal(problem);
-    if (!problem) save.mutate({ label: label.trim(), commissionType: type, commissionValue: c });
+    if (!problem) save.mutate({ label: label.trim(), ...(budget.trim() !== shownBudget ? { budget: b } : {}), commissionType: type, commissionValue: c });
   };
   return (
     <Modal title={`Setări profil: ${account.label}`} onClose={onClose} locked={save.isPending}>
       <form onSubmit={submit} className="flex flex-col gap-3.5 text-[13px]" noValidate>
         <p className="text-muted">
-          Piața: <span className="text-text">{PAPER_KIND_RO[p?.kind ?? 'crypto']}</span>. Bugetul: <span className="num text-text">{plain(p?.budget ?? 0)} USD</span> (se schimbă doar cu „Resetează”). Comisionul nou se aplică de la
-          execuția următoare.
+          Piața: <span className="text-text">{PAPER_KIND_RO[p?.kind ?? 'crypto']}</span>. Banii de acum: <span className="num text-text">{plain(p?.cash ?? 0)} USD</span>. Comisionul nou se aplică de la execuția următoare.
         </p>
         <label htmlFor={nameId} className="flex flex-col gap-1.5">
           <span className="text-muted">Nume</span>
           <input id={nameId} value={label} onChange={(e) => setLabel(e.target.value)} maxLength={60} className="w-full" />
+        </label>
+        <label htmlFor={budgetId} className="flex flex-col gap-1.5">
+          <span className="text-muted">Buget (USD)</span>
+          <input id={budgetId} inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} className="num w-full" />
+          <span className="text-[12px] text-faint">Diferența se adaugă la bani sau se scade din ei. Pozițiile, ordinele, istoricul și boții rămân.</span>
         </label>
         <CommissionFields type={type} value={value} onType={setType} onValue={setValue} />
         <ErrorBox text={local ?? (save.isError ? errorMessage(save.error) : null)} />

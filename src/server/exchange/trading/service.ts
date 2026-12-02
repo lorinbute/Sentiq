@@ -1,15 +1,15 @@
 // Trading from Sentiq (FD-TRADING, TD-TRADING §4): switching it on per account (both factors again, the key's rights
 // read again), checking an order, sending it once (the form's key in the journal makes a second send return the first
 // result, on either instance), cancelling, and the journal itself. Only the account's owner, only where it is on.
-import { FX_ACCOUNT_TEXT, fxKindOf } from '../../../shared/fx.ts';
 import { readPrice, type QuoteDeps } from '../../market/quote.ts';
 import type { Db } from '../../db/database.ts';
 import type { Logger } from '../../log.ts';
 import type { StepUp } from '../../auth/users.ts';
 import type { AccountsService, AccountView } from '../accounts.ts';
 import { providerById } from '../../../shared/providers.ts';
-import { ticketRules, TRADING, type InstrumentInfo, type ModifyPreview, type ModifyResult, type ModifyTicket, type OrderPreview, type OrderResult, type OrderTicket, type ReversePreview, type ReverseTicket, type TradeLogRow, type TradeMarket, type TradeSymbol, type TradingCaps } from '../../../shared/trading.ts';
+import { subKey, ticketRules, TRADING, type CloseAllInput, type CloseAllResult, type CloseAllRow, type InstrumentInfo, type ModifyPreview, type ModifyResult, type ModifyTicket, type OrderPreview, type OrderResult, type OrderTicket, type ReversePreview, type ReverseTicket, type TradeLogRow, type TradeMarket, type TradeSymbol, type TradingCaps } from '../../../shared/trading.ts';
 import { AlpacaTrader } from './alpaca.ts';
+import { closeTicket, matchPositions } from './close-all.ts';
 import { CcxtTrader } from './crypto.ts';
 import { EtoroTrader } from './etoro.ts';
 import { tradeRights } from './rights.ts';
@@ -122,6 +122,16 @@ export class TradingService {
   /** One trader per account, rebuilt when the account's clients are (they hold the exchange's market list). */
   private readonly traders = new Map<number, { trader: Trader; clients: unknown; creds: unknown }>();
   private readonly recent = new Map<number, number[]>();
+  /**
+   * FD-CLOSEALL (the user: „transmiți starea reală tuturor care au tranzacțiile astea, adică și boților”): the positions
+   * „Închide tot” closed, told to whoever holds them (the account's bots); set by the context.
+   */
+  onClosed: ((userId: number, accountId: number, closed: { symbol: string; side: 'long' | 'short'; price: number | null; at: number }[]) => Promise<void>) | null = null;
+  /**
+   * FIX-ETOROOPENORDERS: an order cancelled from Sentiq (a bot's waiting at eToro among them): the bots look again soon,
+   * so one whose opening was cancelled lets it go; set by the context.
+   */
+  onCancelled: ((userId: number, accountId: number) => void) | null = null;
 
   constructor(deps: TradingDeps) {
     this.db = deps.db;
@@ -173,7 +183,7 @@ export class TradingService {
     const cached = this.traders.get(a.id);
     if (cached && cached.clients === a.clients && JSON.stringify(cached.creds) === JSON.stringify(a.creds)) return cached.trader;
     const quotes = this.quotes;
-    // A share's Nasdaq quote or a pair's Twelve Data one (FD-FXCOMMODITIES), at any hour.
+    // A share's quote, at any hour.
     const fallback: PriceFallback | undefined = quotes ? (symbol) => readPrice(quotes, a.userId, 'stock', symbol, false).then((p) => (p === 'closed' ? null : p)) : undefined;
     const trader = this.factory(a, this.log, fallback);
     this.traders.set(a.id, { trader, clients: a.clients, creds: a.creds });
@@ -310,18 +320,16 @@ export class TradingService {
 
   async instrument(userId: number, accountId: number, market: TradeMarket, symbol: string): Promise<InstrumentInfo> {
     const a = await this.access(userId, accountId, true, market);
-    return this.trader(a).instrument(market, symbol);
+    const ins = await this.trader(a).instrument(market, symbol);
+    // FD-AIADVICE §5: kept for an AI view whose own read of the account fails.
+    this.accounts.freeMoney.remember(accountId, market, ins.currency, ins.availableQuote);
+    return ins;
   }
 
   /** FIX-PAPERLEV: a platform's account takes leverage, margin and reduce-only as before; a profile on every market. */
   private rules(a: TradingAccess, t: OrderTicket): void {
     const bad = isPaperExchange(a.exchange) ? null : ticketRules(t);
     if (bad) throw new TradingError('INVALID', bad);
-    // FD-FXCOMMODITIES: a pair or a commodity of the charts only on eToro (forex) or a stocks Paper Trading profile.
-    if (fxKindOf(t.symbol)) {
-      if (a.kind !== 'stocks') throw new TradingError('INVALID', FX_ACCOUNT_TEXT);
-      if (!isPaperExchange(a.exchange) && a.exchange !== 'etoro') throw new TradingError('INVALID', FX_ACCOUNT_TEXT);
-    }
   }
 
   async preview(userId: number, ticket: OrderTicket): Promise<OrderPreview> {
@@ -373,9 +381,14 @@ export class TradingService {
 
   /** Sends an order once (FD-TRADING §3, §6). */
   async place(userId: number, ticket: OrderTicket): Promise<OrderResult> {
+    return this.send(userId, ticket, true);
+  }
+
+  /** FD-CLOSEALL: `throttled` false: one of „Închide tot”'s orders (the action counted once, for all of them). */
+  private async send(userId: number, ticket: OrderTicket, throttled: boolean): Promise<OrderResult> {
     const a = await this.access(userId, ticket.accountId, true, ticket.market);
     this.rules(a, ticket);
-    this.throttle(userId);
+    if (throttled) this.throttle(userId);
     const claimed = await this.claim(userId, a, ticket);
     if ('existing' in claimed) return this.fromLog(claimed.existing);
     const logId = claimed.id;
@@ -395,7 +408,8 @@ export class TradingService {
       const result = await trader.place(preview);
       const status = result.status === 'rejected' ? 'rejected' : 'sent';
       await this.settle(logId, status, { order_id: result.orderId, message: result.message, detail: JSON.stringify({ ticket: preview.ticket, amount: preview.amount, contracts: preview.contracts, result }), preview });
-      return result;
+      // FIX-CONTRACTROUND: what left, after the rounding (the platform's own fill, Paper's, comes first for a bot).
+      return { ...result, amount: preview.amount };
     } catch (caught) {
       // A key without the right: the platform's own steps to add it (FD-TRADING §7).
       const steps = TRADING[a.exchange as keyof typeof TRADING]?.tradeSteps ?? [];
@@ -406,6 +420,51 @@ export class TradingService {
     } finally {
       this.accounts.invalidate(a.id);
     }
+  }
+
+  /**
+   * FD-CLOSEALL: „Închide tot”: the positions the confirmation named, read again from the platform; each one still open
+   * closed at market as its „Închide” would (one journaled order each, keyed `subKey(idemKey, n + 1)`: the confirmation
+   * sent twice closes nothing twice), one after the other; counted as one action. Nothing is sent when the positions
+   * cannot be read.
+   */
+  async closeAll(userId: number, accountId: number, input: CloseAllInput): Promise<CloseAllResult> {
+    const a = await this.access(userId, accountId, true);
+    this.throttle(userId);
+    const p = await this.accounts.portfolio(accountId, true);
+    const err = p.errors.positions;
+    if (err) throw new TradingError('REJECTED', `Pozițiile nu s-au putut citi acum (${err.message}): nu s-a închis nimic.`);
+    const open = matchPositions(p.positions, input.positions);
+    const results: CloseAllRow[] = [];
+    const closed: { symbol: string; side: 'long' | 'short'; price: number | null; at: number }[] = [];
+    try {
+      for (const [n, want] of input.positions.entries()) {
+        const row = { symbol: want.symbol, side: want.side };
+        const pos = open[n];
+        if (!pos) {
+          results.push({ ...row, status: 'gone', message: 'Poziția nu mai e deschisă.' });
+          continue;
+        }
+        const made = closeTicket(a, pos, subKey(input.idemKey, n + 1));
+        if ('reason' in made) {
+          results.push({ ...row, status: 'skipped', message: made.reason });
+          continue;
+        }
+        try {
+          const r = await this.send(userId, made.ticket, false);
+          results.push({ ...row, status: r.status === 'rejected' ? 'rejected' : 'sent', message: r.message });
+          if (r.status !== 'rejected' && (pos.side === 'long' || pos.side === 'short')) closed.push({ symbol: pos.symbol, side: pos.side, price: r.fill?.price ?? null, at: this.now() });
+        } catch (e) {
+          results.push({ ...row, status: 'error', message: (e as Error).message });
+        }
+      }
+    } finally {
+      this.accounts.invalidate(a.id);
+    }
+    // The bots on the account learn it now, not at their next reading of the platform (which lists a closed position
+    // for a few seconds more).
+    if (closed.length && this.onClosed) await this.onClosed(userId, accountId, closed).catch((err: Error) => this.log.warn(`close-all: bots of account ${accountId}: ${err.message}`));
+    return { results };
   }
 
   /** FIX-BOT24: an instrument's price now at the platform (eToro); null where the platform cannot give it. */
@@ -465,7 +524,10 @@ export class TradingService {
       const r = await this.trader(a).cancel(input);
       await this.settle(logId, 'sent', { message: r.message });
       // FIX-SLTPDUP: gone from the chart now, even while the platform still lists it for a moment.
-      if (r.status !== 'rejected') this.accounts.forgetOrders(a.id, [input.orderId]);
+      if (r.status !== 'rejected') {
+        this.accounts.forgetOrders(a.id, [input.orderId]);
+        this.onCancelled?.(userId, accountId);
+      }
       return r;
     } catch (err) {
       await this.settle(logId, 'error', { message: (err as Error).message });

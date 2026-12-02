@@ -23,6 +23,8 @@ interface JobRuntime {
   lastDurationMs: number | null;
   /** Earlier next run requested while the job was running. */
   nudgeAt: number | null;
+  /** FIX-STALLS: when the run in progress started (null: not running). */
+  startedAt: number | null;
 }
 
 export interface JobStatus {
@@ -47,6 +49,8 @@ export const LEASE_NAME = 'jobs';
 /** A lease lasts this long; it is renewed every LEASE_RENEW_MS, so another process takes over within ~a minute. */
 export const LEASE_TTL_MS = 60_000;
 export const LEASE_RENEW_MS = 20_000;
+/** FIX-STALLS: a run this long is written in the log when it ends (the stalls' jobs, and the slow ones between them). */
+export const LONG_RUN_MS = 60_000;
 const DB_NOW = "DATEDIFF_BIG(MILLISECOND, '19700101', SYSUTCDATETIME())";
 
 export class Scheduler {
@@ -76,7 +80,7 @@ export class Scheduler {
 
   add(job: Job): void {
     if (this.jobs.has(job.name)) throw new Error(`Duplicate job ${job.name}`);
-    this.jobs.set(job.name, { job, timer: null, running: null, nextAt: 0, lastDurationMs: null, nudgeAt: null });
+    this.jobs.set(job.name, { job, timer: null, running: null, nextAt: 0, lastDurationMs: null, nudgeAt: null, startedAt: null });
   }
 
   /** Takes part in the election; the jobs start when (and as long as) this process holds the lease. */
@@ -148,6 +152,11 @@ export class Scheduler {
     return [...this.jobs.entries()].filter(([, rt]) => rt.running !== null).map(([name]) => name);
   }
 
+  /** FIX-STALLS: the jobs running now and since when (the log says how long each had been running at a stall). */
+  runningSince(): { name: string; since: number }[] {
+    return [...this.jobs.entries()].filter(([, rt]) => rt.running !== null && rt.startedAt !== null).map(([name, rt]) => ({ name, since: rt.startedAt as number }));
+  }
+
   /** Who runs the jobs as this process last saw it (no database call). */
   leaderInfo(): JobsLeader {
     return { host: this.leader ? this.host : this.leaseHost, self: this.leader };
@@ -204,6 +213,7 @@ export class Scheduler {
     if (rt.running) return rt.running;
     const { job } = rt;
     const start = Date.now();
+    rt.startedAt = start;
     const timeoutMs = job.timeoutMs ?? 5 * 60_000;
     const ac = new AbortController();
     const onStop = () => ac.abort();
@@ -239,6 +249,8 @@ export class Scheduler {
         this.controller.signal.removeEventListener('abort', onStop);
         rt.lastDurationMs = Date.now() - start;
         rt.running = null;
+        rt.startedAt = null;
+        if (rt.lastDurationMs >= LONG_RUN_MS) this.log.info(`job ${job.name} ran ${Math.round(rt.lastDurationMs / 1000)} s`);
       }
     });
     return rt.running;

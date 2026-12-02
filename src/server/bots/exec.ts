@@ -5,7 +5,7 @@ import { perpetualOf, type BotMarginMode, type BotMarket, type BotSide } from '.
 import { ETORO_LEVERAGE_TEXT, isEtoroLeverage, type ClosablePosition, type InstrumentInfo, type OrderTicket } from '../../shared/trading.ts';
 import type { TradingService } from '../exchange/trading/service.ts';
 import { TradingError } from '../exchange/trading/types.ts';
-import type { BrokerRefs, RefsWait } from './state.ts';
+import { UNSURE_WAIT_MS, type BrokerRefs, type RefsWait } from './state.ts';
 
 export interface BotOrder {
   /** The chart's symbol (BTC/USDT, AAPL); a futures bot trades its perpetual. */
@@ -44,7 +44,8 @@ export interface Fill {
  * `retry`: try again at the next look with the same key; `refused`: the platform said no to this order (the key is
  * free again); `problem`: the bot cannot go on by itself; `gone`: the account is no more.
  */
-export type ExecResult = { ok: true; fill: Fill } | { ok: false; kind: 'retry' | 'refused' | 'problem' | 'gone'; message: string };
+/** `orderId` (FIX-BOTSTRAY): an eToro order it refused, which eToro may still keep waiting (the engine cancels it then). */
+export type ExecResult = { ok: true; fill: Fill } | { ok: false; kind: 'retry' | 'refused' | 'problem' | 'gone' | 'unknown'; message: string; orderId?: string | null };
 
 export interface Executor {
   /**
@@ -64,6 +65,8 @@ function outcomeOf(err: unknown): ExecResult {
     if (RETRY.has(err.code)) return { ok: false, kind: 'retry', message: err.message };
     if (REFUSED.has(err.code)) return { ok: false, kind: 'refused', message: err.message };
     if (err.code === 'NO_ACCOUNT') return { ok: false, kind: 'gone', message: err.message };
+    // FIX-BOTUNSURE: the platform did not answer (a timeout): the order may have gone through; the engine looks for it.
+    if (err.code === 'UNKNOWN_OUTCOME') return { ok: false, kind: 'unknown', message: err.message };
     return { ok: false, kind: 'problem', message: err.message };
   }
   // The network, the database: the same key next time (the journal answers for an order that did leave).
@@ -93,6 +96,8 @@ export interface RealExecDeps {
   /** eToro: the bot's positions (the engine's state, changed here) and the openings still to find. */
   refs: Record<string, BrokerRefs>;
   refsWait: Record<string, RefsWait>;
+  /** FIX-ETOROUNITS: the openings found, with their real units and price (the engine takes them). */
+  found?: Record<string, { side: BotSide; units: number; openRate: number | null }>;
   feePct: number;
   /** Instruments read in the last hour (one per account, market and symbol), shared by the engine's looks. */
   instruments: Map<string, { info: InstrumentInfo; at: number }>;
@@ -149,12 +154,21 @@ export class RealExec implements Executor {
       if (found.length) {
         pool[wait.side].push(...found);
         delete this.d.refsWait[o.symbol];
+        // FIX-ETOROUNITS: what eToro really opened (its units from the amount sent, at its own price).
+        const mine = open.filter((p) => found.includes(p.id));
+        const units = mine.reduce((a, p) => a + p.units, 0);
+        if (this.d.found && units > 0) this.d.found[o.symbol] = { side: wait.side, units, openRate: mine[0]?.openRate ?? null };
       }
     }
     const ids = new Set(open.map((p) => p.id));
     pool.long = pool.long.filter((id) => ids.has(id));
     pool.short = pool.short.filter((id) => ids.has(id));
     return open;
+  }
+
+  /** FIX-BOTSTRAY: cancels an order at eToro (one it counted refused that eToro still keeps waiting). */
+  async cancelStray(orderId: string, symbol: string): Promise<void> {
+    await this.d.trading.cancel(this.d.userId, this.d.accountId, { orderId, symbol, market: 'stock', trigger: false });
   }
 
   /** FIX-BOT24: eToro's price of a share now (any hour, any exchange); null: none. */
@@ -182,6 +196,9 @@ export class RealExec implements Executor {
       // Refused before leaving (the checks) or after (eToro's answer); an error: never sent.
       if (log && (log.status === 'rejected' || log.status === 'error')) return drop(log.message);
       orderId = log?.orderId ?? null;
+      // FIX-BOTUNSURE: eToro did not answer it and no position of it shows after `UNSURE_WAIT_MS`: it did not open.
+      if (!orderId && (w.unsure || log?.status === 'unknown') && this.d.now() - w.at >= UNSURE_WAIT_MS)
+        return drop(`eToro nu a răspuns la ordin, iar după ${UNSURE_WAIT_MS / 60_000} minute nu arată nicio poziție deschisă de el`);
     }
     if (orderId) {
       const s = await this.d.trading.orderState(this.d.userId, this.d.accountId, orderId).catch(() => null);
@@ -236,7 +253,9 @@ export class RealExec implements Executor {
       });
       // FD-PAPER: a Paper Trading profile says the execution itself (its price, its commission).
       if (result.fill) return { ok: true, fill: { qty: result.fill.qty, price: result.fill.price, fee: result.fill.fee } };
-      return { ok: true, fill: { qty, price: o.price, fee: (qty * o.price * this.d.feePct) / 100 } };
+      // FIX-CONTRACTROUND: the amount that left (rounded by the platform), not the one asked for.
+      const placed = result.amount !== undefined && result.amount > 0 ? result.amount : qty;
+      return { ok: true, fill: { qty: placed, price: o.price, fee: (placed * o.price * this.d.feePct) / 100 } };
     } catch (err) {
       return outcomeOf(err);
     }
@@ -273,9 +292,19 @@ export class RealExec implements Executor {
     const before = again ? null : (await this.positions(o)).map((p) => p.id);
     if (!again) await ready?.(o.qty);
     const at = o.at ?? this.d.now();
-    const r = await this.d.trading.place(this.d.userId, { ...base, ...(lev > 1 ? { leverage: lev } : {}), ...(withSl ? { stopLoss: o.sl as number } : {}), ...(tp !== null ? { takeProfit: tp } : {}) });
+    let r;
+    try {
+      r = await this.d.trading.place(this.d.userId, { ...base, ...(lev > 1 ? { leverage: lev } : {}), ...(withSl ? { stopLoss: o.sl as number } : {}), ...(tp !== null ? { takeProfit: tp } : {}) });
+    } catch (err) {
+      if (!(err instanceof TradingError && err.code === 'UNKNOWN_OUTCOME')) throw err;
+      // FIX-BOTUNSURE (the user: „de ce nu verifici ulterior? … verifică statusul”): eToro did not answer. The position
+      // is noted as on its way; the next looks find it among the account's positions (it is then the bot's), or drop it
+      // when none shows within `UNSURE_WAIT_MS`.
+      this.d.refsWait[o.symbol] = { side, at, before, orderId: null, unsure: true };
+      return { ok: true, fill: { qty: o.qty, price: o.price, fee: (o.qty * o.price * this.d.feePct) / 100 } };
+    }
     // FIX-ETOROPENDING: eToro's answer read: refused or cancelled, no position (nothing to wait for).
-    if (r.status === 'rejected' || r.status === 'cancelled') return { ok: false, kind: 'refused', message: r.message ?? (r.status === 'cancelled' ? 'eToro a anulat ordinul.' : 'eToro a refuzat ordinul.') };
+    if (r.status === 'rejected' || r.status === 'cancelled') return { ok: false, kind: 'refused', message: r.message ?? (r.status === 'cancelled' ? 'eToro a anulat ordinul.' : 'eToro a refuzat ordinul.'), orderId: r.orderId };
     this.d.refsWait[o.symbol] = { side, at, before, orderId: r.orderId };
     try {
       await this.positions(o);

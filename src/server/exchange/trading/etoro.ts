@@ -1,9 +1,9 @@
 // eToro orders (FD-TRADING; api-portal.etoro.com, Trading - Real / Demo): opening a position (market, market-if-touched,
 // immediate limit; by USD amount or units; buy or short; leverage, SL / TP), closing positions (all or some units),
 // cancelling a pending order. A 200 means "accepted for processing": the outcome is read back from the order lookup.
+import { etoroShareKey, forgetPnl, sharedPnl, sharedRate, type SharedRate } from '../etoro-shared.ts';
 import { randomUUID } from 'node:crypto';
 import { ETORO_LEVERAGE_TEXT, etoroProtectionOf, isEtoroLeverage, type ClosablePosition, type HeldPosition, type InstrumentInfo, type ModifyPreview, type ModifyResult, type ModifyStepPlan, type ModifyTicket, type OrderPreview, type OrderResult, type OrderTicket, type TradeMarket, type TradeSymbol } from '../../../shared/trading.ts';
-import { ETORO_COMMODITY_TEXT, etoroInverseOf, fxCompact, fxFromCompact, fxKindOf } from '../../../shared/fx.ts';
 import { brokerCall } from './http.ts';
 import { httpRequest } from '../../net/http.ts';
 import { commonChecks, fmtPlain, modifyStatus, protectionChecks, TradingError, type CancelInput, type ModifyPlan, type Trader } from './types.ts';
@@ -54,27 +54,9 @@ interface Held {
   rate: number | null;
 }
 
-/**
- * FD-FXCOMMODITIES: eToro's symbol of Sentiq's: a forex pair without its "/" (EUR/USD → EURUSD, eToro's own: EURUSD,
- * GBPUSD, AUDUSD, NZDUSD seen on eToro on 19 Nov 2026), a share as it is (AAPL/USD → AAPL). A commodity of the charts
- * (XAU/USD, HG1) is refused (the user: only forex on eToro); one of eToro's own ("GOLD") is a symbol as any other.
- */
+/** eToro's symbol of Sentiq's: a share as it is (AAPL/USD → AAPL). FD-NOFX: forex and commodities are out of Sentiq. */
 export function etoroSymbolOf(symbol: string): string {
-  const s = symbol.trim().toUpperCase();
-  const td = fxKindOf(s) ? s : fxFromCompact(s);
-  const kind = td ? fxKindOf(td) : null;
-  if (kind === 'commodity') throw new TradingError('INVALID', ETORO_COMMODITY_TEXT);
-  if (kind === 'forex' && td) return etoroInverseOf(td) ?? fxCompact(td);
-  return s.replace(/\/.*$/, '');
-}
-
-/** 1/x with the digits a rate has (eToro takes a rate, not a long fraction). */
-const flip = (x: number | undefined): number | undefined => (x === undefined || !(x > 0) ? x : Number((1 / x).toPrecision(6)));
-
-/** An eToro position on USDJPY as one on JPY/USD: the other side, its units in yen (at its own rate), its rate 1/x. */
-function inverted(p: ClosablePosition, rate: number | null): ClosablePosition {
-  const r = p.openRate ?? rate;
-  return { ...p, isBuy: !p.isBuy, units: r ? Number((p.units * r).toFixed(4)) : p.units, openRate: p.openRate ? 1 / p.openRate : null };
+  return symbol.trim().toUpperCase().replace(/\/.*$/, '');
 }
 
 /**
@@ -82,6 +64,11 @@ function inverted(p: ClosablePosition, rate: number | null): ClosablePosition {
  * rates 3 h 26 min old (19 Nov 2026: EUR/USD at 23:11 UTC was Twelve Data's of 19:46); an older one is not used.
  */
 export const ETORO_RATE_MAX_AGE_MS = 60_000;
+/** FIX-ETOROSLOW: how long an order or a change of TP / SL waits for eToro's answer (a read: 20 s, as before). */
+export const ETORO_WRITE_TIMEOUT_MS = 45_000;
+/** FIX-ETOROSLOW: a change eToro did not answer: the position read this many times, this far apart. */
+const ETORO_VERIFY_READS = 3;
+const ETORO_VERIFY_GAP_MS = 3_000;
 
 /** FIX-BOT24: eToro's instrument ids by symbol (they never change). */
 const instrumentIds = new Map<string, number>();
@@ -158,6 +145,8 @@ export async function etoroListed(symbol: string, now = Date.now()): Promise<{ i
 export class EtoroTrader implements Trader {
   private readonly headers: Record<string, string>;
   private readonly demo: boolean;
+  /** FIX-BOT5S: the key this account's portfolio and rates reads are shared by. */
+  private readonly shareKey: string;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly fallback: (symbol: string) => Promise<number | null>;
 
@@ -172,13 +161,19 @@ export class EtoroTrader implements Trader {
     fallback: (symbol: string) => Promise<number | null> = async () => null,
   ) {
     this.headers = { 'x-api-key': creds.publicKey ?? '', 'x-user-key': creds.userKey ?? '' };
+    this.shareKey = etoroShareKey(env === 'demo' ? 'demo' : 'real', creds.userKey ?? '');
     this.demo = env === 'demo';
     this.sleep = sleep;
     this.fallback = fallback;
   }
 
   private call(method: 'GET' | 'POST' | 'DELETE' | 'PATCH', path: string, requestId: string, body?: unknown): Promise<unknown> {
-    return brokerCall('eToro', `${BASE}${path}`, { method, headers: { ...this.headers, 'x-request-id': requestId }, body, write: method !== 'GET', forbidden: FORBIDDEN });
+    // FIX-ETOROSLOW (the user, 23 Nov 2026: „eToro îmi refuză ordinele… de modificare a TP”): eToro answered an order
+    // or a change of TP / SL after more than 20 s (logged „unknown”): a write waits for it up to `ETORO_WRITE_TIMEOUT_MS`.
+    const write = method !== 'GET';
+    const sent = brokerCall('eToro', `${BASE}${path}`, { method, headers: { ...this.headers, 'x-request-id': requestId }, body, write, forbidden: FORBIDDEN, ...(write ? { timeoutMs: ETORO_WRITE_TIMEOUT_MS } : {}) });
+    // FIX-BOT5S: after an order, a close or a change, the next portfolio read asks eToro again.
+    return write ? sent.finally(() => forgetPnl(this.shareKey)) : sent;
   }
 
   private seg(): string {
@@ -219,7 +214,7 @@ export class EtoroTrader implements Trader {
     }
     const cls = str(hit.internalAssetClassName) ?? '';
     const exchange = str(hit.internalExchangeName) ?? '';
-    const marketData = cls === 'Forex' || (/^(stocks|etf)$/i.test(cls) && /^(nasdaq|nyse)/i.test(exchange));
+    const marketData = /^(stocks|etf)$/i.test(cls) && /^(nasdaq|nyse)/i.test(exchange);
     const out = { instrumentId: id, symbol: want, name: str(hit.displayname ?? hit.instrumentDisplayName ?? hit.displayName) ?? want, marketData };
     resolved.set(want, out);
     while (resolved.size > 2000) resolved.delete(resolved.keys().next().value as string);
@@ -244,11 +239,10 @@ export class EtoroTrader implements Trader {
       while (instrumentIds.size > 2000) instrumentIds.delete(instrumentIds.keys().next().value as string);
     }
     if (now < ratesStaleUntil) return null;
-    const r = await this.rateAt(id);
+    const r = await this.rateAt(id, now);
     if (r.price !== null && r.at !== null && now - r.at > ETORO_RATE_MAX_AGE_MS) ratesStaleUntil = now + RATES_STALE_PAUSE_MS;
     if (r.price === null || r.at === null || now - r.at > ETORO_RATE_MAX_AGE_MS) return null;
-    // FIX-ETOROFX: JPY/USD's price through USDJPY's.
-    return etoroInverseOf(symbol) && r.price > 0 ? 1 / r.price : r.price;
+    return r.price;
   }
 
   /**
@@ -265,21 +259,41 @@ export class EtoroTrader implements Trader {
     return ins.marketData ? this.fallback(ins.symbol).catch(() => null) : null;
   }
 
-  /** An instrument's rate and its time (ms; null without one). */
-  private async rateAt(instrumentId: number): Promise<{ price: number | null; at: number | null }> {
+  /**
+   * An instrument's rate and its time (ms; null without one). FIX-BOT5S: read with every instrument this account asked
+   * for lately, in one request (eToro: 120 market-data requests a minute).
+   */
+  private async rateAt(instrumentId: number, now = Date.now()): Promise<{ price: number | null; at: number | null }> {
     try {
-      const r = obj(await this.call('GET', `/api/v1/market-data/instruments/rates?instrumentIds=${instrumentId}`, randomUUID()));
-      const row = arr(r.rates)[0] ?? arr(r.items)[0] ?? {};
-      const at = Date.parse(str(row.date) ?? '');
-      return { price: num(row.lastExecution ?? row.ask ?? row.bid ?? row.rate), at: Number.isFinite(at) ? at : null };
+      return await sharedRate(this.shareKey, instrumentId, (ids) => this.readRates(ids), now);
     } catch {
       return { price: null, at: null };
     }
   }
 
+  /** Several instruments' rates in one request (comma-separated ids, at most 100). */
+  private async readRates(ids: number[]): Promise<Map<number, SharedRate>> {
+    const r = obj(await this.call('GET', `/api/v1/market-data/instruments/rates?instrumentIds=${ids.join(',')}`, randomUUID()));
+    const out = new Map<number, SharedRate>();
+    for (const row of [...arr(r.rates), ...arr(r.items)]) {
+      const id = num(row.instrumentID ?? row.instrumentId) ?? (ids.length === 1 ? (ids[0] as number) : null);
+      if (id === null) continue;
+      const at = Date.parse(str(row.date) ?? '');
+      out.set(id, { price: num(row.lastExecution ?? row.ask ?? row.bid ?? row.rate), at: Number.isFinite(at) ? at : null });
+    }
+    return out;
+  }
+
+  /** FIX-BOT5S: the account's portfolio (`/pnl`), shared by the bots and the pages for a few seconds; `fresh`: asked again. */
+  private pnl(fresh = false): Promise<unknown> {
+    const load = () => this.call('GET', `/api/v1/trading/info/${this.demo ? 'demo' : 'real'}/pnl`, randomUUID());
+    if (fresh) forgetPnl(this.shareKey);
+    return sharedPnl(this.shareKey, load);
+  }
+
   /** Free cash and the open positions on an instrument. */
   private async portfolio(instrumentId: number): Promise<{ cash: number | null; held: Held }> {
-    const root = obj(await this.call('GET', `/api/v1/trading/info/${this.demo ? 'demo' : 'real'}/pnl`, randomUUID()));
+    const root = obj(await this.pnl());
     const pf = Object.keys(obj(root.clientPortfolio)).length ? obj(root.clientPortfolio) : root;
     const held: Held = { instrumentId, units: 0, positions: [], rate: null };
     for (const p of arr(pf.positions)) {
@@ -306,11 +320,7 @@ export class EtoroTrader implements Trader {
 
   async instrument(_market: TradeMarket, symbol: string): Promise<InstrumentInfo> {
     const ins = await this.resolve(symbol);
-    const [{ cash, held: raw }, rawRate] = await Promise.all([this.portfolio(ins.instrumentId), this.lastOf(ins)]);
-    // FIX-ETOROFX: JPY/USD through USDJPY: its positions and its rate seen as JPY/USD's (the bot's own terms).
-    const inverse = etoroInverseOf(symbol) !== null;
-    const held = inverse ? { ...raw, positions: raw.positions.map((p) => inverted(p, rawRate)) } : raw;
-    const rate = inverse && rawRate ? 1 / rawRate : rawRate;
+    const [{ cash, held }, rate] = await Promise.all([this.portfolio(ins.instrumentId), this.lastOf(ins)]);
     const longs = held.positions.filter((p) => p.isBuy);
     const shorts = held.positions.filter((p) => !p.isBuy);
     // One side: the position, as before. Both (FD-HEDGEALL: eToro keeps every position apart, a short beside the
@@ -342,8 +352,6 @@ export class EtoroTrader implements Trader {
   }
 
   async normalize(t: OrderTicket): Promise<OrderPreview> {
-    const via = etoroInverseOf(t.symbol);
-    if (via) return this.normalizeInverse(t, via);
     const ins = await this.resolve(t.symbol);
     const [{ cash, held }, last] = await Promise.all([this.portfolio(ins.instrumentId), this.lastOf(ins)]);
     const warnings: string[] = [];
@@ -406,46 +414,6 @@ export class EtoroTrader implements Trader {
       warnings,
       errors,
     };
-  }
-
-  /**
-   * FIX-ETOROFX: an order on JPY/USD as eToro takes it, on USDJPY: the other side, its levels and prices 1/x, its units
-   * (yen) as dollars at USDJPY's rate now (eToro's when fresh, else Twelve Data's), a part closed as the same share of
-   * the positions' dollars. The form's preview is the one sent (its ticket), with what was turned said first.
-   */
-  private async normalizeInverse(t: OrderTicket, via: string): Promise<OrderPreview> {
-    const ins = await this.resolve(t.symbol);
-    const [{ held }, rate] = await Promise.all([this.portfolio(ins.instrumentId), this.lastOf(ins)]);
-    const pair = `USD/${via.slice(3)}`;
-    let u: OrderTicket;
-    if (t.close) {
-      let units = t.close.units;
-      if (units !== undefined) {
-        const picked = held.positions.filter((p) => t.close?.positionIds.includes(p.id));
-        const dollars = picked.reduce((a, p) => a + p.units, 0);
-        const own = picked.reduce((a, p) => a + p.units * (p.openRate ?? rate ?? 0), 0);
-        if (!(own > 0)) throw new TradingError('INVALID', `Unitățile pozițiilor ${pair} nu se pot citi acum.`);
-        units = Number(((units / own) * dollars).toFixed(4));
-      }
-      u = { ...t, symbol: via, side: t.side === 'buy' ? 'sell' : 'buy', close: { ...t.close, ...(units !== undefined ? { units } : {}) } };
-    } else {
-      if (t.amountIn !== 'quote' && !(rate && rate > 0)) throw new TradingError('INVALID', `Prețul ${pair} nu se poate citi acum: unitățile ordinului nu se pot calcula.`);
-      u = {
-        ...t,
-        symbol: via,
-        side: t.side === 'buy' ? 'sell' : 'buy',
-        amount: t.amountIn === 'quote' ? t.amount : Number((t.amount / (rate as number)).toFixed(4)),
-        ...(t.stopLoss !== undefined ? { stopLoss: flip(t.stopLoss) } : {}),
-        ...(t.takeProfit !== undefined ? { takeProfit: flip(t.takeProfit) } : {}),
-        ...(t.price !== undefined ? { price: flip(t.price) } : {}),
-        ...(t.triggerPrice !== undefined ? { triggerPrice: flip(t.triggerPrice) } : {}),
-      };
-    }
-    const p = await this.normalize(u);
-    const what = t.close
-      ? `La eToro, ${t.symbol} e ${pair}: se închid pozițiile ${pair}.`
-      : `La eToro, ${t.symbol} se tranzacționează ca ${pair}: ${t.side === 'buy' ? 'un long' : 'un short'} pe ${t.symbol} e ${t.side === 'buy' ? 'un short' : 'un long'} pe ${pair}${u.stopLoss !== undefined ? `, SL ${fmtPlain(u.stopLoss)}` : ''}${u.takeProfit !== undefined ? `, TP ${fmtPlain(u.takeProfit)}` : ''}.`;
-    return { ...p, warnings: [what, ...p.warnings] };
   }
 
   /** An order's lookup read as a state: filled, rejected (with eToro's reason), cancelled; null: still in flight. */
@@ -547,8 +515,8 @@ export class EtoroTrader implements Trader {
   // ---------------- FD-ORDEREDIT: a position's stop loss / take profit ----------------
 
   /** One open position as eToro gives it (with its stop loss / take profit), or null when it is no longer open. */
-  private async positionById(positionId: string): Promise<Record<string, unknown> | null> {
-    const root = obj(await this.call('GET', `/api/v1/trading/info/${this.demo ? 'demo' : 'real'}/pnl`, randomUUID()));
+  private async positionById(positionId: string, fresh = false): Promise<Record<string, unknown> | null> {
+    const root = obj(await this.pnl(fresh));
     const pf = Object.keys(obj(root.clientPortfolio)).length ? obj(root.clientPortfolio) : root;
     return arr(pf.positions).find((p) => str(p.positionID ?? p.positionId) === positionId) ?? null;
   }
@@ -628,10 +596,32 @@ export class EtoroTrader implements Trader {
         for (const c of e.changes) results.push({ change: c, what: 'cerere primită de eToro', ok: true, orderId: id, message: null });
       } catch (err) {
         const unknown = err instanceof TradingError && err.code === 'UNKNOWN_OUTCOME';
-        for (const c of e.changes) results.push({ change: c, what: 'eroare', ok: false, orderId: id, message: (err as Error).message, ...(unknown ? { unknown } : {}) });
+        // FIX-ETOROSLOW: eToro did not answer: the position read again (a few times, eToro applies a change a moment
+        // later); the levels asked for there: done.
+        if (unknown && (await this.applied(id, e.body))) {
+          for (const c of e.changes) results.push({ change: c, what: 'aplicată la eToro (verificat după)', ok: true, orderId: id, message: null });
+          continue;
+        }
+        for (const c of e.changes) results.push({ change: c, what: 'eroare', ok: false, orderId: id, message: unknown ? `${(err as Error).message} eToro n-a răspuns, iar poziția nu arată încă nivelul nou: verifică în Tranzacții peste un minut.` : (err as Error).message, ...(unknown ? { unknown } : {}) });
         if (unknown) break;
       }
     }
     return { status: modifyStatus(results), steps: results.map(({ unknown: _u, ...r }) => r) };
+  }
+
+  /** FIX-ETOROSLOW: whether a position shows the stop loss / take profit a change asked for (read up to 3 times, 3 s apart). */
+  private async applied(positionId: string, body: Record<string, unknown>): Promise<boolean> {
+    const same = (a: number | null, b: unknown) => (b === undefined ? true : typeof b === 'number' && a !== null && Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-6));
+    for (let k = 0; k < ETORO_VERIFY_READS; k++) {
+      if (k > 0) await new Promise((r) => setTimeout(r, ETORO_VERIFY_GAP_MS));
+      const p = await this.positionById(positionId, true).catch(() => null);
+      if (!p) continue;
+      const sl = p.isNoStopLoss === true ? null : num(p.stopLossRate);
+      const tp = p.isNoTakeProfit === true ? null : num(p.takeProfitRate);
+      const slOk = body.clearStopLoss === true ? sl === null || !(sl > 0) : same(sl, body.stopLossRate);
+      const tpOk = body.clearTakeProfit === true ? tp === null || !(tp > 0) : same(tp, body.takeProfitRate);
+      if (slOk && tpOk) return true;
+    }
+    return false;
   }
 }

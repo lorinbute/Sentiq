@@ -25,6 +25,11 @@ describe('the order form remembers its choices', () => {
     expect(rememberedFields(memory, 7, { close: { positionIds: ['1'] } })).toEqual({});
   });
 
+  it('FD-AIADVICE §4: the AI\'s leverage and the way its sum is written win over the memory', () => {
+    const m = rememberedFields(memory, 7, { market: 'futures', side: 'buy', orderKind: 'market', leverage: 3, amountIn: 'base', stopLoss: 90, takeProfit: 120 });
+    expect(m).toEqual({ marginMode: 'cross', reduceOnly: false, tif: 'gtc' });
+  });
+
   it('opens on the account asked for, else the one used last for that kind, if it can still trade', () => {
     expect(initialAccount(memory, { accountId: 4 }, [4, 7])).toBe(4);
     expect(initialAccount(memory, { kind: 'crypto' }, [4, 7])).toBe(7);

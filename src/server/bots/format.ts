@@ -21,8 +21,8 @@ function digits(v: number, min: number, max: number): string {
   return f.format(v);
 }
 
-/** A price with the decimals FIX-DECIMALS shows: 2 from 1 on, 4 under 1; a forex / commodity rate (`fx`) 4 under 10. */
-export const price = (v: number, fx = false): string => digits(v, 0, priceDecimals(v, fx));
+/** A price with the decimals FIX-DECIMALS shows: 2 from 1 on, 4 under 1. */
+export const price = (v: number): string => digits(v, 0, priceDecimals(v));
 
 /** FIX-BOTBUDGET: a sum in a bot's currency: two decimals in dollars, in a coin as FIX-DECIMALS shows (0,0005 BTC). */
 export const money = (v: number, currency: string): string => (isUsdQuote(currency) ? num(v, 2, 2) : num(v, 8));

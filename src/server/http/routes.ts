@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { indexById, indexId, LISTED_SYMBOL_RE } from '../../shared/indices.ts';
-import { DAY_MS, dayKey, isDayKey, isTimeframe, type Timeframe } from '../../shared/time.ts';
+import { DAY_MS, dayKey, isDayKey, isTimeframe, tfSeconds, type Timeframe } from '../../shared/time.ts';
 import type { AppContext } from '../context.ts';
 import { readContext } from '../market/context.ts';
 import { coinLogo } from '../market/logos.ts';
@@ -30,7 +30,7 @@ import { SOURCE_COLUMNS, syncStockSources, type SourceRow } from '../news/source
 import { BIN } from '../db/schema.ts';
 import { formatIssues, TWELVEDATA_KEY_INVALID, TWELVEDATA_KEY_RE, ValidationError } from '../settings.ts';
 import { AI_PROVIDERS } from '../../shared/ai.ts';
-import { modifyTicketSchema, orderTicketSchema, reverseTicketSchema } from '../../shared/trading.ts';
+import { closeAllSchema, modifyTicketSchema, orderTicketSchema, reverseTicketSchema } from '../../shared/trading.ts';
 import { COOLDOWN_MS, minutes } from '../auth/throttle.ts';
 import { hashToken } from '../auth/sessions.ts';
 import { PRESENCE_TAB_RE } from '../../shared/presence.ts';
@@ -41,7 +41,6 @@ import { relyingParty } from './auth-routes.ts';
 import { readCookie, setCookie } from './cookies.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { MAX_LISTS, MAX_WATCHED, type UnionChange, type WatchAdd } from '../watchlists/service.ts';
-import { FX_SYMBOL_RE } from '../../shared/fx.ts';
 import { describeAiError } from '../ai/types.ts';
 import { mapExchangeError, MAX_ACCOUNTS_PER_USER, type AccountView } from '../exchange/accounts.ts';
 
@@ -358,8 +357,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
   // follows) and its older changing routes work on the lists, for a tab opened before the update.
   const aliasesSchema = z.array(z.string().trim().min(3).max(40)).max(10);
   // A ticker of any kind (BTC, AAPL, BRK.B, ^SPX), for the routes that address an existing row.
-  // FD-FXCOMMODITIES: a forex pair or a commodity by its Twelve Data symbol ("EUR/USD", "XAU/USD"; "/" encoded in a path).
-  const symbolRe = /^\^?[A-Z0-9][A-Z0-9.-]{0,14}$|^[A-Z0-9]{1,10}\/[A-Z]{3}$/;
+  const symbolRe = /^\^?[A-Z0-9][A-Z0-9.-]{0,14}$/;
   const watchAddSchema = z.discriminatedUnion('kind', [
     z.object({
       kind: z.literal('crypto'),
@@ -383,20 +381,9 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
         .transform((v, c) => indexId(v) ?? (c.addIssue({ code: 'custom', message: 'Indice necunoscut' }), z.NEVER)),
       aliases: aliasesSchema.optional(),
     }),
-    // FD-FXCOMMODITIES: one of Twelve Data's pairs or commodities (checked in its list, with the user's key).
-    z.object({ kind: z.literal('forex'), coin: z.string().trim().toUpperCase().regex(FX_SYMBOL_RE), aliases: aliasesSchema.optional() }),
-    z.object({ kind: z.literal('commodity'), coin: z.string().trim().toUpperCase().regex(FX_SYMBOL_RE), aliases: aliasesSchema.optional() }),
   ]);
-  // Older clients send no kind.
-  const watchAdd = async (userId: number, body: unknown): Promise<WatchAdd> => {
-    const w = parse(watchAddSchema, { kind: 'crypto', ...((body ?? {}) as object) });
-    if (w.kind !== 'forex' && w.kind !== 'commodity') return w;
-    // FD-FXCOMMODITIES: only with the user's Twelve Data key, only what Twelve Data lists (its name kept).
-    if (!(await ctx.stocks.hasKey(userId))) throw new ValidationError('Forex și mărfurile cer cheia ta Twelve Data (Setări → Date pentru acțiuni).');
-    const entry = await ctx.stocks.fxEntry(userId, w.kind, w.coin);
-    if (!entry) throw new ValidationError(`Twelve Data nu are ${w.kind === 'forex' ? 'perechea' : 'marfa'} ${w.coin}.`);
-    return { ...w, name: entry.name };
-  };
+  // Older clients send no kind. FD-NOFX: forex and commodities are out of the app (the schema refuses them).
+  const watchAdd = async (_userId: number, body: unknown): Promise<WatchAdd> => parse(watchAddSchema, { kind: 'crypto', ...((body ?? {}) as object) });
   const listWatchlist = async (userId: number) => (await ctx.watchlists.view(userId)).items;
   /** The rest of the app hears of a symbol new to the user or no longer followed (FD-AUTOFEED, FD-WATCHLISTS §6). */
   const afterUnion = async (user: { role: string }, change: UnionChange) => {
@@ -431,7 +418,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
       const row = await db.get<{ kind: string }>('SELECT kind FROM watchlist WHERE user_id = ? AND coin = ?', [user.id, coin]);
       if (!row) throw new NotFoundError(`${coin} nu este urmărit`);
       if (row.kind !== 'crypto' && patch.quote !== undefined && patch.quote !== 'USD')
-        throw new ValidationError(row.kind === 'index' ? 'Indicii sunt cotați în USD' : row.kind === 'forex' || row.kind === 'commodity' ? 'Perechea își are moneda în simbol' : 'Acțiunile sunt cotate în USD');
+        throw new ValidationError(row.kind === 'index' ? 'Indicii sunt cotați în USD' : 'Acțiunile sunt cotate în USD');
       await db.run('UPDATE watchlist SET quote = COALESCE(?, quote), aliases = COALESCE(?, aliases) WHERE user_id = ? AND coin = ?', [
         patch.quote ?? null,
         patch.aliases ? JSON.stringify(patch.aliases) : null,
@@ -504,7 +491,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
   });
 
   // FD-WATCHLISTS §3: the "Date financiare" popup of a symbol (its description as the source wrote it: no translation).
-  const profileQuery = z.object({ kind: z.enum(['crypto', 'stock', 'index', 'forex', 'commodity']), symbol: z.string().trim().toUpperCase().regex(symbolRe) });
+  const profileQuery = z.object({ kind: z.enum(['crypto', 'stock', 'index']), symbol: z.string().trim().toUpperCase().regex(symbolRe) });
   const nameOf = async (userId: number, coin: string) => (await db.get<{ name: string | null }>('SELECT name FROM watchlist WHERE user_id = ? AND coin = ?', [userId, coin]))?.name ?? null;
 
   app.get('/api/symbols/profile', async (req) => {
@@ -544,21 +531,25 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
   });
 
   // ---------------- market ----------------
+  // FD-YAHOOLIVE: a share chart's last candles, asked every second (the one forming moves with Yahoo's price stream): the
+  // same candles as /api/market/candles (its kept bars, nothing read again for it), only the last three.
+  app.get('/api/market/live', async (req) => {
+    const q = parse(
+      z.object({
+        symbol: z.string().trim().toUpperCase().regex(STOCK_SYMBOL_RE),
+        tf: z
+          .string()
+          .refine(isTimeframe, 'Unsupported timeframe')
+          .refine((tf) => tfSeconds(tf as Timeframe) < 86_400, 'Doar intraday'),
+      }),
+      req.query,
+    );
+    return ctx.stocks.liveTail(q.symbol, q.tf as Timeframe, me(req).id);
+  });
+
   app.get('/api/market/candles', async (req) => {
     const s = await ctx.marketSource.forUser(me(req).id);
-    const { asset } = parse(z.object({ asset: z.enum(['crypto', 'stock', 'index', 'forex', 'commodity']).default('crypto') }).passthrough(), req.query);
-    if (asset === 'forex' || asset === 'commodity') {
-      // FD-FXCOMMODITIES: a pair or a commodity by its Twelve Data symbol ("EUR/USD"), with the user's key.
-      const q = parse(
-        z.object({
-          symbol: z.string().trim().toUpperCase().regex(FX_SYMBOL_RE),
-          tf: z.string().refine(isTimeframe, 'Unsupported timeframe'),
-          limit: z.coerce.number().int().min(50).max(5000).default(s.candles),
-        }),
-        req.query,
-      );
-      return ctx.stocks.fxCandles(q.symbol, q.tf as Timeframe, q.limit, me(req).id, true);
-    }
+    const { asset } = parse(z.object({ asset: z.enum(['crypto', 'stock', 'index']).default('crypto') }).passthrough(), req.query);
     if (asset === 'index') {
       // FD-INDICES: daily and weekly candles of one of the catalog's indices ("SPX" or "^SPX").
       const q = parse(
@@ -629,44 +620,19 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
 
   app.get('/api/stocks/quotes', async (req) => {
     const { symbols } = parse(z.object({ symbols: tickers }), req.query);
-    const one = (sym: string) =>
-      ctx.stocks.quote(sym).catch((err: Error) => ({ symbol: sym, name: null, last: null, change: null, changePct: null, status: null, fetchedAt: Date.now(), error: err.message.slice(0, 200) }));
-    // Five at a time: quick for a long watchlist, gentle with Nasdaq; the order of the request is kept.
+    // FD-EXTHOURS: the shares in one CNBC request; Nasdaq (five at a time) only for those CNBC lacks. The order is kept.
     const out = [];
-    for (let i = 0; i < symbols.length; i += 5) out.push(...(await Promise.all(symbols.slice(i, i + 5).map(one))));
+    for (let i = 0; i < symbols.length; i += 25) {
+      const part = symbols.slice(i, i + 25);
+      const got = await ctx.stocks.quoteMany(part);
+      out.push(...got.map((q, j) => (q instanceof Error ? { symbol: part[j] as string, name: null, last: null, change: null, changePct: null, status: null, fetchedAt: Date.now(), error: q.message.slice(0, 200) } : q)));
+    }
     return out;
   });
 
   app.get('/api/stocks/search', async (req) => {
     const { q } = parse(z.object({ q: z.string().trim().min(1).max(40) }), req.query);
     return ctx.stocks.search(q, me(req).id);
-  });
-
-  // ---------------- FD-FXCOMMODITIES: forex pairs and commodities (Twelve Data, the user's key) ----------------
-  const fxKindParam = z.enum(['forex', 'commodity']);
-  const fxSymbols = z
-    .string()
-    .transform((v) => [...new Set(v.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean))])
-    .pipe(z.array(z.string().regex(FX_SYMBOL_RE)).min(1).max(MAX_WATCHED));
-
-  /** Whether the user can have them (their key): without it the categories are hidden. */
-  app.get('/api/fx/info', async (req) => ({ available: await ctx.stocks.hasKey(me(req).id) }));
-
-  app.get('/api/fx/search', async (req) => {
-    const q = parse(z.object({ kind: fxKindParam, q: z.string().trim().max(40).default('') }), req.query);
-    return ctx.stocks.fxSearch(me(req).id, q.kind, q.q);
-  });
-
-  app.get('/api/fx/quotes', async (req) => {
-    const { symbols } = parse(z.object({ symbols: fxSymbols }), req.query);
-    const userId = me(req).id;
-    if (!(await ctx.stocks.hasKey(userId))) throw new ValidationError('Forex și mărfurile cer cheia ta Twelve Data (Setări → Date pentru acțiuni).');
-    const one = (sym: string) =>
-      ctx.stocks.fxQuote(userId, sym).catch((err: Error) => ({ symbol: sym, last: null, change: null, changePct: null, open: false, fetchedAt: Date.now(), error: err.message.slice(0, 200) }));
-    // Five at a time (a credit each), in the request's order.
-    const out = [];
-    for (let i = 0; i < symbols.length; i += 5) out.push(...(await Promise.all(symbols.slice(i, i + 5).map(one))));
-    return out;
   });
 
   app.get('/api/stocks/spark', async (req) => {
@@ -705,6 +671,35 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     const u = me(req);
     await ctx.summary.generate(u.id, dayKey(Date.now(), (await mine(req)).timezone));
     return summaryState(req);
+  });
+
+  // FD-AIADVICE: the AI's view of a trade on the chart's symbol and timeframe, by the user's own AI.
+  const adviceQuery = z
+    .object({
+      asset: z.enum(['crypto', 'stock']),
+      symbol: z.string().trim().max(40),
+      tf: z.string().refine(isTimeframe, 'Unsupported timeframe'),
+    })
+    .superRefine((v, c) => {
+      const ok = v.asset === 'crypto' ? PAIR_RE.test(v.symbol) : STOCK_SYMBOL_RE.test(v.symbol.toUpperCase());
+      if (!ok) c.addIssue({ code: 'custom', path: ['symbol'], message: 'Simbol necunoscut' });
+    })
+    .transform((v) => ({ asset: v.asset, symbol: v.asset === 'crypto' ? v.symbol : v.symbol.toUpperCase(), tf: v.tf as Timeframe }));
+  const adviceState = async (req: FastifyRequest, q: z.infer<typeof adviceQuery>) => {
+    const u = me(req);
+    const ai = await ctx.ai.config(u.id);
+    return {
+      advice: await ctx.advice.latest(u.id, q),
+      hasKey: ai.key !== null,
+      ai: { provider: ai.provider, model: ai.model },
+      retryAt: await ctx.advice.retryAt(u.id, q),
+    };
+  };
+  app.get('/api/advice', async (req) => adviceState(req, parse(adviceQuery, req.query)));
+  app.post('/api/advice', async (req) => {
+    const q = parse(adviceQuery, req.body);
+    await ctx.advice.generate(me(req).id, q);
+    return adviceState(req, q);
   });
 
   // FD-ECON: the economic indicators by country (common to every user).
@@ -798,6 +793,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     }
     if (
       prev.scanner.tf !== next.scanner.tf ||
+      prev.scanner.strategy !== next.scanner.strategy ||
       prev.market.exchange !== next.market.exchange ||
       JSON.stringify(prev.marketData) !== JSON.stringify(next.marketData) ||
       JSON.stringify(prev.indicator) !== JSON.stringify(next.indicator)
@@ -950,6 +946,8 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     const { id } = parse(idParam, req.params);
     await ownPaper(req, id);
     await ctx.paper.settings(id, req.body);
+    // FD-PAPERBUDGET: a new budget changes the money: the portfolio is read again.
+    ctx.accounts.invalidate(id);
     return (await ctx.accounts.view(id)) as AccountView;
   });
 
@@ -1247,6 +1245,14 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     const { id } = parse(idParam, req.params);
     await ownAccount(req, id);
     return ctx.trading.reverse(me(req).id, reverseFor(id, req.body));
+  });
+
+  // FD-CLOSEALL: „Închide tot”: the account's open positions the confirmation named, closed at market.
+  app.post('/api/trading/:id/close-all', async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(closeAllSchema, req.body);
+    await ownAccount(req, id);
+    return ctx.trading.closeAll(me(req).id, id, b);
   });
 
   app.post('/api/trading/:id/cancel', async (req) => {

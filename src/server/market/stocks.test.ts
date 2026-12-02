@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { testDb } from '../test/db.ts';
 import { setFetchImpl } from '../net/http.ts';
+import type { CnbcClient } from './cnbc.ts';
 import { MarketError } from './market.ts';
 import { parseCnn, readStockContext, refreshStockContext } from './stock-context.ts';
 import {
@@ -39,6 +40,8 @@ afterEach(() => {
 });
 
 const NY = 'America/New_York';
+/** CNBC that knows no symbol and has no bars: these tests are of Nasdaq and Twelve Data (FD-EXTHOURS has its own). */
+const noCnbc = { quotes: async () => [], bars: async () => [] } as unknown as CnbcClient;
 
 describe('company names', () => {
   it('drops legal suffixes and share classes', () => {
@@ -140,7 +143,7 @@ describe('FIX-TDBOTS: the bots come first in the credits', () => {
     const db = await testDb();
     const now = Date.parse('2026-10-21T15:45:11Z');
     const budget = new CreditBudget({ now: () => now, perMinute: 8, perDay: null });
-    const s = new StockData({ db, key: async () => 'b'.repeat(32), now: () => now, nasdaq: fakeNasdaq().n, budget });
+    const s = new StockData({ cnbc: noCnbc, db, key: async () => 'b'.repeat(32), now: () => now, nasdaq: fakeNasdaq().n, budget });
     serve((u) =>
       u.pathname === '/time_series'
         ? { body: { meta: { exchange: 'NASDAQ', exchange_timezone: 'America/New_York' }, values: [{ datetime: '2026-10-21 11:40:00', open: '2', high: '2.2', low: '1.9', close: '2.1', volume: '5' }], status: 'ok' } }
@@ -218,7 +221,7 @@ describe('Twelve Data plan (FD-TDPLAN)', () => {
     const db = await testDb();
     let key: string | null = 'a'.repeat(28) + 'wxyz';
     // Another day than the test above, whose thousands of credits are still in this schema's count.
-    const s = new StockData({ db, key: async () => key, now: () => Date.parse('2026-10-20T15:00:00Z') });
+    const s = new StockData({ cnbc: noCnbc, db, key: async () => key, now: () => Date.parse('2026-10-20T15:00:00Z') });
     await s.budget(1).ready;
     serve((u) => (u.pathname === '/api_usage' ? { body: { current_usage: 0, plan_limit: 55, plan_category: 'grow', timestamp: 'x' } } : undefined));
     expect(await s.refreshPlan(1)).toEqual({ category: 'grow', perMinute: 55, perDay: null });
@@ -236,7 +239,7 @@ describe('Twelve Data plan (FD-TDPLAN)', () => {
     const keys: Record<number, string | null> = { 1: 'a'.repeat(28) + 'aaaa', 2: 'b'.repeat(28) + 'bbbb', 3: null };
     const now = Date.parse('2026-10-21T15:00:00Z');
     const f = fakeNasdaq();
-    const s = new StockData({ db, key: async (u) => keys[u] ?? null, now: () => now, nasdaq: f.n });
+    const s = new StockData({ cnbc: noCnbc, db, key: async (u) => keys[u] ?? null, now: () => now, nasdaq: f.n });
     const used: string[] = [];
     serve((u) => {
       if (u.pathname === '/api_usage') return { body: { plan_limit: u.searchParams.get('apikey')?.startsWith('a') ? 55 : 8, plan_daily_limit: u.searchParams.get('apikey')?.startsWith('a') ? null : 800, plan_category: 'x' } };
@@ -285,7 +288,7 @@ describe('FIX-STOCKLIVE: the candle forming, from the live price', () => {
     // 11:45:11 in New York; Twelve Data has published up to the 11:43 candle (closed ones only, a minute late).
     let now = Date.parse('2026-10-21T15:45:11Z');
     const f = fakeNasdaq();
-    const s = new StockData({ db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: f.n });
+    const s = new StockData({ cnbc: noCnbc, db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: f.n });
     let published = ['2026-10-21 11:42:00', '2026-10-21 11:43:00'];
     let price = 2.5;
     const calls: string[] = [];
@@ -323,8 +326,9 @@ describe('FIX-STOCKLIVE: the candle forming, from the live price', () => {
     r = await s.candles('AAPL', '1m', 50, 1, true);
     expect(r.candles.map((c) => c.t)).toEqual([t('42'), t('43'), t('44'), t('45'), t('46'), t('47')]);
     expect(r.candles.find((c) => c.t === t('45'))).toMatchObject({ c: 2.1 });
-    // The credits: a series a minute, a price each read past 25 s.
-    expect(calls).toEqual(['series', 'price', 'price', 'price', 'series', 'price']);
+    // The credits (FIX-CHARTFAST): a series again whenever a new candle is due (at most every 10 s: here at each read,
+    // 11:44 not published yet), a price each read past 25 s (CNBC's first, none here).
+    expect(calls).toEqual(['series', 'price', 'series', 'price', 'series', 'price', 'series', 'price']);
     // A bot's or the scanner's read: Twelve Data's own candles only (no candle built from prices).
     expect((await s.candles('AAPL', '1m', 50, 1)).candles.map((c) => c.t)).toEqual([t('42'), t('43'), t('44'), t('45')]);
   });
@@ -334,7 +338,7 @@ describe('FIX-STOCKLIVE: the candle forming, from the live price', () => {
     // 13:21:27 in New York: Twelve Data's 5m candle 13:20 is forming, at the 13:20 minute's close.
     const now = Date.parse('2026-10-21T17:21:27Z');
     const f = fakeNasdaq();
-    const s = new StockData({ db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: f.n });
+    const s = new StockData({ cnbc: noCnbc, db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: f.n });
     serve((u) => {
       if (u.pathname === '/time_series') return { body: { meta: { exchange: 'NASDAQ', exchange_timezone: 'America/New_York' }, values: [{ datetime: '2026-10-21 13:15:00', open: '348', high: '348.5', low: '347.9', close: '348.14', volume: '1' }, { datetime: '2026-10-21 13:20:00', open: '348.14', high: '348.6', low: '348.1', close: '348.545', volume: '1' }], status: 'ok' } };
       if (u.pathname === '/price') return { body: { price: '348.9' } };
@@ -349,7 +353,7 @@ describe('FIX-STOCKLIVE: the candle forming, from the live price', () => {
     const db = await testDb();
     const now = Date.parse('2026-10-21T15:45:11Z');
     const closed = fakeNasdaq({ status: 'closed' });
-    const s = new StockData({ db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: closed.n });
+    const s = new StockData({ cnbc: noCnbc, db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: closed.n });
     let prices = 0;
     serve((u) => {
       if (u.pathname === '/time_series') return { body: { meta: { exchange: 'NASDAQ', exchange_timezone: 'America/New_York' }, values: [{ datetime: '2026-10-21 11:43:00', open: '2', high: '2', low: '2', close: '2', volume: '1' }], status: 'ok' } };
@@ -361,90 +365,6 @@ describe('FIX-STOCKLIVE: the candle forming, from the live price', () => {
     });
     expect((await s.candles('AAPL', '1m', 50, 1, true)).candles).toHaveLength(1);
     expect(prices).toBe(0);
-  });
-});
-
-describe('FD-FXCOMMODITIES: forex pairs and commodities', () => {
-  const fxServe = (calls: string[], closes: string[] = ['1.0800', '1.0810']) =>
-    serve((u) => {
-      calls.push(u.pathname);
-      if (u.pathname === '/forex_pairs')
-        return {
-          body: {
-            data: [
-              { symbol: 'AED/ARS', currency_group: 'Exotic', currency_base: 'UAE Dirham', currency_quote: 'Argentinian Peso' },
-              { symbol: 'EUR/GBP', currency_group: 'Minor', currency_base: 'Euro', currency_quote: 'British Pound' },
-              { symbol: 'EUR/USD', currency_group: 'Major', currency_base: 'Euro', currency_quote: 'US Dollar' },
-              { symbol: 'GBP/USD', currency_group: 'Major', currency_base: 'British Pound', currency_quote: 'US Dollar' },
-            ],
-            status: 'ok',
-          },
-        };
-      if (u.pathname === '/commodities')
-        return { body: { data: [{ symbol: 'XAU/USD', name: 'Gold Spot', category: 'Precious Metal' }, { symbol: 'XAGg/EUR', name: 'Gram Silver', category: 'Precious Metal' }, { symbol: 'WTI/USD', name: 'Crude Oil WTI Spot', category: 'Energy' }, { symbol: 'HG1', name: 'Copper Spot', category: 'Industrial Metal' }], status: 'ok' } };
-      // FIX-FXTIME: as Twelve Data answers a pair: no exchange_timezone; its times in UTC only when asked so (else Sydney's).
-      if (u.pathname === '/time_series')
-        return {
-          body: {
-            meta: { symbol: 'EUR/USD', type: 'Physical Currency' },
-            values: closes.map((c, i) => ({ datetime: u.searchParams.get('timezone') === 'UTC' ? `2026-11-21 0${i}:00:00` : `2026-11-21 1${i + 1}:00:00`, open: c, high: c, low: c, close: c })),
-            status: 'ok',
-          },
-        };
-      if (u.pathname === '/quote') return { body: { symbol: 'EUR/USD', close: '1.0812', change: '0.0012', percent_change: '0.11', is_market_open: false, status: 'ok' } };
-      return undefined;
-    });
-
-  it('lists them once a day, searches the majors first, leaves the mixed-case symbols out and names the commodities in Romanian', async () => {
-    const db = await testDb();
-    const now = Date.parse('2026-11-20T10:00:00Z');
-    const s = new StockData({ db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: fakeNasdaq().n });
-    const calls: string[] = [];
-    fxServe(calls);
-    expect((await s.fxSearch(1, 'forex', '')).map((r) => r.symbol)).toEqual(['EUR/USD', 'GBP/USD', 'EUR/GBP', 'AED/ARS']);
-    expect((await s.fxSearch(1, 'forex', 'eur')).map((r) => r.symbol)).toEqual(['EUR/USD', 'EUR/GBP']);
-    expect((await s.fxSearch(1, 'forex', 'eurusd')).map((r) => r.symbol)).toEqual(['EUR/USD']);
-    expect((await s.fxSearch(1, 'forex', 'pound')).map((r) => r.symbol)).toEqual(['GBP/USD', 'EUR/GBP']);
-    expect(await s.fxSearch(1, 'commodity', '')).toEqual([
-      { symbol: 'XAU/USD', name: 'Aur', group: 'Precious Metal' },
-      { symbol: 'WTI/USD', name: 'Petrol WTI', group: 'Energy' },
-      { symbol: 'HG1', name: 'Cupru', group: 'Industrial Metal' },
-    ]);
-    expect((await s.fxSearch(1, 'commodity', 'aur')).map((r) => r.symbol)).toEqual(['XAU/USD']);
-    // Found in English too (the user looked for „crude oil”): Twelve Data's name, the aliases.
-    expect((await s.fxSearch(1, 'commodity', 'crude oil')).map((r) => r.symbol)).toEqual(['WTI/USD']);
-    expect((await s.fxSearch(1, 'commodity', 'oil')).map((r) => r.symbol)).toEqual(['WTI/USD']);
-    expect((await s.fxSearch(1, 'commodity', 'gold')).map((r) => r.symbol)).toEqual(['XAU/USD']);
-    expect((await s.fxSearch(1, 'commodity', 'petrol')).map((r) => r.symbol)).toEqual(['WTI/USD']);
-    expect(calls.filter((c) => c === '/forex_pairs')).toHaveLength(1);
-    expect(await s.fxEntry(1, 'forex', 'EUR/USD')).toMatchObject({ name: 'Euro / US Dollar' });
-    expect(await s.fxEntry(1, 'forex', 'EUR/XYZ')).toBeNull();
-  });
-
-  it('without a key: nothing found, candles refused', async () => {
-    const db = await testDb();
-    const s = new StockData({ db, key: async () => null, now: () => Date.parse('2026-11-20T10:00:00Z'), nasdaq: fakeNasdaq().n });
-    expect(await s.fxSearch(1, 'forex', 'eur')).toEqual([]);
-    await expect(s.fxCandles('EUR/USD', '1h', 50, 1)).rejects.toThrow(/cer cheia ta Twelve Data/);
-  });
-
-  it('candles from Twelve Data in its time zone; over the weekend nothing is built from the live price; the quote kept a minute', async () => {
-    const db = await testDb();
-    // Saturday: the 24/5 week is closed.
-    let now = Date.parse('2026-11-21T10:00:00Z');
-    const s = new StockData({ db, key: async () => 'a'.repeat(28) + 'aaaa', now: () => now, nasdaq: fakeNasdaq().n });
-    const calls: string[] = [];
-    fxServe(calls);
-    const r = await s.fxCandles('EUR/USD', '1h', 50, 1, true);
-    expect(r.candles.map((c) => c.t)).toEqual([Date.parse('2026-11-21T00:00:00Z'), Date.parse('2026-11-21T01:00:00Z')]);
-    // A pair's four decimals on the chart (1,0810), not a share's two.
-    expect(r.pricePrecision).toBe(4);
-    expect(calls).not.toContain('/price');
-    const q = await s.fxQuote(1, 'EUR/USD');
-    expect(q).toMatchObject({ symbol: 'EUR/USD', last: 1.0812, changePct: 0.11, open: false });
-    now += 30_000;
-    await s.fxQuote(1, 'EUR/USD');
-    expect(calls.filter((c) => c === '/quote')).toHaveLength(1);
   });
 });
 
@@ -540,7 +460,7 @@ describe('StockData', () => {
   });
 
   it('asks for the key on intraday timeframes', async () => {
-    const s = new StockData({ key: async () => null, nasdaq: fakeNasdaq().n });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: fakeNasdaq().n });
     await expect(s.candles('AAPL', '1h', 100, 1)).rejects.toMatchObject({ code: 'UNSUPPORTED_TIMEFRAME' });
     await expect(s.candles('aapl!', '1d', 100, 1)).rejects.toMatchObject({ code: 'UNKNOWN_SYMBOL' });
   });
@@ -553,7 +473,7 @@ describe('StockData', () => {
       { symbol: 'FB', name: 'old', exchange: '', type: 'Acțiune' },
       { symbol: 'META', name: 'Meta Platforms, Inc. Class A Common Stock', exchange: 'NASDAQ-GS', type: 'Acțiune' },
     ];
-    const s = new StockData({ key: async () => null, nasdaq: f.n });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n });
     await expect(s.candles('FB', '1d', 50, 1)).rejects.toMatchObject({ code: 'UNKNOWN_SYMBOL', message: 'FB nu are istoric la Nasdaq; încearcă META', suggestions: ['META'] });
     // The closest spelling first.
     n.search = async () => ['AADX', 'AAOI', 'AAPL', 'APLE'].map((symbol) => ({ symbol, name: symbol, exchange: '', type: 'Acțiune' }));
@@ -565,7 +485,7 @@ describe('StockData', () => {
   it('serves daily candles from Nasdaq, cached, and the last ones when Nasdaq fails', async () => {
     let now = Date.parse('2026-10-13T15:00:00Z');
     const f = fakeNasdaq();
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     const a = await s.candles('AAPL', '1d', 100, 1);
     expect(a).toMatchObject({ exchange: 'nasdaq', symbol: 'AAPL', tf: '1d', pricePrecision: 2 });
     expect(a.candles).toHaveLength(100);
@@ -589,7 +509,7 @@ describe('StockData', () => {
     const n = f.n as unknown as { marketStatus: (now: number) => Promise<MarketStatus> };
     // On weekends the "opening time" Nasdaq reports can be in the past: it must not matter.
     n.marketStatus = async (t) => ({ state, label: '', opensAt: Date.parse('2026-10-16T13:30:00Z'), closesAt: null, fetchedAt: t });
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     await s.candles('AAPL', '1d', 50, 1);
     now += 30 * 3_600_000;
     await s.candles('AAPL', '1d', 50, 1);
@@ -618,7 +538,7 @@ describe('StockData', () => {
     const f = fakeNasdaq();
     const n = f.n as unknown as { marketStatus: (now: number) => Promise<MarketStatus> };
     n.marketStatus = async (t) => (reads++, { state, label: state, opensAt: open, closesAt: close, fetchedAt: t });
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     expect((await s.marketStatus())?.state).toBe('pre');
     // The open has passed: open by the clock, though Nasdaq still says "pre" (it is asked again every 20 s, not 5 min).
     now = open + 5_000;
@@ -657,7 +577,7 @@ describe('StockData', () => {
       if (down) throw new Error('HTTP 403');
       return { state: 'closed', label: '', opensAt: null, closesAt: null, fetchedAt: t };
     };
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     await s.candles('AAPL', '1d', 50, 1);
     // Nasdaq's state stops answering over the weekend; on Monday the chart refreshes on its normal TTL.
     down = true;
@@ -669,7 +589,7 @@ describe('StockData', () => {
   it('keeps quotes 15 minutes while the market is closed', async () => {
     let now = Date.parse('2026-10-17T15:00:00Z');
     const f = fakeNasdaq({ status: 'closed' });
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     await s.marketStatus();
     await s.quote('AAPL');
     now += 10 * 60_000;
@@ -685,7 +605,7 @@ describe('StockData', () => {
   it('caches quotes a minute and keeps the last one on errors', async () => {
     let now = Date.parse('2026-10-13T15:00:00Z');
     const f = fakeNasdaq();
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     expect((await s.quote('AAPL')).last).toBe(340.97);
     await s.quote('AAPL');
     expect(f.calls.quote).toBe(1);
@@ -698,7 +618,7 @@ describe('StockData', () => {
   it('FIX-BOTPRICE: a bot\'s look takes a quote at most 25 s old; the others keep a minute', async () => {
     let now = Date.parse('2026-10-13T15:00:00Z');
     const f = fakeNasdaq();
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     await s.quote('AAPL', 25_000);
     now += 20_000;
     await s.quote('AAPL', 25_000);
@@ -736,7 +656,7 @@ describe('stock market context', () => {
     const db = await testDb();
     let now = Date.parse('2026-10-13T06:00:00Z');
     const f = fakeNasdaq({ status: 'closed' });
-    const s = new StockData({ key: async () => null, nasdaq: f.n, now: () => now });
+    const s = new StockData({ cnbc: noCnbc, key: async () => null, nasdaq: f.n, now: () => now });
     let cnnCalls = 0;
     const fetchCnn = async () => {
       cnnCalls++;

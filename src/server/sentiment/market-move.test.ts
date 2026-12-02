@@ -7,9 +7,9 @@ import { testDb } from '../test/db.ts';
 import { SecretBox } from '../secrets/crypto.ts';
 import { SettingsService } from '../settings.ts';
 import { readJobData } from '../jobs/scheduler.ts';
-import { computeIndex, DEFAULT_INDEX_PARAMS, effects, explainIndex, indexValue, intradaySeries, toIndex, type IndexItem } from './daily-index.ts';
+import { computeIndex, DEFAULT_INDEX_PARAMS, effects, explainIndex, indexValue, intradaySeries, shrunkWith, toIndex, valueOfShrunk, type IndexItem } from './daily-index.ts';
 import { DAILY_JOB, DailySentimentService, INDEX_VERSION } from './daily.ts';
-import { cryptoAt, KEEP_HISTORY_MS, MARKET_RULES, MarketMoves, marketAt, sessionsOf, TAPE_TTL_MS, type CryptoSeries, type MarketSeries, type MarketTape } from './market-move.ts';
+import { cryptoAt, KEEP_HISTORY_MS, MARKET_RULES, MarketMoves, marketAt, sessionsOf, TAPE_TTL_MS, type CryptoSeries, type ExtendedTape, type MarketSeries, type MarketSession, type MarketTape } from './market-move.ts';
 
 const NY = 'America/New_York';
 const H = 3_600_000;
@@ -25,11 +25,16 @@ function weekdays(last: string, n: number): string[] {
   return out;
 }
 
-/** Daily bars of the sessions `days`: alternately ±`typical` from 100, the last one moving `last` (a fraction). */
+/**
+ * Daily bars of the sessions `days`: alternately ±`typical` from 100 (a pair loses typical², so the closes drift down a
+ * little), the one before the last up by a hair more, so its close is the highest of the last days (no shadow,
+ * FIX-STOCKSHADOW / FIX-SHADOW7), the last one moving `last` (a fraction).
+ */
 function daily(days: string[], typical: number, last: number): Candle[] {
   let c = 100;
   return days.map((day, i) => {
-    if (i > 0) c *= 1 + (i === days.length - 1 ? last : i % 2 ? typical : -typical);
+    const up = i === days.length - 2 ? typical + 10 * typical * typical : typical;
+    if (i > 0) c *= 1 + (i === days.length - 1 ? last : (days.length - 1 - i) % 2 ? up : -typical);
     return { t: zonedTimeToUtc(day, NY), o: c, h: c, l: c, c, v: 0 };
   });
 }
@@ -51,37 +56,32 @@ function crashTape(opts: { bars?: boolean } = {}): MarketTape {
 }
 
 const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
 /** Now, for the coins: 20 Nov 2026, 15:20 UTC (inside an hourly candle). */
 const NOW_C = Date.UTC(2026, 10, 20, 15, 20);
 
 /**
- * BTC and ETH: 70 complete UTC days alternating ±`typical` (BTC 1%, ETH 2%), then hourly candles of the last 3 days:
- * flat until 24 hours ago, then down `last` (BTC −6%, ETH −8%) by now; the newest candle is the one forming.
+ * Coins (BTC and ETH, or `ids`): hourly candles of the 3 days to `now` (`NOW_C`), flat at 100 until 24 hours before it,
+ * then moving `last` (BTC −6%, ETH −8%) by it; the newest candle is the one forming.
  */
-function coinTape(o: { last?: [number, number]; stale?: boolean } = {}): CryptoSeries[] {
-  const [btc, eth] = o.last ?? [-0.06, -0.08];
-  const make = (id: string, typical: number, last: number): CryptoSeries => {
-    const today = Math.floor(NOW_C / DAY_MS) * DAY_MS;
-    let c = 100;
-    const days = Array.from({ length: 71 }, (_, i) => {
-      if (i > 0) c *= 1 + (i % 2 ? typical : -typical);
-      return { t: today - (70 - i) * DAY_MS, o: c, h: c, l: c, c, v: 0 };
-    });
-    const base = days.at(-2)?.c as number;
-    const end = o.stale ? NOW_C - 5 * HOUR_MS : NOW_C;
+function coinTape(o: { last?: number[]; stale?: boolean; ids?: string[]; now?: number } = {}): CryptoSeries[] {
+  const ids = o.ids ?? ['BTC', 'ETH'];
+  const moves = o.last ?? [-0.06, -0.08];
+  const now = o.now ?? NOW_C;
+  const make = (id: string, last: number): CryptoSeries => {
+    const base = 100;
+    const end = o.stale ? now - 5 * HOUR_MS : now;
     const first = Math.floor(end / HOUR_MS) * HOUR_MS - 72 * HOUR_MS;
     const hours = Array.from({ length: 73 }, (_, k) => {
       const t = first + k * HOUR_MS;
       // The price at the candle's close (its end), or now for the one forming.
       const at = Math.min(t + HOUR_MS, end);
-      const into = Math.max(0, Math.min(1, (at - (NOW_C - 24 * HOUR_MS)) / (24 * HOUR_MS)));
+      const into = Math.max(0, Math.min(1, (at - (now - 24 * HOUR_MS)) / (24 * HOUR_MS)));
       const px = base * (1 + last * into);
       return { t, o: px, h: px, l: px, c: px, v: 0 };
     });
-    return { id, name: id, hours, days };
+    return { id, name: id, hours };
   };
-  return [make('BTC', 0.01, btc), make('ETH', 0.02, eth)];
+  return ids.map((id, k) => make(id, moves[k] ?? 0));
 }
 
 describe('the market move, in normal days (FD-MARKETMOVE)', () => {
@@ -146,17 +146,16 @@ describe('the market move, in normal days (FD-MARKETMOVE)', () => {
     expect(marketAt(crashTape({ bars: false }), at(10), P)?.indices[0]?.changePct).toBeCloseTo(-2, 9);
   });
 
-  it('after the close the reaction stays; its share halves every 8 hours, until the next session opens', () => {
+  it('FIX-STOCKCLOSE: after the close the reaction stays whole until the next session opens (a weekend included)', () => {
     const tape = crashTape();
     const close = at(16);
     const after = marketAt(tape, close + 8 * H, P);
-    expect(after).toMatchObject({ live: false, closedAt: close, day: DAY });
+    expect(after).toMatchObject({ live: false, closedAt: close, day: DAY, decay: 1 });
     expect(after?.move).toBeCloseTo(-3.5, 9);
-    expect(after?.decay).toBeCloseTo(0.5, 12);
-    expect(after?.share).toBeCloseTo(0.35, 12);
-    // Over the weekend, little is left by Sunday.
-    expect(marketAt(tape, close + 56 * H, P)?.share).toBeLessThan(0.01);
-    // The morning before: the session before, decayed.
+    expect(after?.share).toBeCloseTo(0.7, 12);
+    // Sunday (56 hours later): Friday's crash, whole.
+    expect(marketAt(tape, close + 56 * H, P)?.share).toBeCloseTo(0.7, 12);
+    // The morning before: the session before, whole.
     const before = marketAt(tape, at(9), P);
     expect(before?.day).toBe(DAYS.at(-2));
     expect(before?.live).toBe(false);
@@ -177,31 +176,76 @@ describe('the market move, in normal days (FD-MARKETMOVE)', () => {
   });
 });
 
-describe('crypto: BTC and ETH over 24 hours (FD-MARKETMOVE)', () => {
-  it('the move over the last 24 hours in normal days (the median daily move of the 60 complete days before), always live', () => {
-    const m = cryptoAt({ series: [], crypto: coinTape() }, NOW_C, P);
+describe('crypto: the coins over 24 hours, a normal day of ±3% (FD-MARKETMOVE, FIX-CRYPTOMOVE)', () => {
+  it('the coins in normal days of ±3%, their mean; only what goes beyond one normal day counts; always live', () => {
+    const m = cryptoAt({ series: [], crypto: coinTape(), cryptoFrom: 'lists' }, NOW_C, P);
     expect(m).not.toBeNull();
     if (!m) return;
-    expect(m).toMatchObject({ area: 'crypto', live: true, closedAt: null, decay: 1, day: '2026-11-20' });
-    expect(m.indices.map((i) => [i.name, Number(i.changePct.toFixed(6)), Number(i.typicalPct.toFixed(6)), Number(i.z.toFixed(6))])).toEqual([
-      ['BTC', -6, 1, -6],
-      ['ETH', -8, 2, -4],
+    expect(m).toMatchObject({ area: 'crypto', live: true, closedAt: null, decay: 1, day: '2026-11-20', threshold: 1, from: 'lists' });
+    expect(m.indices.map((i) => [i.name, Number(i.changePct.toFixed(6)), i.typicalPct, Number(i.z.toFixed(6))])).toEqual([
+      ['BTC', -6, 3, -2],
+      ['ETH', -8, 3, -2.666667],
     ]);
-    expect(m.move).toBeCloseTo(-5, 9);
-    expect(m.share).toBeCloseTo(5 / 6.5, 12);
-    expect(m.sentiment).toBeCloseTo(Math.tanh(-5 / MARKET_RULES.scale), 12);
+    expect(m.move).toBeCloseTo(-7 / 3, 9);
+    expect(m.excess).toBeCloseTo(-4 / 3, 9);
+    expect(m.share).toBeCloseTo(4 / 3 / (4 / 3 + MARKET_RULES.strength), 12);
+    expect(m.sentiment).toBeCloseTo(Math.tanh(-4 / 3 / MARKET_RULES.scale), 12);
+    // The user's scale, with neutral news: +5% a little, +10% clearly, within ±3% nothing.
+    const one = (pct: number) => cryptoAt({ series: [], crypto: coinTape({ ids: ['SOL'], last: [pct / 100] }) }, NOW_C, P) as NonNullable<ReturnType<typeof cryptoAt>>;
+    expect([one(2.9).share, one(-3).share, one(3).sentiment]).toEqual([0, 0, 0]);
+    expect(one(5).excess).toBeCloseTo(2 / 3, 9);
+    expect(one(10).excess).toBeCloseTo(7 / 3, 9);
+    expect(one(-10).sentiment).toBeCloseTo(-one(10).sentiment, 12);
+    expect(one(5).from).toBe('default');
   });
 
-  it('a past hour: the close of the candle ended by then; a stale source or too few days: no reaction', () => {
+  it('a past hour: the close of the candle ended by then; a coin without a price 24 hours ago or with stale candles is left out', () => {
     const tape = { series: [], crypto: coinTape() };
     // 12 hours ago: half of the fall.
     const half = cryptoAt(tape, Math.floor(NOW_C / HOUR_MS) * HOUR_MS - 12 * HOUR_MS + 20 * 60_000, P);
     expect(half?.indices[0]?.changePct).toBeLessThan(-2.5);
     expect(half?.indices[0]?.changePct).toBeGreaterThan(-3.5);
     expect(cryptoAt({ series: [], crypto: coinTape({ stale: true }) }, NOW_C, P)).toBeNull();
-    const young = coinTape().map((c) => ({ ...c, days: c.days.slice(-15) }));
-    expect(cryptoAt({ series: [], crypto: young }, NOW_C, P)).toBeNull();
+    // Listed 10 hours ago: no price 24 hours back, so only BTC counts.
+    const [btc, young] = coinTape({ ids: ['BTC', 'NEW'], last: [-0.06, 0.5] });
+    const fresh = { ...(young as CryptoSeries), hours: (young as CryptoSeries).hours.filter((h) => h.t >= NOW_C - 10 * HOUR_MS) };
+    expect(cryptoAt({ series: [], crypto: [btc as CryptoSeries, fresh] }, NOW_C, P)?.indices.map((i) => i.id)).toEqual(['BTC']);
     expect(cryptoAt(null, NOW_C, P)).toBeNull();
+  });
+
+  it('in the shadow of the last days (FIX-SHADOW7): a bounce counts once it has won back the fall; a rise without one, over 24 hours', () => {
+    /** Hourly candles of the 3 days to `NOW_C`, `price(hoursAgo)` at each candle's end (now for the one forming). */
+    const series = (price: (ago: number) => number): CryptoSeries => {
+      const first = Math.floor(NOW_C / HOUR_MS) * HOUR_MS - 72 * HOUR_MS;
+      const hours = Array.from({ length: 73 }, (_, k) => {
+        const t = first + k * HOUR_MS;
+        const px = price((NOW_C - Math.min(t + HOUR_MS, NOW_C)) / HOUR_MS);
+        return { t, o: px, h: px, l: px, c: px, v: 0 };
+      });
+      return { id: 'SOL', name: 'SOL', hours };
+    };
+    const move = (c: CryptoSeries) => cryptoAt({ series: [], crypto: [c] }, NOW_C, P)?.indices[0];
+    // 100 until 30 hours ago, 80 by 24 hours ago (−20% the day before), then +5%: still −16% from the peak.
+    const bounce = move(series((ago) => (ago > 30 ? 100 : ago > 24 ? 80 : 80 * (1 + (0.05 * (24 - ago)) / 24))));
+    expect(bounce?.dayPct).toBeCloseTo(5, 6);
+    expect(bounce?.changePct).toBeCloseTo(-16, 6);
+    // A V: back above the peak, +1% from it (within a normal day), though +26% over 24 hours.
+    const v = move(series((ago) => (ago > 30 ? 100 : ago > 24 ? 80 : 80 + ((101 - 80) * (24 - ago)) / 24)));
+    expect(v?.changePct).toBeCloseTo(1, 6);
+    expect(v?.dayPct).toBeCloseTo(26.25, 6);
+    // No fall before: +8% over 24 hours is +8%.
+    const rise = move(series((ago) => (ago > 24 ? 100 : 100 * (1 + (0.08 * (24 - ago)) / 24))));
+    expect([rise?.changePct, rise?.dayPct].map((x) => Number(x?.toFixed(6)))).toEqual([8, 8]);
+  });
+
+  it('within a normal day: kept, weighing nothing; the part and the day are their news alone', () => {
+    const w = dayBounds('2026-11-20', 'Europe/Bucharest');
+    const items = Array.from({ length: 10 }, () => ({ ...item({ category: 'crypto', sentiment: 0.3 }), publishedAt: NOW_C - 2 * HOUR_MS }));
+    const plain = computeIndex(items, w, NOW_C);
+    const r = computeIndex(items, w, NOW_C, P, { series: [], crypto: coinTape({ last: [0.035, 0.02] }) });
+    expect(r.crypto).toMatchObject({ share: 0, weight: 0, excess: 0 });
+    expect(r.breakdown.crypto.index).toBe(plain.breakdown.crypto.index);
+    expect(r.index).toBe(plain.index);
   });
 
   it('into the crypto part and the day, beside the stocks one; a rise the other way', () => {
@@ -211,7 +255,7 @@ describe('crypto: BTC and ETH over 24 hours (FD-MARKETMOVE)', () => {
       ...Array.from({ length: 10 }, () => ({ ...item({ sentiment: 0.1 }), publishedAt: NOW_C - 2 * HOUR_MS })),
     ];
     const plain = computeIndex(items, w, NOW_C);
-    const r = computeIndex(items, w, NOW_C, P, { series: [], crypto: coinTape() });
+    const r = computeIndex(items, w, NOW_C, P, { series: [], crypto: coinTape({ last: [-0.15, -0.2] }) });
     const c = r.crypto;
     expect(c).not.toBeNull();
     if (!c) return;
@@ -229,8 +273,12 @@ describe('crypto: BTC and ETH over 24 hours (FD-MARKETMOVE)', () => {
     const e = explainIndex(items, w, asOfBoth(), P, { ...crashTapeAt(), crypto: coinTape() });
     expect([e.market, e.crypto]).toEqual([both.market, both.crypto]);
     expect(e.total.index).toBe(both.index);
-    const up = computeIndex(items, w, NOW_C, P, { series: [], crypto: coinTape({ last: [0.06, 0.08] }) });
+    const up = computeIndex(items, w, NOW_C, P, { series: [], crypto: coinTape({ last: [0.15, 0.2] }) });
     expect(up.breakdown.crypto.index).toBeGreaterThan(80);
+    // −6% / −8%: 1,33 normal days beyond the first, a part lower than the news but far from a panic's.
+    const mild = computeIndex(items, w, NOW_C, P, { series: [], crypto: coinTape() });
+    expect(mild.breakdown.crypto.index).toBeLessThan(plain.breakdown.crypto.index);
+    expect(mild.breakdown.crypto.index).toBeGreaterThan(30);
   });
 });
 
@@ -279,7 +327,12 @@ describe('the reaction in the index (FD-MARKETMOVE)', () => {
     expect(r.breakdown.stocks.raw).toBeCloseTo(0.3 * plain.breakdown.stocks.raw + 0.7 * m.sentiment, 12);
     expect(r.breakdown.stocks.weight).toBeCloseTo(ws + m.weight, 9);
     expect(r.breakdown.stocks.count).toBe(20);
-    expect(r.breakdown.stocks.index).toBe(toIndex(r.breakdown.stocks.raw, r.breakdown.stocks.weight, P));
+    // FIX-NEWSSHRINK: the part's news pulled towards neutral by how few they are, the reaction as it is.
+    const newsShrunk = (plain.breakdown.stocks.raw * ws) / (ws + P.shrinkK);
+    expect(shrunkWith(plain.breakdown.stocks, [{ s: m.sentiment, w: m.weight }], P)).toBeCloseTo((ws * newsShrunk + m.weight * m.sentiment) / (ws + m.weight), 12);
+    expect(r.breakdown.stocks.index).toBe(Math.round(valueOfShrunk(shrunkWith(plain.breakdown.stocks, [{ s: m.sentiment, w: m.weight }], P), P) * 10) / 10);
+    // Lower than the old pull of the whole part towards neutral (the reaction is not pulled).
+    expect(r.breakdown.stocks.index).toBeLessThan(toIndex(r.breakdown.stocks.raw, r.breakdown.stocks.weight, P));
     expect(m.news).toBe(plain.breakdown.stocks.index);
     // Positive news, a market in panic: the part goes very negative.
     expect(plain.breakdown.stocks.index).toBeGreaterThan(60);
@@ -294,14 +347,64 @@ describe('the reaction in the index (FD-MARKETMOVE)', () => {
     expect(r.drivers).toEqual(plain.drivers);
   });
 
-  it('few stock news: the reaction weighs at least as much as `shrinkK` of news; none: the part waits for the first', () => {
+  it('few stock news: the reaction weighs at least as much as `shrinkK` of news; none yet (FIX-MARKETFIRST): the part is the reaction', () => {
     const one = [item({ impact: 1, relevance: 0.5 }), item({ category: 'crypto' })];
     const r = computeIndex(one, window, asOf, P, crashTape({ bars: false }));
     expect(r.market?.weight).toBeCloseTo((0.7 / 0.3) * P.shrinkK, 9);
+    expect(r.market?.newsCount).toBe(1);
     const none = [item({ category: 'crypto' })];
-    const n = computeIndex(none, window, asOf, P, crashTape());
-    expect(n.market).toBeNull();
-    expect(n.index).toBe(computeIndex(none, window, asOf).index);
+    const n = computeIndex(none, window, asOf, P, crashTape({ bars: false }));
+    const m = n.market;
+    expect(m).toMatchObject({ newsCount: 0 });
+    expect(m?.weight).toBeCloseTo((0.7 / 0.3) * P.shrinkK, 9);
+    expect(n.breakdown.stocks).toMatchObject({ count: 0, market: true });
+    expect(n.breakdown.stocks.raw).toBeCloseTo(m?.sentiment ?? 0, 12);
+    expect(n.breakdown.stocks.index).toBeLessThan(40);
+    expect(n.index).toBeLessThan(computeIndex(none, window, asOf).index);
+    // Not one news yet: the day is the reaction's.
+    const empty = computeIndex([], window, asOf, P, crashTape({ bars: false }));
+    expect(empty.index).toBe(n.breakdown.stocks.index);
+    expect(computeIndex([], window, asOf).index).toBe(50);
+  });
+
+  it('FIX-STOCKSHADOW, FIX-SHADOW7, FIX-HALFSHADOW: half the day, half from the peak of the last 7 days when above the previous close (their highs, or the close before them)', () => {
+    const at17 = at(17);
+    const spx = (d: Candle[]): MarketTape => ({ series: [{ id: '^SPX', name: 'S&P 500', sessions: sessionsOf(d), bars: [] }] });
+    const ago = (d: Candle[], n: number) => d[d.length - 1 - n] as Candle;
+    const half = (fromPeak: number) => ((fromPeak - 1) * 100 + 1) / 2;
+    // Today +1%; the day before reached 4% above its close: −2,88% from that peak; half of each counts.
+    const high = daily(DAYS, 0.005, 0.01);
+    high[high.length - 2] = { ...ago(high, 1), h: ago(high, 1).c * 1.04 };
+    const m = marketAt(spx(high), at17, P)?.indices[0];
+    expect(m?.dayPct).toBeCloseTo(1, 9);
+    expect(m?.peakPct).toBeCloseTo((1.01 / 1.04 - 1) * 100, 9);
+    expect(m?.changePct).toBeCloseTo(half(1.01 / 1.04), 9);
+    expect(m?.z).toBeCloseTo(m!.changePct / m!.typicalPct, 9);
+    // Three sessions back (within the 7 days), a high 5% above the previous close: the fall since then still weighs.
+    const three = daily(DAYS, 0.005, 0.01);
+    three[three.length - 4] = { ...ago(three, 3), h: ago(three, 1).c * 1.05 };
+    expect(marketAt(spx(three), at17, P)?.indices[0]?.changePct).toBeCloseTo(half(1.01 / 1.05), 9);
+    // More than 7 days back: forgotten.
+    const old = daily(DAYS, 0.005, 0.01);
+    old[old.length - 9] = { ...ago(old, 8), h: ago(old, 1).c * 1.05 };
+    expect(marketAt(spx(old), at17, P)?.indices[0]?.changePct).toBeCloseTo(1, 9);
+    expect(marketAt(spx(old), at17, P)?.indices[0]?.peakPct).toBeUndefined();
+    // The first session of the 7 days opened lower: the close before it (5% above) is the peak.
+    const gap = daily(DAYS, 0.005, 0.01);
+    const firstIn = gap.findIndex((c) => c.t >= ago(gap, 0).t - 7 * 86_400_000);
+    gap[firstIn - 1] = { ...(gap[firstIn - 1] as Candle), c: ago(gap, 1).c * 1.05, h: ago(gap, 1).c * 1.05 };
+    expect(marketAt(spx(gap), at17, P)?.indices[0]?.changePct).toBeCloseTo(half(1.01 / 1.05), 9);
+    // The user's Monday (23 Nov 2026), S&P 500: +4,13% from Friday's close, −4,81% from the week's peak: −0,34% counts,
+    // well above a crash (the peak alone gave −4,81%, about 4 on the scale).
+    const monday = daily(DAYS, 0.005, 0.01);
+    monday[monday.length - 1] = { ...ago(monday, 0), c: ago(monday, 1).c * 1.0413 };
+    monday[monday.length - 3] = { ...ago(monday, 2), h: (ago(monday, 1).c * 1.0413) / (1 - 0.0481) };
+    const mon = marketAt(spx(monday), at17, P);
+    expect(mon?.indices[0]?.changePct).toBeCloseTo((4.13 - 4.81) / 2, 6);
+    expect(mon?.value).toBeGreaterThan(30);
+    expect(mon?.value).toBeLessThan(50);
+    // Nothing above the previous close: the move since it, as before.
+    expect(marketAt(spx(daily(DAYS, 0.005, 0.01)), at17, P)?.indices[0]?.changePct).toBeCloseTo(1, 9);
   });
 
   it('"Cum s-a calculat?" and each item\'s effect: the same numbers, with the market', () => {
@@ -312,27 +415,79 @@ describe('the reaction in the index (FD-MARKETMOVE)', () => {
     expect(e.market).toEqual(r.market);
     expect(e.breakdown).toEqual(r.breakdown);
     const plain = explainIndex(items, window, asOf);
-    expect(e.news).toEqual({ raw: plain.total.raw, weight: plain.total.weight });
+    expect(e.news).toEqual({ raw: plain.total.raw, weight: plain.total.weight, shrunk: plain.total.shrunk, prior: null });
+    // The explanation's pull gives the index (FIX-NEWSSHRINK).
+    expect(Math.round(valueOfShrunk(e.total.shrunk, P) * 10) / 10).toBe(r.index);
     expect(e.items.reduce((a, it) => a + it.contribution, 0)).toBeCloseTo(e.news.raw, 12);
     const id = items[0]?.id as string;
     const fx = effects(items, window, asOf, [id], P, tape).get(id);
     const without = computeIndex(items.filter((it) => it.id !== id), window, asOf, P, tape);
-    expect(fx?.without).toBeCloseTo(indexValue(without.raw, without.weight, P), 12);
-    expect(fx?.effect).toBeCloseTo(indexValue(r.raw, r.weight, P) - (fx?.without ?? 0), 12);
+    expect(fx?.without).toBeCloseTo(explainIndex(items.filter((it) => it.id !== id), window, asOf, P, tape).total.value, 12);
+    expect(Math.round((fx?.without ?? 0) * 10) / 10).toBe(without.index);
+    expect(fx?.effect).toBeCloseTo(e.total.value - (fx?.without ?? 0), 12);
   });
 
-  it("the hourly points: each hour with that hour's reaction (before the open the session before, decayed)", () => {
+  it("the hourly points: each hour with that hour's reaction (before the open the session before, whole)", () => {
     const tape = crashTape();
     const series = intradaySeries(items.map((it) => ({ ...it, publishedAt: window.start + H })), window, asOf, P, tape);
     const plainSeries = intradaySeries(items.map((it) => ({ ...it, publishedAt: window.start + H })), window, asOf);
     const byT = (t: number) => series.find((x) => x.t === t)?.index;
-    // 16:00 in Bucharest (9:00 New York): the session before (−1 normal day, the alternation), decayed.
+    // 16:00 in Bucharest (9:00 New York): the session before, whole: about +1 normal day since its previous close, about
+    // 0 from the peak of the days before it (FIX-SHADOW7: two sessions back closed about as high); FIX-HALFSHADOW: half
+    // of each, about +0,5.
     const morning = marketAt(tape, at(9), P);
-    expect(morning?.move).toBeCloseTo(-1, 9);
-    expect(morning?.decay).toBeCloseTo(Math.pow(0.5, 17 / 8), 9);
+    expect(morning?.indices.map((i) => Number(i.dayPct?.toFixed(6)))).toEqual([0.525, 1.1]);
+    expect(morning?.move).toBeGreaterThan(0.4);
+    expect(morning?.move).toBeLessThan(0.7);
+    expect(morning?.decay).toBe(1);
+    // FIX-MARKETFIRST: the series starts at the day's start, where the market put it (no news yet).
+    expect(series[0]).toMatchObject({ t: window.start, count: 0, index: computeIndex([], window, window.start, P, tape).index });
     // During the session the index falls with the market.
     expect(byT(at(15)) as number).toBeLessThan(byT(at(10)) as number);
     expect(byT(at(15)) as number).toBeLessThan(plainSeries.find((x) => x.t === at(15))?.index as number);
+  });
+});
+
+describe('FIX-EXTSCORE: outside the session the ETF (SPY, QQQ) moves the index: the after-hours continue it, the pre-market starts the next', () => {
+  const MON = '2026-11-23';
+  /** S&P 500 −2% on Friday; SPY closes it at 500 (its bar ending at 16:00), then the after-hours and Monday's pre-market. */
+  const tape = (ext: { start: number; close: number }[], quote: ExtendedTape['quote'] = null, withRef = true): MarketTape => {
+    const sessions = sessionsOf(daily(DAYS, 0.005, -0.02));
+    const fri = sessions.at(-1) as MarketSession;
+    const ref = withRef ? [{ start: at(15, 30), close: 500 }] : [];
+    const bars = [...ref, ...ext].map((b) => ({ start: b.start, end: b.start + 30 * 60_000, close: b.close }));
+    return { series: [{ id: '^SPX', name: 'S&P 500', sessions, bars: [], ext: { bars, quote }, next: { typical: fri.typical, peak: fri.peak } }] };
+  };
+  const fri = sessionsOf(daily(DAYS, 0.005, -0.02)).at(-1) as MarketSession;
+
+  it('the after-hours: the session goes on with them (live while they print, then kept over the weekend)', () => {
+    const t = tape([{ start: at(16), close: 505 }, { start: at(19, 30), close: 506 }]);
+    const post = marketAt(t, at(16, 40), P);
+    expect(post).toMatchObject({ day: DAY, live: true, session: 'post', closedAt: null });
+    expect(post?.indices[0]?.dayPct).toBeCloseTo(((fri.close * 1.01) / fri.prevClose - 1) * 100, 9);
+    // Saturday: the last after-hours price, no longer live; measured from Friday's session.
+    const sat = marketAt(t, zonedTimeToUtc('2026-11-21', NY, 12), P);
+    expect(sat).toMatchObject({ day: DAY, live: false, session: 'post', closedAt: fri.closeAt });
+    expect(sat?.indices[0]?.dayPct).toBeCloseTo(((fri.close * 1.012) / fri.prevClose - 1) * 100, 9);
+  });
+
+  it("Monday's pre-market starts Monday's session (from Friday's close); the live quote when newer; in the session, the index", () => {
+    const t = tape([{ start: at(16), close: 505 }, { start: at(4, 0, MON), close: 520 }], { price: 525, at: at(5, 0, MON), session: 'pre' });
+    const pre = marketAt(t, at(4, 40, MON), P);
+    expect(pre).toMatchObject({ day: MON, live: true, session: 'pre' });
+    // +4% from Friday's close (the ETF's 500 → 520).
+    expect(pre?.indices[0]?.dayPct).toBeCloseTo(4, 9);
+    expect(pre?.move).toBeGreaterThan(0);
+    // The quote, newer than the bar: +5%.
+    expect(marketAt(t, at(5, 0, MON), P)?.indices[0]?.dayPct).toBeCloseTo(5, 9);
+    // Before the pre-market (Monday 03:00): Friday's after-hours still.
+    expect(marketAt(t, at(3, 0, MON), P)).toMatchObject({ day: DAY, session: 'post', live: false });
+    // Without the ETF's close of Friday's session (an early close): Friday's close, as before.
+    const none = marketAt(tape([{ start: at(4, 0, MON), close: 520 }], null, false), at(4, 40, MON), P);
+    expect(none).toMatchObject({ day: DAY, live: false, closedAt: fri.closeAt });
+    expect(none?.session).toBeUndefined();
+    // In Friday's session: the index's own price, no session label.
+    expect(marketAt(t, at(15), P)?.session).toBeUndefined();
   });
 });
 
@@ -363,6 +518,29 @@ describe('the tape from the index data (FD-MARKETMOVE)', () => {
       },
     };
   }
+
+  it('FIX-EXTSCORE: each index with its ETF (SPY, QQQ) outside the session, and the next session\'s normal day and peak', async () => {
+    const now = at(17);
+    const asked: string[] = [];
+    const { d } = deps({ now });
+    const tape = await new MarketMoves({
+      ...d,
+      extended: async (etf: string, fromDay: string) => {
+        asked.push(`${etf} ${fromDay}`);
+        return { bars: [{ t: at(16), o: 1, h: 1, l: 1, c: 505, v: 0 }, { t: at(17), o: 1, h: 1, l: 1, c: 506, v: 0 }], quote: { last: 507, session: 'post' } };
+      },
+    }).tape();
+    expect(asked).toEqual(['SPY 2026-08-12', 'QQQ 2026-08-12']);
+    const spx = tape?.series[0];
+    // Only the bars ended by now; the live price outside the session.
+    expect(spx?.ext).toEqual({ bars: [{ start: at(16), end: at(16, 30), close: 505 }], quote: { price: 507, at: now, session: 'post' } });
+    // The next session (Monday): the same normal day; its peak from the days before it, Friday's included.
+    expect(spx?.next?.typical).toBeCloseTo(spx?.sessions.at(-1)?.typical as number, 3);
+    expect(spx?.next?.peak).toBeGreaterThan(0);
+    // CNBC down: no ETF, the index as before.
+    const down = await new MarketMoves({ ...deps({ now }).d, extended: async () => Promise.reject(new Error('down')) }).tape();
+    expect(down?.series[0]?.ext).toBeUndefined();
+  });
 
   it("today's last price from the live quote; a bar ended only", async () => {
     const now = at(12);
@@ -408,7 +586,8 @@ describe('the tape from the index data (FD-MARKETMOVE)', () => {
   it('the coins from the exchange; a failed read keeps their last good candles for 15 minutes', async () => {
     let now = NOW_C;
     let down = false;
-    const coins = coinTape();
+    const coins = coinTape({ ids: ['BTC', 'ETH', 'SOL'], last: [-0.06, -0.08, 0.02] });
+    const reads: string[] = [];
     const d = {
       now: () => now,
       history: async () => {
@@ -416,16 +595,23 @@ describe('the tape from the index data (FD-MARKETMOVE)', () => {
       },
       intraday: async () => [],
       quote: async () => ({ last: null, change: null }),
-      crypto: async (symbol: string, tf: '1h' | '1d') => {
+      crypto: async (symbol: string, tf: '1h') => {
+        reads.push(`${symbol} ${tf}`);
         if (down) throw new Error('down');
-        const c = coins.find((x) => symbol.startsWith(x.id)) as CryptoSeries;
-        return tf === '1h' ? c.hours : c.days;
+        const c = coins.find((x) => symbol === `${x.id}/USDT`);
+        if (!c) throw new Error('unknown pair');
+        return c.hours;
       },
+      // FIX-CRYPTOMOVE: the watch lists' coins besides BTC and ETH; one the exchange does not list.
+      cryptoCoins: async () => ['SOL', 'BTC', 'NOPE'],
+      listed: async (symbol: string) => symbol !== 'NOPE/USDT',
     };
     const moves = new MarketMoves(d);
     const first = await moves.tape();
     expect(first?.series).toEqual([]);
-    expect(first?.crypto?.map((c) => c.id)).toEqual(['BTC', 'ETH']);
+    expect(first?.crypto?.map((c) => c.id)).toEqual(['BTC', 'ETH', 'SOL']);
+    expect(first?.unlisted).toEqual(['NOPE']);
+    expect(reads.sort()).toEqual(['BTC/USDT 1h', 'ETH/USDT 1h', 'NOPE/USDT 1h', 'SOL/USDT 1h']);
     down = true;
     now += TAPE_TTL_MS;
     expect((await moves.tape())?.crypto?.[0]?.hours).toBe(coins[0]?.hours);
@@ -496,6 +682,51 @@ describe('no day frozen without the market (FD-MARKETMOVE)', () => {
     tape = { ...crashTape(), crypto: coinTape() };
     await daily.refreshZone('UTC', now);
     expect(await finalOf(db, day)).toBe(1);
+  });
+
+  it("FIX-CRYPTOMOVE: a user's watch-list coins make their own index; their days wait for those coins, not for unlisted ones", async () => {
+    let tape: MarketTape | null = null;
+    const db = await testDb();
+    const settings = new SettingsService(db, new SecretBox(Buffer.alloc(32, 4)));
+    await settings.updateFor(1, true, { timezone: 'UTC' });
+    await db.run("INSERT INTO sources(id, name, url, category, builtin) VALUES ('s1', 'Source 1', 'https://s1.example/rss', 'crypto', 0)");
+    const now = Date.now();
+    const day = addDays(dayKey(now, 'UTC'), -2);
+    const t = dayBounds(day, 'UTC').start + 12 * H;
+    for (const [id, at] of [
+      ['a', t],
+      ['b', now - H],
+    ] as const)
+      await db.run(
+        `INSERT INTO news(id, source_id, title, published_at, fetched_at, category, relevance, impact, cluster_id, sentiment, sentiment_label, sentiment_engine)
+         VALUES (?, 's1', ?, ?, ?, 'crypto', 1, 1, ?, 0.3, 'positive', 'local')`,
+        [id, id.toUpperCase(), at, at, id],
+      );
+    let coins = new Map<number, string[]>([[1, ['SOL', 'NOPE']]]);
+    const daily = new DailySentimentService(db, settings, null, async () => null, async () => tape, async (u?: number) => (u === undefined ? coins : new Map([...coins].filter(([k]) => k === u))));
+    expect(await daily.scopeFor(1)).toBe(1);
+    expect(await daily.scopeFor(2)).toBeNull();
+    const own = async () => (await db.get<{ final: number }>("SELECT final FROM ai_daily_sentiment WHERE user_id = 1 AND tz = 'UTC' AND day = ?", [day]))?.final;
+    // BTC and ETH there, SOL not yet: the user's days stay provisional (the common ones freeze).
+    tape = { ...crashTape(), crypto: coinTape(), unlisted: ['NOPE'] };
+    await daily.refresh(now);
+    expect(await own()).toBe(0);
+    expect(await finalOf(db, day)).toBe(1);
+    tape = { ...crashTape(), crypto: coinTape({ ids: ['BTC', 'ETH', 'SOL'], last: [-0.06, -0.08, 0.2], now }), unlisted: ['NOPE'] };
+    await daily.refresh(now);
+    expect(await own()).toBe(1);
+    // Today: the user's part from SOL alone (+20%: far beyond a normal day); the common one from BTC and ETH.
+    const mine = await daily.today('UTC', now, 1);
+    expect(mine.crypto).toMatchObject({ from: 'lists', indices: [{ id: 'SOL' }] });
+    expect(mine.breakdown.crypto.index).toBeGreaterThan(mine.crypto?.news ?? 100);
+    const common = await daily.today('UTC', now, null);
+    expect(common.crypto).toMatchObject({ from: 'default' });
+    expect(common.crypto?.indices.map((i) => i.id)).toEqual(['BTC', 'ETH']);
+    // Only BTC and ETH in the lists: the common index again; none of them listed: BTC and ETH.
+    coins = new Map([[1, ['ETH', 'BTC']]]);
+    expect(await daily.scopeFor(1)).toBeNull();
+    coins = new Map([[1, ['NOPE']]]);
+    expect((await daily.today('UTC', now, 1)).crypto).toMatchObject({ from: 'default', indices: [{ id: 'BTC' }, { id: 'ETH' }] });
   });
 
   it('the history is rebuilt with the reaction once the index data is there', async () => {

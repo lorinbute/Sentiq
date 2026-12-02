@@ -29,6 +29,13 @@ export interface TradeHistoryRow {
   tp: number | null;
   /** Net, after fees (the platform's: with funding); while open, at the bot's last price. */
   pnl: number | null;
+  /**
+   * FD-TRADEDETAIL: the trading fees the trade paid, opening and closing, in `currency` (a rebate is negative); null when
+   * the platform does not say (then the gross result is not known either).
+   */
+  fee: number | null;
+  /** FD-TRADEDETAIL: a futures position's funding while open, received (+) or paid (−); null: none or not said. */
+  funding: number | null;
   /** Of the margin (or of the amount invested). */
   pnlPct: number | null;
   /**
@@ -93,6 +100,26 @@ export function pnlPercent(pnl: number | null, qty: number | null, entry: number
   const margin = (qty * entry) / (lev !== null && lev > 0 ? lev : 1);
   return margin > 0 ? (pnl / margin) * 100 : null;
 }
+
+/** A finite number, or null ("" and absent too). */
+const finite = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * FD-TRADEDETAIL: a closed position's fees and funding, where the exchange's history gives them. KuCoin (Get Positions
+ * History): `tradeFee` the trading fees paid, `fundingFee` the funding received (+) or paid (−), and `pnl` = gross −
+ * tradeFee + fundingFee (its own example: 0.5837 − 0.03766066 − 0.03389521 = 0.51214413). Other exchanges: not read.
+ */
+export function positionCosts(exchange: string, info: Record<string, unknown>): { fee: number | null; funding: number | null } {
+  if (exchange !== 'kucoin') return { fee: null, funding: null };
+  return { fee: finite(info.tradeFee), funding: finite(info.fundingFee) };
+}
+
+/** FD-TRADEDETAIL: the result before fees and funding (the shared rule, for the server's tests and callers). */
+export { grossOf } from '../../shared/trade-detail.ts';
 
 /** Why the exchange closed it, where its history says so (an ordinary close: null). */
 function closeReason(exchange: string, info: Record<string, unknown>): string | null {
@@ -184,6 +211,7 @@ export function positionRow(exchange: string, p: Position): TradeHistoryRow | nu
     sl: null,
     tp: null,
     pnl,
+    ...positionCosts(exchange, info),
     // A futures position's margin is unknown without its leverage (FIX-TRADESOLD may find it).
     pnlPct: Number.isFinite(roe) ? roe * 100 : leverage === null ? null : pnlPercent(pnl, qty, entry, leverage),
     margin,
@@ -214,6 +242,8 @@ export function brokerRow(t: ClosedTrade, currency: string): TradeHistoryRow {
     sl: t.sl ?? null,
     tp: t.tp ?? null,
     pnl: t.pnl,
+    fee: t.fee ?? null,
+    funding: t.funding ?? null,
     pnlPct: t.pnl !== null && t.invested ? (t.pnl / t.invested) * 100 : pnlPercent(t.pnl, qty, entry, leverage),
     // FIX-HISTAMOUNT: what the broker says was invested, else the value over the leverage.
     margin: t.invested && t.invested > 0 ? t.invested : marginOf(qty, entry, leverage),

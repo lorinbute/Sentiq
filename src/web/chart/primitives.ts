@@ -83,7 +83,7 @@ class CloudView implements IPrimitivePaneView {
     let cur: { up: boolean; top: [number, number][]; bottom: [number, number][] } | null = null;
     const flush = () => {
       if (cur && cur.top.length > 1) {
-        this.polys.push({ pts: [...cur.top, ...cur.bottom.reverse()], color: fade(cur.up ? this.source.upColor : this.source.downColor, 0.5) });
+        this.polys.push({ pts: [...cur.top, ...cur.bottom.reverse()], color: fade(cur.up ? this.source.upColor : this.source.downColor, this.source.opacity) });
       }
       cur = null;
     };
@@ -124,6 +124,8 @@ export class CloudFill implements ISeriesPrimitive<Time> {
   points: CloudPoint[] = [];
   upColor = '#00FFAA';
   downColor = '#FF5252';
+  /** The colours' share of their opacity in the fill: Slingshot's cloud at half (FD-SS34LIVE), [DE] VWAP's as chosen. */
+  opacity = 0.5;
   private readonly views: CloudView[] = [new CloudView(this)];
 
   attached(p: SeriesAttachedParameter<Time>): void {
@@ -132,10 +134,11 @@ export class CloudFill implements ISeriesPrimitive<Time> {
   detached(): void {
     this.attachedTo = null;
   }
-  setData(points: CloudPoint[], upColor: string, downColor: string): void {
+  setData(points: CloudPoint[], upColor: string, downColor: string, opacity = 0.5): void {
     this.points = points;
     this.upColor = upColor;
     this.downColor = downColor;
+    this.opacity = opacity;
     this.attachedTo?.requestUpdate();
   }
   updateAllViews(): void {
@@ -164,6 +167,33 @@ interface DrawnSegment {
   y: number;
   seg: Segment;
   labelX: number | null;
+  /** FD-VWAPIND: how far (CSS px, down positive) its label moved off another one. */
+  shift?: number;
+}
+
+/**
+ * FD-VWAPIND: each label moved off the ones placed before it: up for one above its line, down otherwise, by its own
+ * height, until it touches none (its width estimated from its text size).
+ */
+export function spreadLabels(items: DrawnSegment[], paneWidth: number): DrawnSegment[] {
+  const placed: { l: number; r: number; t: number; b: number }[] = [];
+  return items.map((it) => {
+    const lab = it.seg.label;
+    if (!lab || it.labelX === null) return it;
+    const w = Math.max(...lab.text.map((t) => t.length)) * lab.size * 0.6 + 10;
+    const h = lab.text.length * lab.size * 1.25 + 6;
+    const x = Math.max(4, Math.min(it.labelX, paneWidth - w - 4));
+    const top0 = lab.placement === 'above' ? it.y - h - 4 : lab.placement === 'below' ? it.y + 4 : it.y - h / 2;
+    const dir = lab.placement === 'above' ? -1 : 1;
+    let shift = 0;
+    for (let k = 0; k < 8; k++) {
+      const t = top0 + shift;
+      if (!placed.some((q) => q.l < x + w && x < q.r && q.t < t + h && t < q.b)) break;
+      shift += dir * (h + 2);
+    }
+    placed.push({ l: x, r: x + w, t: top0 + shift, b: top0 + shift + h });
+    return shift ? { ...it, shift } : it;
+  });
 }
 
 class SegmentsRenderer implements IPrimitivePaneRenderer {
@@ -194,7 +224,7 @@ class SegmentsRenderer implements IPrimitivePaneRenderer {
           const h = lines.length * lh + 6 * vr;
           // Keep the text inside the pane when its anchor (bars in the future) is scrolled out of view.
           const x = Math.max(4 * hr, Math.min(it.labelX * hr, bitmapSize.width - w - 4 * hr));
-          const top = seg.label.placement === 'above' ? y - h - 4 * vr : seg.label.placement === 'below' ? y + 4 * vr : y - h / 2;
+          const top = (seg.label.placement === 'above' ? y - h - 4 * vr : seg.label.placement === 'below' ? y + 4 * vr : y - h / 2) + (it.shift ?? 0) * vr;
           ctx.fillStyle = fade(seg.color, 0.18);
           ctx.beginPath();
           ctx.roundRect(x, top, w, h, 4 * hr);
@@ -230,6 +260,7 @@ class SegmentsView implements IPrimitivePaneView {
       const labelX = seg.label ? ts.logicalToCoordinate(seg.label.bar as Logical) : null;
       this.items.push({ x1, x2, y, seg, labelX });
     }
+    if (this.source.avoidOverlap) this.items = spreadLabels(this.items, ts.width());
   }
   renderer(): IPrimitivePaneRenderer {
     return new SegmentsRenderer(this.items);
@@ -239,6 +270,8 @@ class SegmentsView implements IPrimitivePaneView {
 export class HSegments implements ISeriesPrimitive<Time> {
   attachedTo: Attached | null = null;
   segments: Segment[] = [];
+  /** FD-VWAPIND: labels that would overlap move off each other. */
+  avoidOverlap = false;
   private readonly views: SegmentsView[] = [new SegmentsView(this)];
 
   attached(p: SeriesAttachedParameter<Time>): void {
@@ -486,11 +519,48 @@ export interface ShapeLabel {
   text: string;
   shape: 'triangle' | 'x';
   size: ShapeSize;
+  /** FD-VWAPIND: the labels before it on the same side of the candle: it sits past them (each a shape and its text). */
+  stack?: number;
+}
+
+/** A label placed: its bar's point, how many label heights it sits past it, and whether its text is left out. */
+interface PlacedShape {
+  x: number;
+  y: number;
+  s: ShapeLabel;
+  level: number;
+  noText?: boolean;
+}
+
+/** A label's height with its text, and the gap to the next one stacked (CSS px). */
+const shapeStep = (s: ShapeLabel): number => (s.shape === 'x' ? s.size.w : s.size.h) + 3 + s.size.text + 8;
+
+/**
+ * FD-VWAPIND: every label stays at its candle (past the ones of its own candle, its `stack`); one whose text would touch
+ * the text of a label already placed on the same side keeps only its shape, so near candles never pile labels up away
+ * from the price. The signals (LONG / SHORT) are placed first: their text wins over an end's. The text's width is
+ * estimated from its size.
+ */
+export function placeShapes(items: { x: number; y: number; s: ShapeLabel }[]): PlacedShape[] {
+  const placed: { side: string; l: number; r: number; t: number; b: number }[] = [];
+  const out: PlacedShape[] = items.map((it) => ({ ...it, level: it.s.stack ?? 0 }));
+  const signal = (p: PlacedShape) => p.s.text === 'LONG' || p.s.text === 'SHORT';
+  for (const p of [...out.filter(signal), ...out.filter((x) => !signal(x))]) {
+    const { s } = p;
+    const half = Math.max(s.size.w, s.text.length * s.size.text * 0.62) / 2 + 2;
+    const tall = shapeStep(s) - 8;
+    const below = s.position === 'below';
+    const near = below ? p.y + 5 + p.level * shapeStep(s) : p.y - 5 - p.level * shapeStep(s);
+    const box = { side: s.position, l: p.x - half, r: p.x + half, t: below ? near : near - tall, b: below ? near + tall : near };
+    if (placed.some((q) => q.side === box.side && q.l < box.r && box.l < q.r && q.t < box.b && box.t < q.b)) p.noText = true;
+    else placed.push(box);
+  }
+  return out;
 }
 
 class ShapeLabelsRenderer implements IPrimitivePaneRenderer {
-  private readonly items: { x: number; y: number; s: ShapeLabel }[];
-  constructor(items: { x: number; y: number; s: ShapeLabel }[]) {
+  private readonly items: PlacedShape[];
+  constructor(items: PlacedShape[]) {
     this.items = items;
   }
   draw(target: CanvasRenderingTarget2D): void {
@@ -500,14 +570,15 @@ class ShapeLabelsRenderer implements IPrimitivePaneRenderer {
       // The X's line width and caps stay here, not on the next drawings of the pane.
       ctx.save();
       ctx.textAlign = 'center';
-      for (const { x: x0, y: y0, s } of this.items) {
+      for (const { x: x0, y: y0, s, level, noText } of this.items) {
         const x = x0 * hr;
         const y = y0 * vr;
         const half = (s.size.w / 2) * hr;
         // The X is as wide as the triangle and square.
         const h = (s.shape === 'x' ? s.size.w : s.size.h) * vr;
         const below = s.position === 'below';
-        const near = below ? y + gap : y - gap;
+        const off = level * shapeStep(s) * vr;
+        const near = below ? y + gap + off : y - gap - off;
         const far = below ? near + h : near - h;
         ctx.fillStyle = s.color;
         ctx.strokeStyle = s.color;
@@ -530,6 +601,7 @@ class ShapeLabelsRenderer implements IPrimitivePaneRenderer {
           ctx.closePath();
           ctx.fill();
         }
+        if (noText) continue;
         ctx.font = `600 ${s.size.text * vr}px "Geist Variable", system-ui, sans-serif`;
         ctx.textBaseline = below ? 'top' : 'bottom';
         ctx.fillText(s.text, x, below ? far + 3 * vr : far - 3 * vr);
@@ -541,7 +613,7 @@ class ShapeLabelsRenderer implements IPrimitivePaneRenderer {
 
 class ShapeLabelsView implements IPrimitivePaneView {
   private readonly source: ShapeLabels;
-  private items: { x: number; y: number; s: ShapeLabel }[] = [];
+  private items: PlacedShape[] = [];
   constructor(source: ShapeLabels) {
     this.source = source;
   }
@@ -554,13 +626,16 @@ class ShapeLabelsView implements IPrimitivePaneView {
     if (!a) return;
     const ts = a.chart.timeScale();
     const range = ts.getVisibleLogicalRange();
+    const shown: { x: number; y: number; s: ShapeLabel }[] = [];
     for (const s of this.source.shapes) {
       if (range && (s.bar < range.from - 2 || s.bar > range.to + 2)) continue;
       const x = ts.logicalToCoordinate(s.bar as Logical);
       const y = a.series.priceToCoordinate(s.price);
       if (x === null || y === null) continue;
-      this.items.push({ x, y, s });
+      shown.push({ x, y, s });
     }
+    // Slingshot's labels keep their place (FD-SS34LIVE); [DE] VWAP's leave out a text that would overlap another.
+    this.items = this.source.avoidOverlap ? placeShapes(shown) : shown.map((it) => ({ ...it, level: it.s.stack ?? 0 }));
   }
   renderer(): IPrimitivePaneRenderer {
     return new ShapeLabelsRenderer(this.items);
@@ -570,6 +645,8 @@ class ShapeLabelsView implements IPrimitivePaneView {
 export class ShapeLabels implements ISeriesPrimitive<Time> {
   attachedTo: Attached | null = null;
   shapes: ShapeLabel[] = [];
+  /** FD-VWAPIND: a label whose text would overlap another's keeps only its shape. */
+  avoidOverlap = false;
   private readonly views: ShapeLabelsView[] = [new ShapeLabelsView(this)];
 
   attached(p: SeriesAttachedParameter<Time>): void {

@@ -12,8 +12,7 @@ import type { ChartContext } from './vendor/chart-context';
 
 /** What the page knows about the chart on screen. */
 export interface ChartInfo {
-  /** FD-FXCOMMODITIES: a forex pair or a commodity too (Twelve Data, "EUR/USD"). */
-  kind: 'crypto' | 'stock' | 'index' | 'forex' | 'commodity';
+  kind: 'crypto' | 'stock' | 'index';
   /** The crypto exchange of the candles ("kucoin"); "stock" / "index" otherwise. */
   exchange: string;
   /** "BTC/USDT", "AAPL", "SPX". */
@@ -57,19 +56,17 @@ export function toBars(candles: readonly Candle[]): Bar[] {
 /** The chart symbol as a TradingView ticker id: "KUCOIN:BTCUSDT", "NASDAQ:AAPL", "INDEX:SPX". */
 export function tickerIdOf(info: ChartInfo): string {
   if (info.kind === 'crypto') return `${info.exchange.toUpperCase()}:${info.symbol.replace('/', '')}`;
-  if (info.kind === 'forex' || info.kind === 'commodity') return `FX:${info.symbol.replace('/', '')}`;
   return `${info.kind === 'index' ? 'INDEX' : 'NASDAQ'}:${info.symbol.replace(/^\^/, '')}`;
 }
 
 /** Exchange time zone and session of the chart symbol: crypto trades around the clock (UTC), the rest in New York. */
 export function zoneOf(kind: ChartInfo['kind']): { timezone: string; session: string } {
-  // FD-FXCOMMODITIES: pairs and commodities in UTC (Twelve Data's), around the week's clock.
-  return kind === 'crypto' || kind === 'forex' || kind === 'commodity' ? { timezone: 'Etc/UTC', session: '24x7' } : { timezone: 'America/New_York', session: '0930-1600' };
+  return kind === 'crypto' ? { timezone: 'Etc/UTC', session: '24x7' } : { timezone: 'America/New_York', session: '0930-1600' };
 }
 
 /** The chart context the indicators read (TD-INDICATORS §6); `bars` and the visible range are added per indicator. */
 export function chartContext(info: ChartInfo): ChartContext {
-  const quote = info.kind === 'crypto' ? (info.symbol.split('/')[1] ?? 'USDT') : info.kind === 'forex' || info.kind === 'commodity' ? (info.symbol.split('/')[1] ?? 'USD') : 'USD';
+  const quote = info.kind === 'crypto' ? (info.symbol.split('/')[1] ?? 'USDT') : 'USD';
   return {
     timeframe: pineTf(info.tf),
     ...zoneOf(info.kind),

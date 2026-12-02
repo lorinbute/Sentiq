@@ -26,8 +26,9 @@ export const isStudyId = (v: unknown): v is StudyId => typeof v === 'string' && 
 /** Indicators one chart can carry besides Slingshot and LMA. */
 export const STUDY_MAX = 20;
 
-/** Sentiq's own indicators, at the top of the list (FD-INDICATORS §1). */
-export const PREMIUM_KEYS = ['slingshot', 'lma'] as const;
+/** Sentiq's own indicators, at the top of the list (FD-INDICATORS §1). FD-VWAPIND: [DE] VWAP is `devwap` (`vwap` is the
+ *  standard VWAP's id). */
+export const PREMIUM_KEYS = ['slingshot', 'lma', 'devwap'] as const;
 export type PremiumKey = (typeof PREMIUM_KEYS)[number];
 
 /** What can be starred in the "Indicatori" list (FD-STUDYUX §1): Sentiq's own and the standard ones. */

@@ -1,7 +1,7 @@
 // FD-TRADING, TD-TRADING §8: the trading service end to end through the HTTP API, on a simulated platform: switching
 // trading on (both factors, the key's rights), sending once per form, the rate limit, somebody else's account, the
 // journal.
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,11 +13,11 @@ import { buildApp } from '../../http/app.ts';
 import { silentLogger } from '../../log.ts';
 import { SecretBox } from '../../secrets/crypto.ts';
 import type { NliScorer } from '../../sentiment/local.ts';
-import type { ClientFactory } from '../accounts.ts';
+import type { ClientFactory, PositionRow } from '../accounts.ts';
 import { hashPassword } from '../../auth/passwords.ts';
 import { computeCode, decodeBase32, newSecret, stepFor } from '../../auth/totp.ts';
 import { softAuthenticator } from '../../test/soft-authenticator.ts';
-import type { ModifyResult, ModifyTicket, OrderPreview, OrderTicket, ReverseTicket } from '../../../shared/trading.ts';
+import { subKey, type ModifyResult, type ModifyTicket, type OrderPreview, type OrderTicket, type ReverseTicket } from '../../../shared/trading.ts';
 import { TRADE_ACTIONS_PER_MINUTE, type TraderFactory } from './service.ts';
 import { TradingError, type Trader } from './types.ts';
 
@@ -295,7 +295,7 @@ describe('sending an order (FD-TRADING §3, §6)', () => {
     await enable(id);
     expect((await post(`/api/trading/${id}/preview`, order(id, 1))).json()).toMatchObject({ amount: 0.01, env: 'live', errors: [] });
     const first = await post(`/api/trading/${id}/orders`, order(id, 1));
-    expect(first.json()).toEqual({ status: 'open', orderId: 'o1', message: null, followUps: [] });
+    expect(first.json()).toEqual({ amount: 0.01, status: 'open', orderId: 'o1', message: null, followUps: [] });
     const again = await post(`/api/trading/${id}/orders`, order(id, 1));
     expect(again.json()).toMatchObject({ status: 'open', orderId: 'o1', message: expect.stringMatching(/fusese deja trimis/) });
     expect(placed).toHaveLength(1);
@@ -355,10 +355,16 @@ describe('sending an order (FD-TRADING §3, §6)', () => {
     await enable(id);
     const portfolios = (ctx.accounts as unknown as { portfolios: Map<number, unknown> }).portfolios;
     portfolios.set(id, { data: {}, at: Date.now() });
+    // FIX-ETOROOPENORDERS: a cancel done tells the bots to look soon.
+    const cancelled: number[] = [];
+    ctx.trading.onCancelled = (_userId, accountId) => cancelled.push(accountId);
     expect((await post(`/api/trading/${id}/cancel`, { orderId: 'x1', symbol: 'BTC/USDT', market: 'spot', trigger: true })).json()).toMatchObject({ status: 'cancelled', orderId: 'x1' });
     expect(portfolios.has(id)).toBe(false);
+    expect(cancelled).toEqual([id]);
     expect((await get(`/api/trading/${id}/symbols?market=spot`)).json()).toEqual([{ symbol: 'BTC/USDT', base: 'BTC', quote: 'USDT' }]);
     expect((await get(`/api/trading/${id}/instrument?market=spot&symbol=BTC%2FUSDT`)).json()).toMatchObject({ last: 100, availableQuote: 1000 });
+    // FD-AIADVICE §5: the free money just read is kept for an AI view whose own read fails.
+    expect(ctx.accounts.freeMoney.latest(id, 'spot', 'USDT')).toMatchObject({ value: 1000, currency: 'USDT' });
     portfolios.set(id, { data: {}, at: Date.now() });
     await post(`/api/trading/${id}/orders`, order(id, 9));
     expect(portfolios.has(id)).toBe(false);
@@ -464,5 +470,101 @@ describe('a position turned the other way (FD-REVERSE)', () => {
     expect((await post(`/api/trading/${id}/reverse`, rev(id + 1, 35))).statusCode).toBe(400);
     expect((await post(`/api/trading/${id}/reverse`, rev(id, 36, { side: 'flat' }))).statusCode).toBe(400);
     expect(reversed).toHaveLength(0);
+  });
+});
+
+describe('„Închide tot” (FD-CLOSEALL)', () => {
+  /** The positions the platform lists when the portfolio is read again, or why it could not be read. */
+  let open: PositionRow[];
+  let readError: { code: string; message: string } | null;
+  let told: { userId: number; accountId: number; closed: unknown[] }[];
+  beforeEach(() => {
+    open = [];
+    readError = null;
+    told = [];
+    ctx.trading.onClosed = async (userId, accountId, closed) => {
+      told.push({ userId, accountId, closed });
+    };
+    vi.spyOn(ctx.accounts, 'portfolio').mockImplementation(async () => ({ positions: open, errors: readError ? { positions: readError } : {} }) as never);
+  });
+  const row = (symbol: string, side: string, extra: Partial<PositionRow> = {}): PositionRow => ({
+    symbol,
+    side,
+    contracts: 1,
+    size: 0.01,
+    entryPrice: 100,
+    markPrice: 101,
+    unrealizedPnl: 0.01,
+    percentage: 1,
+    liquidationPrice: null,
+    leverage: 5,
+    marginMode: 'isolated',
+    notional: 1,
+    ...extra,
+  });
+  const closeAll = (id: number, n: number, positions: unknown[]) => post(`/api/trading/${id}/close-all`, { idemKey: key(n), positions });
+
+  it('closes each named position still open at market, reduce-only, one journaled order each; sent again, nothing twice', async () => {
+    const id = await kucoin();
+    await enable(id);
+    open = [row('BTC/USDT:USDT', 'long'), row('ETH/USDT:USDT', 'short', { marginMode: 'cross', size: 0.5 })];
+    const asked = [
+      { symbol: 'BTC/USDT:USDT', side: 'long' },
+      { symbol: 'ETH/USDT:USDT', side: 'short' },
+      { symbol: 'SOL/USDT:USDT', side: 'long' },
+    ];
+    const r = await closeAll(id, 40, asked);
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({
+      results: [
+        { symbol: 'BTC/USDT:USDT', side: 'long', status: 'sent', message: null },
+        { symbol: 'ETH/USDT:USDT', side: 'short', status: 'sent', message: null },
+        { symbol: 'SOL/USDT:USDT', side: 'long', status: 'gone', message: 'Poziția nu mai e deschisă.' },
+      ],
+    });
+    expect(placed.map((p) => p.ticket)).toEqual([
+      expect.objectContaining({ market: 'futures', symbol: 'BTC/USDT:USDT', side: 'sell', kind: 'market', amount: 0.01, reduceOnly: true, marginMode: 'isolated', idemKey: subKey(key(40), 1) }),
+      expect.objectContaining({ market: 'futures', symbol: 'ETH/USDT:USDT', side: 'buy', amount: 0.5, reduceOnly: true, marginMode: 'cross', idemKey: subKey(key(40), 2) }),
+    ]);
+    // FD-CLOSEALL: what closed went to the account's bots (the fake trader's order: no fill price).
+    expect(told).toEqual([{ userId: 1, accountId: id, closed: [expect.objectContaining({ symbol: 'BTC/USDT:USDT', side: 'long', price: null }), expect.objectContaining({ symbol: 'ETH/USDT:USDT', side: 'short', price: null })] }]);
+    // The confirmation sent again (its answer lost): the first orders' answers, nothing sent twice.
+    const again = await closeAll(id, 40, asked);
+    expect(again.json().results.map((x: { status: string }) => x.status)).toEqual(['sent', 'sent', 'gone']);
+    expect(placed).toHaveLength(2);
+    expect((await get('/api/trading/log')).json().filter((x: { action: string }) => x.action === 'order')).toHaveLength(2);
+  });
+
+  it('counted as one action (more positions than a minute allows); a refusal is that position’s, the others still go', async () => {
+    const id = await kucoin();
+    await enable(id);
+    open = Array.from({ length: TRADE_ACTIONS_PER_MINUTE + 5 }, (_, i) => row(`C${i}/USDT:USDT`, 'long'));
+    const r = await closeAll(id, 41, open.map((p) => ({ symbol: p.symbol, side: p.side })));
+    expect(r.json().results.every((x: { status: string }) => x.status === 'sent')).toBe(true);
+    expect(placed).toHaveLength(TRADE_ACTIONS_PER_MINUTE + 5);
+    // (the test's keys are decimals read as hex: these stay clear of the 25 above, 0x42…0x5a)
+    expect((await post(`/api/trading/${id}/orders`, order(id, 80))).statusCode).toBe(200);
+    normalizeErrors = ['Cantitatea e sub minim.'];
+    open = [row('BTC/USDT:USDT', 'long')];
+    expect((await closeAll(id, 81, [{ symbol: 'BTC/USDT:USDT', side: 'long' }])).json().results).toEqual([{ symbol: 'BTC/USDT:USDT', side: 'long', status: 'error', message: 'Cantitatea e sub minim.' }]);
+  });
+
+  it('nothing sent when the positions cannot be read; futures not switched on: skipped; only with trading on, on the own account', async () => {
+    const id = await kucoin();
+    open = [row('BTC/USDT:USDT', 'long')];
+    expect((await closeAll(id, 44, [{ symbol: 'BTC/USDT:USDT', side: 'long' }])).json().error.code).toBe('DISABLED');
+    permission = 'General,Spot';
+    await enable(id);
+    expect((await closeAll(id, 45, [{ symbol: 'BTC/USDT:USDT', side: 'long' }])).json().results).toEqual([
+      { symbol: 'BTC/USDT:USDT', side: 'long', status: 'skipped', message: 'Tranzacționarea nu e pornită pentru futures pe acest cont.' },
+    ]);
+    readError = { code: 'NETWORK', message: 'timeout' };
+    const unread = await closeAll(id, 46, [{ symbol: 'BTC/USDT:USDT', side: 'long' }]);
+    expect(unread.json().error).toMatchObject({ code: 'REJECTED', message: expect.stringMatching(/nu s-a închis nimic/) });
+    expect((await closeAll(id, 47, [])).statusCode).toBe(400);
+    await ctx.db.run("INSERT INTO users(email, name, password_hash, role, email_verified_at, totp_confirmed_at, created_at) VALUES (N'ana@example.com', N'Ana', N'x', N'user', 1, 1, 1)");
+    const anas = await account('kucoin', { apiKey: 'k7654321', secret: 's7654321', password: 'p7654321' }, 2);
+    expect((await closeAll(anas, 48, [{ symbol: 'BTC/USDT:USDT', side: 'long' }])).statusCode).toBe(404);
+    expect(placed).toHaveLength(0);
   });
 });

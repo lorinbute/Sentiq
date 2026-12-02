@@ -212,12 +212,13 @@ export class MarketData {
     return price;
   }
 
-  async candles(id: string, symbol: string, tf: Timeframe, count: number): Promise<CandlesResult> {
+  /** `maxAge` (FIX-BOTWATCH): the kept candles at most this old (a bot waiting for a bar). */
+  async candles(id: string, symbol: string, tf: Timeframe, count: number, maxAge?: number): Promise<CandlesResult> {
     const key = `${id}|${symbol}|${tf}`;
     // Wait for an identical request in flight; its result lands in the cache we read next.
     const pending = this.inflight.get(key);
     if (pending) await pending.catch(() => undefined);
-    const p = this.loadCandles(id, symbol, tf, count, key);
+    const p = this.loadCandles(id, symbol, tf, count, key, maxAge);
     this.inflight.set(key, p);
     try {
       return await p;
@@ -226,12 +227,13 @@ export class MarketData {
     }
   }
 
-  private async loadCandles(id: string, symbol: string, tf: Timeframe, count: number, key: string): Promise<CandlesResult> {
+  private async loadCandles(id: string, symbol: string, tf: Timeframe, count: number, key: string, maxAge?: number): Promise<CandlesResult> {
     const { ex, market } = await this.resolve(id, symbol);
     if (!ex.timeframes || !(tf in ex.timeframes)) throw new MarketError('UNSUPPORTED_TIMEFRAME', `${id} nu oferă timeframe-ul ${tf}`);
     const tfMs = tfSeconds(tf) * 1000;
     const now = this.now();
-    const ttl = tfSeconds(tf) <= 900 ? 10_000 : 30_000;
+    // FIX-CHARTFAST, FIX-BOT5S: up to 15-minute candles kept 4,5 s (the charts and the bots read them every 5 s), longer ones 30 s.
+    const ttl = Math.min(tfSeconds(tf) <= 900 ? 4_500 : 30_000, maxAge ?? Infinity);
     const cached = this.cache.get(key);
     let entry: CacheEntry;
     if (cached && cached.count >= count && now - cached.fetchedAt < ttl) {

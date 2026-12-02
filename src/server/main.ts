@@ -7,7 +7,7 @@ import { describeDb } from './db/config.ts';
 import { Db } from './db/database.ts';
 import { buildApp } from './http/app.ts';
 import { registerJobs } from './jobs/register.ts';
-import { createLogger } from './log.ts';
+import { createLogger, takeSlowestLogWrite } from './log.ts';
 import { watchEventLoop } from './loop-watch.ts';
 
 async function main(): Promise<void> {
@@ -42,8 +42,9 @@ async function main(): Promise<void> {
     await ctx.scheduler.start();
     ctx.nli.warmUp();
   }
-  // FIX-DBSTUCK: a blocked process is written in the log, with the jobs that were running.
-  const stopWatch = watchEventLoop(log, () => ctx.scheduler.runningJobs());
+  // FIX-DBSTUCK: a blocked process is written in the log, with the jobs that were running; FIX-STALLS: with how long
+  // each had run, what the process did meanwhile and its memory, plus a memory line every 10 minutes.
+  const stopWatch = watchEventLoop(log, () => ctx.scheduler.runningSince(), { slowestLogWrite: takeSlowestLogWrite });
 
   let closing = false;
   const shutdown = async (signal: string) => {
@@ -57,6 +58,8 @@ async function main(): Promise<void> {
     }, 15_000).unref();
     stopWatch();
     try {
+      // FD-YAHOOLIVE: the price stream first (an open socket would keep the process up).
+      ctx.stocks.stopLive();
       await app.close();
       await ctx.scheduler.stop();
     } finally {

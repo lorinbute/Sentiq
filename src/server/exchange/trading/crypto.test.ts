@@ -59,9 +59,9 @@ function fakeClient(id: string, list: FakeMarket[], o: { last?: number; free?: R
       ex.markets = markets;
       return markets;
     },
+    // As ccxt does it (FIX-CONTRACTROUND): truncated to the step, with no tolerance of its own.
     amountToPrecision(sym: string, v: number) {
-      const step = markets[sym]!.precision.amount;
-      return (Math.floor(v / step + 1e-9) * step).toFixed(decimals(step));
+      return ccxt.decimalToPrecision(v, ccxt.TRUNCATE, markets[sym]!.precision.amount, ccxt.TICK_SIZE, ccxt.NO_PADDING);
     },
     priceToPrecision(sym: string, v: number) {
       const step = markets[sym]!.precision.price;
@@ -126,6 +126,26 @@ describe('checking an order (FD-TRADING §2)', () => {
     expect(f.margin).toBeCloseTo((0.025 * 60_000.5) / 5, 6);
     const tiny = await t.normalize(ticket({ market: 'futures', symbol: 'BTC/USDT:USDT', amount: 0.0005 }));
     expect(tiny.errors.join(' ')).toMatch(/sub pasul minim.*un contract = 0\.001 BTC/);
+  });
+
+  it('FIX-CONTRACTROUND: a whole number of contracts stays whole (3,8 SOL ÷ 0,1 is 37,99999999999999 in floating point)', async () => {
+    const SOL_PERP: FakeMarket = { symbol: 'SOL/USDT:USDT', base: 'SOL', quote: 'USDT', contractSize: 0.1, amountStep: 1, priceStep: 0.001, minAmount: 1, maxLeverage: 75 };
+    const { ex } = fakeClient('kucoinfutures', [SOL_PERP], { last: 70.31 });
+    const t = new CcxtTrader('kucoin', { spot: fakeClient('kucoin', [BTC_SPOT]).ex, futures: ex }, silentLogger);
+    for (const [amount, contracts] of [
+      [3.8, 38],
+      [0.7, 7],
+      [0.3, 3],
+      [7.9, 79],
+      [3.84, 38],
+    ] as const) {
+      const p = await t.normalize(ticket({ market: 'futures', symbol: 'SOL/USDT:USDT', side: 'sell', amount, leverage: 3 }));
+      expect(p.contracts, String(amount)).toBe(contracts);
+      expect(p.amount, String(amount)).toBe(contracts / 10);
+    }
+    // No rounding said where there was none; a real fraction of a contract is still cut and said.
+    expect((await t.normalize(ticket({ market: 'futures', symbol: 'SOL/USDT:USDT', amount: 3.8, leverage: 3 }))).warnings.join(' ')).not.toMatch(/rotunjită/);
+    expect((await t.normalize(ticket({ market: 'futures', symbol: 'SOL/USDT:USDT', amount: 3.84, leverage: 3 }))).warnings.join(' ')).toMatch(/rotunjită la 3\.8 SOL \(38 contracte\)/);
   });
 
   it('refuses a stop on the wrong side, a TP / SL on the wrong side, too much leverage, and a pair that is not there', async () => {

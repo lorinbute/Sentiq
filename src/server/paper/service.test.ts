@@ -86,6 +86,53 @@ describe('profiles (FD-PAPER §2)', () => {
     expect(await db.get('SELECT count(*) AS n FROM paper_positions')).toEqual({ n: 0 });
     expect(await db.get('SELECT status, status_reason FROM bots')).toEqual({ status: 'ended', status_reason: 'Profilul Paper a fost resetat.' });
   });
+
+  const settings = (id: number, budget?: number) => paper.settings(id, { label: 'Paper Crypto', commissionType: 'percent', commissionValue: 0.1, ...(budget !== undefined ? { budget } : {}) });
+
+  it('FD-PAPERBUDGET: a new budget adds its difference to the money and keeps the rest; a decrease takes at most what is free', async () => {
+    const id = await profile();
+    // 10 BTC at 100, 10×: 100 margin, 1 commission.
+    await send(id, { amount: 10, leverage: 10 });
+    await db.run("INSERT INTO bots(user_id, name, strategy, execution, account_id, market, area, symbols, tf, config, status, state, starts_at, created_at, updated_at) VALUES (1, N'B', N'premium', N'real', ?, N'futures', N'crypto', N'[]', N'1h', N'{}', N'running', N'{}', 1, 1, 1)", [id]);
+    await settings(id, 15_000);
+    expect(await paper.account(id)).toMatchObject({ budget: 15_000 });
+    expect(await cash(id)).toBeCloseTo(9_999 + 5_000, 9);
+    expect(await db.get('SELECT count(*) AS n FROM paper_positions WHERE account_id = ?', [id])).toEqual({ n: 1 });
+    expect(await db.get('SELECT status FROM bots')).toEqual({ status: 'running' });
+    // Without a budget (an older app): kept.
+    await paper.settings(id, { label: 'Alt nume', commissionType: 'percent', commissionValue: 0.1 });
+    expect(await paper.account(id)).toMatchObject({ label: 'Alt nume', budget: 15_000 });
+    expect(await cash(id)).toBeCloseTo(14_999, 9);
+    // Free: 14.999 − 100 margin = 14.899, so the budget goes down to 101 at most.
+    await expect(settings(id, 100)).rejects.toThrow('Bugetul poate scădea cel mult până la 101 USD: restul banilor e ținut de pozițiile și ordinele deschise.');
+    expect(await cash(id)).toBeCloseTo(14_999, 9);
+    await settings(id, 101);
+    expect(await cash(id)).toBeCloseTo(100, 9);
+    expect((await paper.portfolio(id)).totals.futuresAvailable).toBeCloseTo(0, 9);
+    await expect(settings(id, 100.5)).rejects.toThrow('Bugetul nu poate scădea acum: toți banii profilului sunt ținuți de pozițiile și ordinele deschise.');
+    // A waiting order's reserve counts too.
+    await settings(id, 1_101);
+    await send(id, { kind: 'limit', price: 50, amount: 10, leverage: 10 });
+    const free = (await paper.portfolio(id)).totals.futuresAvailable as number;
+    expect(free).toBeLessThan(1_000);
+    await expect(settings(id, 1_101 - free - 1)).rejects.toThrow('Bugetul poate scădea cel mult până la');
+    await expect(settings(id, 50)).rejects.toThrow('Bugetul: cel puțin 100 USD');
+  });
+
+  it('FD-PAPERBUDGET: a decrease never liquidates the Cross positions at the price now, nor goes on without their price', async () => {
+    const id = await profile();
+    await send(id, { amount: 10, leverage: 10, marginMode: 'cross' });
+    // 200 lost at 80: the money must keep covering it beyond the margin.
+    px['BTC/USDT'] = 80;
+    await expect(settings(id, 151)).rejects.toThrow('Cu bugetul nou, pozițiile Cross s-ar lichida la prețul de acum. Alege un buget mai mare.');
+    await settings(id, 300);
+    expect(await cash(id)).toBeCloseTo(299, 9);
+    delete px['BTC/USDT'];
+    await expect(settings(id, 250)).rejects.toThrow('Prețul pentru BTC/USDT:USDT nu se poate citi acum');
+    // An increase needs no price.
+    await settings(id, 400);
+    expect(await cash(id)).toBeCloseTo(399, 9);
+  });
 });
 
 describe('crypto spot, with leverage, long and short (FD-PAPER §4, FIX-PAPERLEV)', () => {
@@ -124,6 +171,9 @@ describe('crypto spot, with leverage, long and short (FD-PAPER §4, FIX-PAPERLEV
     // FIX-HISTAMOUNT: its amount, without leverage (1×: its cost).
     expect(h.rows[0]!.margin).toBeCloseTo(500, 9);
     expect(h.rows[0]!.pnl).toBeCloseTo(100 - 0.5 - 0.6, 9);
+    // FD-TRADEDETAIL: its fees, entry and exit; no funding.
+    expect(h.rows[0]!.fee).toBeCloseTo(0.5 + 0.6, 9);
+    expect(h.rows[0]!.funding).toBeNull();
     // A typed amount stays what it is (0.29 / 1e-8 is 28999999.999999996 in floating point): sold whole, nothing left.
     await send(id, { market: 'spot', symbol: 'BTC/USDT', amount: 0.29 });
     expect((await paper.portfolio(id)).positions).toMatchObject([{ size: 0.29 }]);

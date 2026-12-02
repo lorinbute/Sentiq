@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import type { TradeHistory, TradeHistoryRow } from '../shared/api-types.ts';
-import { FROM_JOURNAL, HistoryCards, HistoryTable, historyNotes, marketText } from './components/TradeHistory.tsx';
+import { feeRateText, FROM_JOURNAL, HistoryCards, HistoryTable, historyNotes, marketText, TradeDetailBody } from './components/TradeHistory.tsx';
 
 const T = Date.parse('2026-11-09T10:00:00Z');
 const row = (r: Partial<TradeHistoryRow> & Pick<TradeHistoryRow, 'key'>): TradeHistoryRow => ({
@@ -22,6 +22,8 @@ const row = (r: Partial<TradeHistoryRow> & Pick<TradeHistoryRow, 'key'>): TradeH
   sl: 52.1122,
   tp: 50.5678,
   pnl: 8.42,
+  fee: null,
+  funding: null,
   pnlPct: 2.81,
   margin: 299.61,
   currency: 'USDT',
@@ -160,5 +162,49 @@ describe('FD-TRADES: the history panel', () => {
     expect(page).not.toContain('Tranzacții recente');
     expect(page).not.toContain('TradeJournal');
     expect(readFileSync('src/web/components/TradingControls.tsx', 'utf8')).not.toContain('title="Ordinele trimise din Sentiq"');
+  });
+});
+
+describe('FD-TRADEDETAIL: a row opens its trade', () => {
+  const detail = (r: TradeHistoryRow, kind: 'crypto' | 'stocks' = 'crypto') =>
+    text(renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TradeDetailBody, { row: r, account: { kind, exchange: 'kucoin', label: 'KuCoin' }, tz: 'Europe/Bucharest' }))));
+  const sol = row({ key: 'a|1', source: 'account', bot: null, symbol: 'SOL/USDT', market: 'futures', side: 'long', leverage: 5, qty: 5.5, entry: 182.42, exit: 189.2, pnl: 35.88, pnlPct: 17.88, fee: 1.23, funding: -0.18, margin: 200.66, currency: 'USDT', reason: 'take profit' });
+
+  it('the net on top, then the gross, the fee (with its rate), the funding and the net, each with its percent of the sum', () => {
+    const t = detail(sol);
+    expect(t).toContain('KuCoin · Futures 5× · închisă');
+    expect(t).toContain('+35,88 USDT');
+    expect(t).toContain('net, după comision');
+    expect(t).toMatch(/Profit brut\s*din mișcarea prețului\s*\+37,29 USDT\s*\+18,58%/);
+    expect(t).toMatch(/Comision\s*0,06\d?% din valoarea tranzacționată\s*−1,23 USDT\s*−0,61%/);
+    expect(t).toMatch(/Finanțare \(funding\)\s*plătită cât a stat deschisă\s*−0,18 USDT\s*−0,09%/);
+    expect(t).toMatch(/Câștig net\s*\+35,88 USDT\s*\+17,88%/);
+    expect(t).toContain('Procentele din dreapta sunt din suma luată din buget');
+    expect(t).toContain('Închisă prin');
+    expect(t).toContain('take profit');
+  });
+
+  it('a platform that gives no fee: „necunoscut”, no gross, the platform’s net; a loss says so', () => {
+    const t = detail({ ...sol, fee: null, funding: null, pnl: -12.5, pnlPct: -6.23 });
+    expect(t).toMatch(/Comision\s*platforma nu îl dă\s*necunoscut/);
+    expect(t).not.toContain('Profit brut');
+    expect(t).toContain('rezultatul platformei');
+    expect(t).toMatch(/Pierdere netă\s*−12,50 USDT/);
+    expect(t).not.toContain('Procentele din dreapta');
+  });
+
+  it('a share: no „Suma (din buget)” line, its quantity without a coin', () => {
+    const t = detail({ ...sol, symbol: 'NVDA', market: 'stock', leverage: 1, qty: 3, currency: 'USD' }, 'stocks');
+    expect(t).not.toContain('Suma (din buget)');
+    expect(t).toMatch(/Cantitate\s*3\b/);
+  });
+
+  it('the table’s rows and the cards open it (Enter too); the fee rate keeps its small digits', () => {
+    const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(HistoryTable, { rows: [sol], account: { kind: 'crypto' }, tz: 'Europe/Bucharest', onOpen: () => {} })));
+    expect(html).toContain('tabindex="0"');
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(render([sol])).not.toContain('tabindex="0"');
+    expect(feeRateText(0.0601)).toBe('0,06% din valoarea tranzacționată');
+    expect(feeRateText(0.0125)).toBe('0,013% din valoarea tranzacționată');
   });
 });

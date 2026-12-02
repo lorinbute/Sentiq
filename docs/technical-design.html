@@ -10334,4 +10334,839 @@ Hash-ul e hex, deci fără caractere speciale pentru <code>LIKE</code>. O sesiun
 <li><strong><code>bots/inputs.ts</code>:</strong> <code>AiAsk.late</code> și rândul din prompt.</li>
 <li><strong>Teste:</strong> <code>strategies.test.ts</code> (<code>lateSignals</code>), <code>engine.test.ts</code> (intrarea la prima citire și după un minut, prețul prea departe, o singură dată, un semnal închis sau în cealaltă direcție).</li>
 </ul>
+<h3 id="td-closeall">TD-CLOSEALL</h3>
+<ul>
+<li><strong><code>shared/trading.ts</code>:</strong> <code>closeAllSchema</code> (<code>idemKey</code>; <code>positions</code>: 1–100 × <code>{symbol, side, ids?}</code>, strict), <code>CloseAllRow</code> (<code>sent | rejected | error | gone | skipped</code>), <code>CloseAllResult</code>.</li>
+<li><strong><code>exchange/trading/close-all.ts</code> (nou):</strong> <code>closeTicket(a, pos, idemKey)</code> (pură; regulile lui <code>closeSeed</code> de pe site: eToro după <code>ref.positionIds</code>, broker la piață pe partea opusă, Paper reduce-only pe piața lui, futures reduce-only cu <code>marginMode</code>-ul poziției; altfel <code>{reason}</code>) și <code>matchPositions(open, asked)</code> (simbol + direcție + ID-urile eToro, fiecare rând o dată).</li>
+<li><strong><code>exchange/trading/service.ts</code>:</strong> <code>place()</code> → <code>send(userId, ticket, throttled)</code>. <code>closeAll(userId, accountId, input)</code>: acces cu tranzacționarea pornită, <code>throttle</code> o dată, <code>accounts.portfolio(id, true)</code> (<code>errors.positions</code> → <code>REJECTED</code>, nimic trimis), apoi fiecare poziție pe rând, prin <code>send(…, false)</code>, cu cheia <code>subKey(idemKey, n + 1)</code>, și <code>invalidate</code> la sfârșit.</li>
+<li><strong><code>http/routes.ts</code>:</strong> <code>POST /api/trading/:id/close-all</code>.</li>
+<li><strong>iOS:</strong> <code>Features/Trades/CloseAll.swift</code> (nou: <code>CloseAllBody</code>, <code>CloseAllResult</code>, <code>CloseAllTarget</code>, <code>CloseAllText</code>, <code>CloseAllButton</code>). <code>TradesView</code>: butonul în <code>SectionCaption</code>-ul pozițiilor, alerta de confirmare, <code>closeAll(_:)</code> (<code>long: true</code>, 240 s), alerta „Nu s-au închis toate”.</li>
+<li><strong>Teste:</strong> <code>close-all.test.ts</code> (ticketele pe platforme, potrivirea), <code>service.test.ts</code> (închiderea prin API, a doua trimitere, peste limita pe minut, un refuz, citirea eșuată, futures nepornite, contul altcuiva); iOS <code>CloseAllTests</code> (corpul, confirmarea, problemele).</li>
+</ul>
+<h3 id="td-tradesall-web">TD-TRADESALL-WEB · „Închide tot” și „Toate” pe site</h3>
+<ul>
+<li><strong><code>web/components/close-all.ts</code> (nou):</strong> <code>closeAllRow</code>, <code>closeAllPositions</code>, <code>closeAllConfirm</code>, <code>closeAllProblems</code> (aceleași texte ca <code>CloseAllText</code> din iOS). <code>TradingControls.tsx</code>: <code>CloseAllButton</code> (<code>window.confirm</code>, cheia <code>uuid()</code>, <code>onDone(problems, error)</code>).</li>
+<li><strong><code>web/pages/Trades.tsx</code>:</strong> <code>PortfolioView</code> = cardurile + <code>PortfolioPanels</code> (nou: avertismentul secțiunilor, pozițiile cu <code>CloseAllButton</code> în <code>actions</code>, deținerile, ordinele; <code>compact</code> ascunde ce e gol). Alegerea: <code>Choice = number | 'all'</code> în <code>localStorage['sentiq:trades-account']</code>. <code>AccountsView</code> cu <code>current: AccountView | null</code>. Pe „Toate”: <code>AllView</code> (<code>['portfolio-all']</code>, <code>allInterval</code>), <code>AllCards</code> (<code>/api/portfolio/all/stats</code>), <code>AccountGroup</code>. <code>useRefreshAccount(null)</code> recitește cele trei rute „all” cu <code>force=1</code>. Dialogurile Modifică și Întoarce iau contul rândului.</li>
+<li><strong><code>web/components/TradeHistory.tsx</code>:</strong> <code>HistoryTable</code> / <code>HistoryCards</code> primesc opțional <code>accountOf</code> (coloana „Cont”, felul fiecărui rând); <code>AllTradeHistoryPanel</code> (<code>/api/portfolio/all/history</code>).</li>
+<li><strong><code>web/components/TradesAllSettings.tsx</code> (nou):</strong> <code>TradesAllSettingsDialog</code> (<code>saveSettingsPatch({trades: {allVirtual, accountOrder}})</code>, ambele odată, ca în iOS; <code>FavoritesDnd</code> pentru ordine), <code>isVirtualAccount</code>, <code>VirtualBadge</code>, <code>afterAllChange</code>.</li>
+<li><strong><code>web/portfolio-settle.ts</code>:</strong> <code>settlePortfolio</code> invalidează și <code>['portfolio-all']</code>; <code>allInterval(normal)</code>. Anularea, „Închide tot” și prețul mediu invalidează și <code>['portfolio-all']</code>. <code>shared/api-types.ts</code> exportă <code>AllPortfolio</code>, <code>AllHistoryRow</code>.</li>
+<li><strong>Teste:</strong> <code>close-all.test.ts</code> (web, 3), <code>portfolio-settle.test.ts</code> (1).</li>
+</ul>
+<h3 id="td-botspage">TD-BOTSPAGE</h3>
+<ul>
+<li><strong><code>web/App.tsx</code>:</strong> <code>NAV</code> are „Boți” (<code>Bot</code>) după „Grafice”; rutele <code>/bots</code> și <code>/bots/:id</code> (<code>pages/Bots.tsx</code>, încărcată separat).</li>
+<li><strong><code>web/pages/Bots.tsx</code> (nou):</strong> <code>BotsList</code> (<code>BOTS_KEY</code> la 20 s, <code>BotCard</code>, ordonarea cu <code>FavoritesDnd</code> și <code>saveSettingsPatch({bots: {order}})</code>, <code>useNewBotSeed</code>) și <code>BotPage</code> (<code>['bots', id]</code> la 15 s, antetul, <code>POST /api/bots/:id/notify</code>, simbolurile, <code>BotDetailView</code>).</li>
+<li><strong><code>web/components/bots/bots-page.ts</code> (nou, pur):</strong> <code>botPnl</code>, <code>budgetShare</code>, <code>budgetUsed</code>, <code>botLine</code>, <code>botTrades</code>, <code>botRate</code>, <code>botFoot</code>, <code>botsSubtitle</code>, <code>applyBotOrder</code>, <code>sectionOrder</code>, <code>botChartPath</code>, <code>firstCryptoPair</code>.</li>
+<li><strong><code>BotsDialog</code>:</strong> <code>start</code> (fereastra pornește pe alegere, formular sau editare) și <code>onDone(id)</code> (ce se salvează merge la pagina botului; Înapoi / Renunță închid fereastra). <code>BotDetailView</code>: acțiunile în grilă 2 × N pe telefon.</li>
+<li><strong>Teste:</strong> <code>bots-page.test.ts</code> (5).</li>
+</ul>
+<h3 id="td-botpageactions">TD-BOTPAGEACTIONS</h3>
+<ul>
+<li><strong><code>web/pages/Bots.tsx</code>:</strong> cardul și simbolurile au <code>no-underline hover:no-underline</code>. <code>BotPage</code> citește <code>['accounts']</code> și <code>['portfolio', accountId]</code> (cu <code>portfolioInterval</code>), apoi trimite către <code>BotDetailView</code> un <code>positionExtras</code>: <code>aside</code> (<code>CloseAllButton</code> pe rândurile găsite), <code>note</code>, <code>actions</code> (<code>positionSeed</code> / <code>canReverse</code> / <code>closeSeed</code>, cu <code>ModifyTicket</code>, <code>ReverseDialog</code> și <code>OrderTicket</code>) și <code>chartOf</code>.</li>
+<li><strong><code>bots-page.ts</code>:</strong> <code>accountRowOf(rows, bp, area)</code>. <strong><code>BotDetailView</code>:</strong> <code>PositionExtras</code>; <code>Block</code> cu <code>aside</code>; antetul coloanei de acțiuni e <code>relative</code> (fără el, textul ascuns lățea pagina pe telefon la 774 px).</li>
+<li><strong>iOS:</strong> <code>CloseAll.swift</code> are <code>BotCloseAll.rows</code>. În <code>BotsView.swift</code>, <code>BotScreen</code> are <code>closeAllButton</code>, <code>prepareCloseAll</code> (<code>/api/accounts</code> și <code>/api/portfolio/:id</code>), <code>closeAll</code> și alertele.</li>
+<li><strong>Teste:</strong> <code>bots-page.test.ts</code> (6), iOS <code>CloseAllTests</code> (4).</li>
+</ul>
+<h3 id="td-closeallbots">TD-CLOSEALLBOTS</h3>
+<ul>
+<li><strong><code>shared/bot.ts</code>:</strong> <code>sameInstrument(botSymbol, accountSymbol, area)</code> (folosită și de <code>accountRowOf</code> pe site).</li>
+<li><strong><code>exchange/trading/service.ts</code>:</strong> <code>onClosed</code> (setat de context); <code>closeAll</code> adună închiderile acceptate (<code>{symbol, side, price: fill?.price ?? null, at}</code>) și le trimite după ce s-a terminat.</li>
+<li><strong><code>bots/service.ts</code>:</strong> <code>closedOutside(userId, accountId, closed)</code>: <code>writeCommand</code> cu <code>closed</code> adăugat, la boții reali neîncheiați ai contului. <strong><code>context.ts</code>:</strong> <code>trading.onClosed</code> apelează <code>closedOutside</code>, apoi <code>scheduler.nudge(BOTS_JOB, 0)</code>.</li>
+<li><strong><code>bots/engine.ts</code>:</strong> <code>BotCommand.closed</code> (<code>UserClose</code>); <code>applyClosed(input)</code> rulează după crearea executorului, înainte de perioadă și de prețuri: Slingshot pe poziții, DCA pe ciclu, <code>closeTrade(…, 'external')</code>, nota. Comanda se șterge ca celelalte (<code>commandLeft</code>).</li>
+<li><strong>Clienți:</strong> <code>CloseAllButton</code> invalidează <code>['bots']</code> acum și după 3 s; iOS <code>BotScreen.closeAll</code> reîncarcă după 3 s.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FD-CLOSEALL: scoasă cât platforma încă o listează, prețul închiderii, nu una deschisă după, doar boții contului), <code>service.test.ts</code> (<code>onClosed</code> primește închiderile).</li>
+</ul>
+<h3 id="td-exthours">TD-EXTHOURS</h3>
+<ul>
+<li><strong><code>market/cnbc.ts</code>:</strong> <code>CnbcQuote</code> are acum <code>code</code> (0 = simbol cunoscut), <code>name</code>, <code>status</code> (<code>curmktstatus</code>) și <code>ext</code> (<code>ExtendedMktQuote</code> cu preț: <code>type</code>, <code>last</code>, <code>change</code>, <code>changePct</code>). <code>parseCnbcBars(json, interval, extended)</code> și <code>bars(…, extended)</code>: cu <code>extended</code>, toate barele, cu volum. Fără el, doar sesiunea, ca la indici.</li>
+<li><strong><code>market/ext-hours.ts</code> (nou, pur):</strong>
+<ul>
+<li><code>nyOffset</code> și <code>nyClock</code> calculează ora din New York, ținând minte rezultatul pe oră și pe zi. <code>nyToUtc</code> face conversia înapoi.</li>
+<li><code>extSegment</code> dă sesiunea în care cade o bară: pre-market 04:00 până la deschidere, after-hours de la închidere la 20:00, noaptea 20:00–04:00 sau <code>null</code> în sesiune.</li>
+<li><code>extBucket</code> dă începutul lumânării, numărat de la începutul sesiunii.</li>
+<li><code>sessionsOf(regular, today)</code>: deschiderea e la 09:30. Închiderea e la 16:00, sau la 13:00 când ultima lumânare a zilei începe înainte de 13:00. Pentru ziua de azi, orele vin din starea pieței.</li>
+<li><code>extCandles</code> grupează barele CNBC (1M, 5M sau 30M, după <code>extBaseInterval</code>) în lumânări de timeframe-ul cerut.</li>
+<li><code>withExtended</code> le pune printre lumânările Twelve Data; la aceeași oră rămâne cea din sesiune.</li>
+<li><code>withLivePrice</code> mută sau începe lumânarea care se formează.</li>
+</ul></li>
+<li><strong><code>market/stocks.ts</code>:</strong>
+<ul>
+<li><code>StockQuote.session</code> (<code>pre</code> / <code>regular</code> / <code>post</code> / <code>night</code>); <code>cnbcSymbol</code> (BRK-B → BRK.B); <code>cnbcStockQuote(sym, q, now, market)</code>.</li>
+<li><code>StockData</code> are propriul <code>cnbc</code>, același pe care îl primesc și indicii.</li>
+<li><code>quote</code> și <code>quoteMany</code> trec prin <code>readQuotes</code>. Acțiunile care nu sunt în cache se cer la CNBC într-o singură cerere. Cele pe care CNBC nu le are merg la Nasdaq, câte cinci deodată. Cu CNBC căzut se folosește ultima cotație CNBC dacă are sub 15 minute, altfel cea Nasdaq. Cache-ul e același: un minut, 15 minute cu piața închisă și 25 s pentru un bot.</li>
+<li><code>load</code> trece lumânările intraday ale unei acțiuni cu cheie Twelve Data prin <code>extendedCandles</code>, după lumânările live din sesiune.</li>
+<li><code>extBarsFor</code> ține barele CNBC după simbol și interval, de la ziua primei lumânări Twelve Data. Recitește doar de la ziua ultimei bare: la 30 s în pre-market, after-hours sau cu starea necunoscută, la 5 minute în sesiune și la 15 minute cu piața închisă. După o eroare reîncearcă abia peste un minut, iar cererile simultane se unesc. Fără nicio bară citită, lumânările sesiunii vin cu nota „CNBC nu răspunde: lipsesc orele extinse.”.</li>
+<li>Lumânarea live din orele extinse se construiește doar pentru grafic. Starea pieței trebuie să fie <code>pre</code> sau <code>after</code>, iar ceasul trebuie să fie în acea sesiune. Cotația trebuie să fie din aceeași sesiune.</li>
+<li><code>lastClosedIndex</code>: o lumânare e închisă dacă i-a trecut timpul sau dacă a început una după ea. Astfel 09:00–09:30 și 15:30–16:00 se închid la marginea sesiunii.</li>
+</ul></li>
+<li><strong><code>market/quote.ts</code>:</strong> <code>tradingNow(state)</code> (<code>open</code>, <code>pre</code>, <code>after</code>). <code>readQuote(…, open)</code> refuză doar cu piața închisă sau starea necunoscută. Asta se aplică boților care nu sunt pe eToro și lui Paper Trading: ordine la piață, limită, stop și SL / TP.</li>
+<li><strong><code>http/routes.ts</code>:</strong> <code>/api/stocks/quotes</code> cere câte 25 de simboluri prin <code>quoteMany</code>, cu eroarea fiecăruia la locul lui.</li>
+<li><strong>Site:</strong> <code>web/chart/stock-quote.ts</code> (nou): <code>stockHeaderPrice</code> și <code>stockChangeLabel</code>. <code>Charts.tsx</code> le folosește pentru acțiuni: prețul live în afara sesiunii și eticheta „pre-market”, „after-hours”, „noaptea”, „azi” sau „la închidere”.</li>
+<li><strong>iOS:</strong> <code>StockQuoteView.session</code>; <code>StockHeader.price</code> și <code>StockHeader.label</code> (în <code>NativeChartEngine.swift</code>), folosite în antetul din <code>ChartEngineNative</code>. Listele, Azi și widgeturile primesc prețul live direct de la server.</li>
+<li><strong>Teste:</strong> <code>ext-hours.test.ts</code> (14), <code>web/chart/stock-quote.test.ts</code> (2), iOS <code>ExtHoursTests</code> (2). Testele vechi din <code>stocks.test.ts</code> primesc un CNBC fără date (<code>noCnbc</code>), iar <code>cnbc.test.ts</code> și <code>indices.test.ts</code> câmpurile noi.</li>
+</ul>
+<h3 id="td-etoroopenorders">TD-ETOROOPENORDERS</h3>
+<ul>
+<li><strong><code>exchange/brokers.ts</code> (eToro):</strong> <code>clientPortfolio.ordersForOpen</code> devin <code>OrderRow</code>. Fiecare are <code>orderId</code>, <code>type: 'market'</code>, piața după viitoarea poziție (o cumpărare fără levier e <code>spot</code>, altfel <code>futures</code>), <code>amountInUnits</code> (null dacă e 0), <code>leverage</code>, <code>stopLoss</code> / <code>takeProfit</code> și <code>openDateTime</code>. Se pot anula; un id deja listat nu se repetă. Anularea e cea existentă: <code>DELETE /api/v2/trading/execution/orders/{orderId}</code>.</li>
+<li><strong><code>exchange/trading/service.ts</code>:</strong> <code>onCancelled(userId, accountId)</code> e apelat după o anulare care nu a fost refuzată. <strong><code>context.ts</code></strong>: <code>scheduler.nudge(BOTS_JOB, 5_000)</code>. Motorul elimină deschiderea anulată prin <code>dropVoidOpenings</code>, cum făcea deja.</li>
+<li><strong>Site:</strong> <code>bots-page.ts</code> <code>waitingOrderOf(orders, bp, area)</code>. <code>Bots.tsx</code> arată <code>CancelOrderButton</code> lângă „În așteptare”. <code>CancelOrderButton</code> invalidează și <code>['bots']</code>, după 8 s.</li>
+<li><strong>iOS:</strong> <code>BotCloseAll.waitingOrder</code> (în <code>CloseAll.swift</code>). <code>BotPositionScreen</code> are <code>waiting</code>, confirmarea, <code>cancel</code> (<code>CancelOrderBody</code>) și reîncărcarea după 8 s. <code>PendingBotPosition</code> are <code>cancel</code> și <code>cancelling</code>: „Anulează” e în rândul de acțiuni, iar pe iPad în bara de sus. Lista din Tranzacții avea deja anularea prin tragere.</li>
+<li><strong>Teste:</strong> <code>brokers.test.ts</code> (<code>ordersForOpen</code>), <code>service.test.ts</code> (<code>onCancelled</code>), <code>bots-page.test.ts</code> (<code>waitingOrderOf</code>), iOS <code>CloseAllTests.waitingOrder</code>.</li>
+</ul>
+<h3 id="td-bothours">TD-BOTHOURS</h3>
+<ul>
+<li><strong><code>bots/engine.ts</code>:</strong> <code>marketShut(sym)</code>. O pereche sau o marfă e închisă după <code>stocks.fxQuote(…, 'bot').open</code>, iar fără cotație după <code>fxOpen(now)</code>. O acțiune e deschisă doar dacă <code>confirmedStatus().state === 'open'</code>.</li>
+<li><code>price()</code> întoarce <code>'closed'</code> pentru un bot de acțiuni care nu e pe Paper, înainte de prețul eToro (FIX-BOT24) sau de <code>readPrice</code>.</li>
+<li><code>readPrices</code> ține simbolurile închise în <code>shut</code>. Când toate sunt închise, rularea se oprește după <code>dropVoidOpenings</code>: fără retrimiteri, reconciliere sau strategie. Când doar unele sunt închise, bucla premium sare peste ele (<code>lastBar</code> rămâne, iar la deschidere lumânarea e nouă sau prinsă ca intrare târzie). DCA și grila nu au preț proaspăt, deci nu fac nimic.</li>
+<li><strong><code>bots/service.ts</code>:</strong> avertismentul de la verificare spune regula nouă.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code>, testul FIX-BOTHOURS (care a înlocuit testul FIX-BOT24): semnalul cu piața închisă nu trimite nimic; botul intră la deschidere; TP-ul atins cu piața închisă se trimite abia la deschidere; verificarea spune regula.</li>
+</ul>
+<h3 id="td-chartheader">TD-CHARTHEADER</h3>
+<ul>
+<li><strong>iOS <code>ChartScreen.priceGroup</code>:</strong> sursa nu mai are <code>.fixedSize()</code>, ci <code>.lineLimit(1).truncationMode(.tail).layoutPriority(-1)</code>; prețul și schimbarea au în continuare <code>.fixedSize()</code>. Verificat în simulatorul iPhone (440 pt): ANT are prețul la x = 16, iar sursa se termină la 407,6 (marginea e la 424); BTC are „KuCoin” întreg.</li>
+</ul>
+
+<h3 id="td-cryptomove">TD-CRYPTOMOVE (FIX-CRYPTOMOVE)</h3>
+<ul>
+<li><strong><code>sentiment/market-move.ts</code>:</strong> <code>MARKET_RULES.cryptoNormalPct = 3</code>, <code>CRYPTO_THRESHOLD = 1</code>; <code>coinPair(coin)</code> = <code>COIN/USDT</code>; <code>CryptoSeries</code> fără <code>days</code> (fără mediana din 60 de zile, fără citirea lumânărilor de o zi); <code>MarketTape.unlisted</code>, <code>MarketTape.cryptoFrom</code>; <code>MarketPoint.threshold</code>, <code>excess</code> (cu semn, 0 până la prag, cu o toleranță de 1e-9 pentru exact 3,00%), <code>from</code>; <code>pointOf(…, threshold)</code>: scorul și cota din <code>excess</code> (la acțiuni <code>threshold</code> 0, deci aceleași cifre); <code>cryptoAt</code>: <code>z = change ÷ 3%</code> pe monedă, <code>move</code> = media; umbra: <code>peakClose(hours, t − 48 h, t − 24 h)</code> (cea mai mare închidere a orelor încheiate în fereastră), <code>change</code> de la <code>max(prețul de acum 24 h, vârful)</code>, <code>MarketIndexMove.dayPct</code> = mișcarea simplă pe 24 h. <code>MarketDeps.cryptoCoins()</code> (monedele tuturor listelor), <code>MarketDeps.listed(symbol)</code>; <code>MarketMoves.coins</code>: BTC, ETH și monedele listelor, câte 5 deodată, ultimele lumânări bune 15 minute; o monedă fără lumânări pe care bursa n-o listează intră în <code>unlisted</code>; lumânările unei monede pe care n-o mai urmărește nimeni se uită.</li>
+<li><strong><code>sentiment/daily-index.ts</code>:</strong> <code>mixMarkets</code> păstrează și o reacție cu cota 0 (ponderea 0: partea și ziua rămân ale știrilor).</li>
+<li><strong><code>watchlists/crypto.ts</code> (nou):</strong> <code>cryptoWatch(db, userId?)</code> = monedele crypto din listele fiecărui utilizator activ (<code>watch_list_items</code> × <code>watch_lists</code> × registrul <code>watchlist</code> cu <code>kind</code> crypto sau gol), o dată fiecare, în ordinea listelor; <code>watchedCoins(db)</code>.</li>
+<li><strong><code>sentiment/daily.ts</code>:</strong> al șaselea argument <code>coinsOf</code>; <code>ownCoins(coins)</code> (altele decât exact BTC și ETH); <code>coinsFor(scope)</code>; <code>tapeOf(scope)</code> → <code>{ tape, settled }</code>: monedele scope-ului fără cele <code>unlisted</code>, altfel BTC și ETH, în ordinea listelor, <code>cryptoFrom</code>; <code>settled</code> = ambii indici și toate monedele folosite (înlocuiește <code>settledWith</code>); <code>tape(scope)</code> în <code>computeDay</code>, <code>explainDrivers</code>, <code>explainToday</code>, <code>todayExplained</code>, <code>refreshZone</code>; <code>scopeFor</code> dă indexul propriu și pentru monede; <code>refresh</code> ia și utilizatorii cu monede proprii; <code>upgradeHistory</code> așteaptă <code>tapeOf(null).settled</code>; <code>INDEX_VERSION = 7</code>.</li>
+<li><strong><code>context.ts</code>:</strong> <code>cryptoCoins: () =&gt; watchedCoins(db)</code>, <code>listed</code> din <code>market.lists</code> la bursa implicită; <code>DailySentimentService(…, (u) =&gt; cryptoWatch(db, u))</code>.</li>
+<li><strong><code>summary/context.ts</code>:</strong> rândul crypto: monedele (din liste sau BTC și ETH), media, ziua obișnuită ±3% care nu contează, fiecare monedă.</li>
+<li><strong>Web:</strong> <code>market-text.ts</code>: <code>marketShown</code> (crypto mereu), <code>withinNormal</code>, <code>coinsMean</code>, <code>shadowed</code>, <code>coinsDayMean</code> („cu umbra zilei de ieri (în 24 h …)”), <code>normalDay</code>, <code>marketMoves</code> / <code>marketRarity</code> / <code>marketLine</code> pentru crypto; <code>IndexExplain.tsx</code>: „Pe scurt”, <code>MarketBlock</code> crypto (monedele, m = media ÷ 3%, peste prag, scorul, cota), „De ce” (monedele, ziua obișnuită a fiecărei piețe), categoriile, parametrii.</li>
+<li><strong>iOS:</strong> <code>MarketPart.threshold</code>, <code>excess</code>, <code>from</code>; <code>MarketIndexMove.dayPct</code>; <code>IndexRules.Market.cryptoNormalPct</code> (opționale); <code>MarketText</code> (<code>shown</code>, <code>withinNormal</code>, <code>coinsMean</code>, <code>underPeak</code>, <code>shadowed</code>, <code>coinsDayMean</code>, <code>shadowNote</code>, <code>normalDay</code>, <code>moves</code>, <code>rarity</code>, <code>line</code>); <code>ExplainSheet</code> (pe scurt, <code>marketsStep</code>, <code>marketBlock</code> crypto, categoriile, parametrii).</li>
+<li><strong>Teste:</strong> <code>market-move.test.ts</code> (crypto: zilele obișnuite de 3%, pragul, scara utilizatorului, umbra zilei de dinainte: revenirea după −20%, V-ul peste vârf, creșterea fără scădere înainte, o monedă fără preț de acum 24 h, o zi obișnuită cu ponderea 0, o scădere mare și una blândă, citirea monedelor listelor și a celor nelistate, indexul propriu din monede: <code>scopeFor</code>, zilele așteaptă monedele utilizatorului, nu și pe cele nelistate, partea Crypto din monedele lui, cea comună din BTC și ETH); <code>watchlists/crypto.test.ts</code>; <code>market-text.test.ts</code>; iOS <code>MarketTextTests.crypto</code>.</li>
+</ul>
+
+<h3 id="td-areascore">TD-AREASCORE, TD-WEIGHTS100, TD-NOKEYPAD</h3>
+<ul>
+<li><strong><code>bots/engine.ts</code> <code>decide</code>:</strong> fără verificarea <code>areaAgainst</code> (scoasă din <code>score.ts</code>). Doar cu <code>cfg.areaVeto</code>: <code>readMood</code>, <code>readSymbolNews</code>, <code>marketScore</code>, <code>detail.score</code> și <code>passes</code>; altfel <code>score</code> și <code>news</code> rămân nedefinite. <code>enter</code>: <code>rank</code> dă −1 fără scor (ordinea candidaților rămâne), iar nota are „, scor …” doar cu scor. <code>confirm</code>: AI-ul e întrebat și fără scor; <code>AiAsk.score</code> e opțional, iar <code>aiPrompt</code> spune „Botul nu folosește scorul pieței (utilizatorul l-a oprit).”.</li>
+<li><strong><code>bots/service.ts</code> (verificarea):</strong> <code>when</code> = „, fără filtrul scorului pieței («Aria trebuie să fie de acord» e oprită)” când opțiunea e oprită; avertismentele <code>scoreReach</code> și eroarea sumei ponderilor (<code>WEIGHT_KEYS</code>, ≠ 100) doar cu ea pornită.</li>
+<li><strong><code>shared/bot.ts</code>:</strong> semnificația lui <code>areaVeto</code> (aceeași cheie, fără migrare).</li>
+<li><strong>Web:</strong> <code>BotFormView</code>: grupul „Scorul pieței” (<code>role="group"</code>, chenar), cu <code>Check</code> sus și un <code>fieldset disabled</code> (<code>opacity-55</code>) cu pragurile, <code>zoneText</code> și ponderile; titlul ponderilor cu <code>weightsTotal</code>. <code>bot-form.ts</code>: <code>weightsTotal</code>; <code>shownPremium</code> păstrează pragurile și ponderile valide (altfel cele implicite) când opțiunea e oprită. <code>docs/user-guide.html</code> actualizat.</li>
+<li><strong>iOS:</strong> <code>BotForm.premiumSection</code>: secțiunea „Scorul pieței” (comutatorul, pragurile, ponderile cu „(%)”, într-un <code>Group</code> cu <code>.disabled</code> și <code>.opacity(0.45)</code>), nota cu <code>weightsTotal</code>; <code>BotsView.scoreLine</code> = „fără scor”. <code>DesignSystem/Keypad.swift</code>: <code>View.numberKeyboard(_:)</code> și <code>NumberKeyboard.type</code> (<code>.decimalPad</code> / <code>.numberPad</code> → <code>.numbersAndPunctuation</code>), <code>NumberField</code> (un <code>TextField(text:selection:)</code>: când selecția trece din <code>nil</code> în una, adică începe editarea, cursorul se mută la <code>text.endIndex</code>, într-un <code>Task</code> de pe main actor, după ce atingerea l-a pus; o notificare <code>UITextField</code> nu ajungea la câmpurile SwiftUI), folosit în formularul botului, tichetul de ordin, închidere, SL / TP, linia orizontală, setările indicatorilor și <code>KeypadField</code>; <code>KeypadField</code> e doar un <code>TextField</code> în capsulă (fără <code>Keypad</code> și <code>KeypadInput</code>); toate cele 15 <code>.keyboardType(.decimalPad / .numberPad)</code> → <code>.numberKeyboard(…)</code>.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FIX-AREASCORE: oprită, short-ul intră cu scorul 64,1 peste 45, fără scor în notă și în prompt, verificarea; suma ponderilor 110 → eroare doar cu opțiunea pornită; testele FD-BOTDIR cu opțiunea pornită; „scorul pieței” în locul ariei 40 / 60), <code>strategies.test.ts</code> (fără <code>areaAgainst</code>), <code>bot-form.test.ts</code>, iOS <code>TradeInputTests.keyboard</code>.</li>
+</ul>
+
+<h3 id="td-stockshadow">TD-STOCKSHADOW, TD-MARKETFIRST</h3>
+<ul>
+<li><strong><code>market-move.ts</code>:</strong> <code>MarketSession.peak</code> = <code>max(maximul ședinței de dinainte, închiderea dinaintea ei)</code> din barele zilnice (<code>sessionsOf</code>); <code>marketAt</code>: <code>change</code> de la <code>max(prevClose, peak)</code>, <code>dayPct</code> de la <code>prevClose</code>; <code>MarketIndexMove.dayPct</code> comun cu crypto.</li>
+<li><strong><code>daily-index.ts</code>:</strong> <code>SubIndex.market</code>; <code>MarketPart.newsCount</code>; <code>mixMarkets</code> amestecă reacția și când partea n-are știri (ponderea <code>share ÷ (1 − share) × max(0, shrinkK)</code>), iar ziua o ia la fel. <code>daily.ts</code>: <code>INDEX_VERSION = 8</code>.</li>
+<li><strong><code>bots/inputs.ts</code> <code>readMood</code>:</strong> <code>day</code> și cu doar reacțiile; <code>area</code> și cu <code>sub.market</code> (<code>market: true</code>). <strong><code>score.ts</code>:</strong> <code>ScoreInputs.area.market</code>; aria fără știri are încrederea 1 și nota „…, din reacția pieței”.</li>
+<li><strong><code>summary/context.ts</code>:</strong> părțile cu reacție și fără știri; indicii cu „de la vârful zilei de dinainte”.</li>
+<li><strong>Web:</strong> <code>market-text.ts</code> (<code>underPeak</code>, <code>shadowed</code> pentru ambele piețe, nota acțiunilor, „încă nicio știre azi”); <code>Today.tsx</code> (partea cu reacție: scorul și „reacția pieței”); <code>IndexExplain.tsx</code> (indicii de la vârf, „De ce”, parametrii, categoriile, partea fără știri).</li>
+<li><strong>iOS:</strong> <code>SubIndex.market</code>, <code>scored</code>; <code>MarketPart.newsCount</code>; <code>MarketText</code> (umbra acțiunilor, „încă nicio știre azi”); <code>SubIndexTile</code>; <code>ExplainSheet</code>.</li>
+<li><strong>Teste:</strong> <code>market-move.test.ts</code> (umbra acțiunilor: maximul, deschiderea în scădere, fără umbră; partea fără știri = reacția, ziua fără nicio știre; <code>daily()</code> cu ziua dinaintea ultimei în creștere, ca testele vechi să nu aibă umbră; punctele pe ore), <code>strategies.test.ts</code> (aria din reacție), <code>market-text.test.ts</code>, iOS <code>MarketTextTests.shadowAndNoNews</code>.</li>
+</ul>
+
+<h3 id="td-stockclose">TD-STOCKCLOSE</h3>
+<ul>
+<li><strong><code>market-move.ts</code> <code>marketAt</code>:</strong> prospețimea 1 și după închidere (fără <code>halfLifeH</code>; parametrul a ieșit din semnătură). Ședința folosită e tot ultima deschisă până la <code>t</code> (<code>sessionAt</code>), deci reacția ei ține până la următoarea deschidere, inclusiv weekendul și zilele libere. <code>daily.ts</code>: <code>INDEX_VERSION = 9</code>.</li>
+<li><strong>Texte:</strong> web <code>market-text.ts</code> („până la ședința următoare”), <code>IndexExplain.tsx</code> (pasul 4 și „De ce”); iOS <code>MarketText.line</code>, <code>ExplainSheet</code> (fără <code>p</code> nefolosit în <code>marketsStep</code>).</li>
+<li><strong>Teste:</strong> <code>market-move.test.ts</code> (după 8 ore și duminică, cota întreagă 0,7; dimineața dinaintea deschiderii, ședința de dinainte întreagă), <code>market-text.test.ts</code>, iOS <code>MarketTextTests.closed</code>.</li>
+<li><strong>FIX-MARKETFIRST, afișarea:</strong> <code>intradaySeries</code> are și punctul de la începutul zilei (cu reacțiile, 50 fără ele); web <code>Today.tsx</code> (<code>DayChart</code> pornește de la el, <code>Spectrum</code> și textul de sub cifră și cu doar reacțiile), <code>IndexExplain.Summary</code> (fără știri: indicele din reacții și rândurile piețelor); iOS <code>DaySentiment.hasScore</code> (11 locuri din <code>TodayView</code>), <code>SentimentTile</code> (graficul), <code>ExplainSheet.summary</code>; widgetul <code>WSentiment.market/crypto</code> (<code>Present</code>), <code>hasScore</code>, <code>WSentimentPart.market/scored</code>. Teste: <code>sentiment.test.ts</code> (punctul de început), <code>market-move.test.ts</code> (punctul de început cu reacția).</li>
+</ul>
+
+<h3 id="td-contractround">TD-CONTRACTROUND</h3>
+<ul>
+<li><strong><code>exchange/trading/crypto.ts</code>:</strong> <code>contractsWanted(base, size)</code> = <code>Number((base ÷ size).toFixed(9))</code>, folosit în <code>normalize</code> înainte de <code>amountToPrecision</code>; <code>amount</code> = <code>contracts × size</code> curățat la 12 zecimale.</li>
+<li><strong><code>shared/trading.ts</code>:</strong> <code>OrderResult.amount</code> (cantitatea plasată, în activ). <strong><code>trading/service.ts</code> <code>send</code>:</strong> întoarce <code>{ ...result, amount: preview.amount }</code>. <strong><code>bots/exec.ts</code> <code>order</code>:</strong> <code>fill.qty</code> = <code>result.amount</code> când e pozitiv (umplerea Paper rămâne prima).</li>
+<li><strong>Teste:</strong> <code>crypto.test.ts</code>: clientul fals rotunjește cu <code>ccxt.decimalToPrecision(TRUNCATE, TICK_SIZE)</code>, ca biblioteca reală (înainte avea o toleranță proprie, care ascundea defectul); SOL cu contracte de 0,1: 3,8 → 38, 0,7 → 7, 0,3 → 3, 7,9 → 79, 3,84 → 38, plus avertismentul doar la 3,84. <code>engine.test.ts</code>: o platformă care taie un pas, botul își notează cantitatea plasată și nu apare nicio închidere din afară.</li>
+</ul>
+
+<h3 id="td-scoreaudit">TD-SCOREAUDIT (FIX-NEWSSHRINK, FIX-SHADOW7)</h3>
+<ul>
+<li><strong><code>daily-index.ts</code>:</strong> <code>shrunkWith(news, reactions, p)</code> = (W × media știrilor × W ÷ (W + K) + Σ w·s) ÷ (W + Σ w), <code>valueOfShrunk</code>. <code>mixMarkets</code>: indicele unei părți din <code>shrunkWith(știrile ei, [reacția ei])</code>, iar ziua din <code>shrunkWith(toate știrile, reacțiile)</code> (<code>total.shrunk</code>). <code>computeIndex</code>, <code>explainIndex</code> (<code>news.shrunk</code>, <code>total.shrunk/value/index</code>), <code>effects</code> pe aceeași valoare. <code>raw</code> și <code>weight</code> rămân media ponderată și suma ponderilor, pentru afișare.</li>
+<li><strong><code>market-move.ts</code>:</strong> <code>SHADOW_DAYS = 7</code>; <code>sessionsOf</code>: <code>peak</code> = maximul ședințelor din ultimele 7 zile, înaintea celei curente, și închiderea dinaintea primei; <code>cryptoAt</code>: <code>peakClose(hours, t − 7 zile, t − 24 h)</code>.</li>
+<li><strong><code>bots/score.ts</code>:</strong> aria cu <code>market</code> are încrederea 1 (nota „… și reacția pieței”). <code>daily.ts</code>: <code>INDEX_VERSION = 10</code>.</li>
+<li><strong>Texte:</strong> web <code>market-text.ts</code>, <code>IndexExplain.tsx</code> (pasul „Spre neutru” în două rânduri cu piețe, „De ce”, parametrii, indicii și monedele); <code>summary/context.ts</code>; iOS <code>MarketText</code>, <code>ExplainSheet</code>, <code>ExplainNews.shrunk</code>; <code>docs/user-guide.html</code>.</li>
+<li><strong>Teste:</strong> <code>market-move.test.ts</code> (<code>daily()</code> cu ziua dinaintea ultimei cel mai sus punct al ferestrei; partea = <code>shrunkWith</code>; explicația dă indicele; efectul unei știri; umbra la acțiuni: maximul de ieri, maximul de acum 3 ședințe, uitat după 7 zile, deschiderea în scădere la începutul ferestrei; punctele pe ore), <code>market-text.test.ts</code>, iOS <code>MarketTextTests</code>. Verificările din FIX-SCOREAUDIT §3 sunt scripturi separate (<code>verify/r12.ts</code>, <code>r3.ts</code>, <code>r5.ts</code> în folderul de lucru).</li>
+</ul>
+<h3 id="td-carry">TD-CARRY (FIX-CARRY)</h3>
+<ul>
+<li><strong><code>daily-index.ts</code>:</strong>
+<ul>
+<li><code>IndexPrior { day?, parts }</code>, cu valorile pe scara brută; <code>newsSide(news, p, prior)</code> = (raw·W + prior·K) ÷ (W + K), iar fără știri = prior. <code>shrunkWith(…, prior)</code> o folosește.</li>
+<li><code>breakdownOf</code>: fiecare parte cu <code>carry</code> = <code>newsSide</code> și <code>prior</code> (0–100, doar când există ziua de ieri); <code>mixMarkets</code> păstrează câmpurile părții.</li>
+<li><code>IndexResult.carry/prior</code>; <code>computeIndex</code>, <code>explainIndex</code> (<code>news.prior</code>), <code>effects</code> și <code>intradaySeries</code> primesc <code>prior</code> (null = ca înainte).</li>
+</ul></li>
+<li><strong><code>daily.ts</code>:</strong>
+<ul>
+<li><code>priorOf(day, tz, scope)</code>: ultima zi salvată dinainte (a utilizatorului sau, dacă e mai nouă, cea comună), cu <code>carry</code> din coloană și cel al părților din <code>breakdown</code>;</li>
+<li><code>computeDay</code>, <code>todayExplained</code>, <code>explainToday</code> și <code>explainDrivers</code> o folosesc, iar <code>save</code> scrie <code>carry</code>;</li>
+<li><code>INDEX_VERSION = 11</code>: <code>refreshZone</code> recalculează zilele crescător, deci fiecare zi o citește pe cea abia salvată.</li>
+</ul></li>
+<li><strong>Schema:</strong> migrarea 18, <code>carry FLOAT NULL</code> în <code>daily_sentiment</code> și <code>ai_daily_sentiment</code>.</li>
+<li><strong>Interfață:</strong>
+<ul>
+<li>web: <code>partShown</code> și <code>partSource</code> (<code>market-text.ts</code>), cardurile din <code>Today.tsx</code>, antetul, <code>IndexExplain</code> (rezumatul fără știri, pasul „Spre ziua de ieri”, categoriile, parametrii);</li>
+<li>iOS: <code>SubIndex.prior/scored/source</code>, <code>DaySentiment.prior/hasScore/noNewsWords</code>, <code>ExplainNews.prior</code>, <code>TodayView</code>, <code>ExplainSheet</code>; widgetul: <code>WSentimentPart.prior</code>, <code>WSentiment.prior</code>;</li>
+<li><code>summary/context.ts</code>, <code>bots/inputs.ts</code> și <code>score.ts</code> (nota „ca ieri, încă nicio știre azi”).</li>
+</ul></li>
+<li><strong>Teste:</strong> <code>carry.test.ts</code> (pur și pe bază), <code>market-move.test.ts</code> (<code>news.prior</code>), <code>market-text.test.ts</code>. Verificarea pe istoric e un script separat (<code>verify/r6.ts</code>, în folderul de lucru).</li>
+</ul>
+<h3 id="td-botbreakeven">TD-BOTBREAKEVEN (FD-BOTBREAKEVEN)</h3>
+<ul>
+<li><strong><code>shared/bot.ts</code>:</strong> <code>premiumSchema</code> are <code>exitAtEntry</code> (<code>default(false)</code>) și <code>exitAtEntryPct</code> (0,1–50, <code>default(0.5)</code>); boții salvați înainte se citesc cu ele. <code>checkBot</code>: cu „Risc / câștig” și opțiunea pornită, <code>exitAtEntryPct &lt; tpPct</code>. <code>BotTradeReason</code> are <code>breakeven</code>, cu <code>TRADE_REASON_RO</code> „la intrare” (coloana <code>bot_trades.reason</code> are 16 caractere, deci nu e nevoie de migrare).</li>
+<li><strong><code>bots/state.ts</code>:</strong> <code>BotPosition.atEntry</code> = momentul armării (o singură dată), păstrat în starea JSON.</li>
+<li><strong><code>bots/engine.ts</code>:</strong>
+<ul>
+<li>bucla „Exits at the price now” din <code>premium()</code>: SL-ul atins cu <code>atEntryStop(pos)</code> (<code>atEntry</code> setat și <code>sl === entry</code>) închide cu <code>breakeven</code>; fără ieșire și cu opțiunea pornită, <code>toEntry(pos, cfg, p)</code>;</li>
+<li><code>toEntry</code>: cu <code>reached(p, entry × (1 ± p/100), long)</code>, setează <code>atEntry</code> și mută <code>sl</code> la <code>entry</code>, dacă nu e deja la intrare sau dincolo de ea; scrie în jurnal;</li>
+<li><code>follow()</code>: la confirmare, cu <code>atEntryStop</code>, SL-ul nu se mută, iar mesajul spune „SL-ul rămâne la prețul de intrare”; la anulare și la ieșirea imediată de după confirmare, motivul e <code>breakeven</code>.</li>
+</ul></li>
+<li><strong><code>push/service.ts</code>:</strong> <code>REASONS.breakeven</code> = „la prețul de intrare”.</li>
+<li><strong>Web:</strong> <code>bot-form.ts</code> (<code>DEFAULT_PREMIUM</code>, <code>NUMBER_FIELDS</code>, <code>shownPremium</code>: procentul ascuns e păstrat cu <code>keepHidden</code>), <code>BotFormView.tsx</code> (căsuța și câmpul, într-un <code>fieldset</code> dezactivat).</li>
+<li><strong>iOS:</strong> <code>BotForm.swift</code> (<code>pExitEntry</code>, <code>pExitEntryPct</code>, <code>input()</code> cu <code>kept</code> pentru procentul ascuns, <code>from()</code>, rândurile din „Ieșirea” și nota secțiunii), <code>BotsView.swift</code> (motivul „la intrare”).</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FD-BOTBREAKEVEN, 5), <code>bot-form.test.ts</code> (1), <code>strategies.test.ts</code> (configurația completă).</li>
+</ul>
+<h3 id="td-pausesymbol">TD-PAUSESYMBOL (FIX-PAUSESYMBOL)</h3>
+<ul>
+<li><strong><code>bots/state.ts</code>:</strong> <code>PremiumState.cooldown</code> (simbol → până când); <code>cooldownUntil</code> rămâne pentru pauza generală de dinainte, citită până expiră.</li>
+<li><strong><code>bots/engine.ts</code>:</strong> <code>apply</code> (<code>p_close</code>, rezultat negativ) scrie <code>cooldown[pos.symbol]</code> și șterge pauzele expirate; <code>decide</code> verifică pauza simbolului, apoi pe cea generală veche; simbolurile scoase din bot își pierd pauza (bucla de curățenie).</li>
+<li><strong>Interfața:</strong> indiciul câmpului din <code>BotFormView.tsx</code>; nota secțiunii din <code>BotForm.swift</code>.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code>, FIX-PAUSESYMBOL (crypto; acțiuni pe Paper, împreună cu FD-BOTBREAKEVEN).</li>
+</ul>
+<h3 id="td-tradingdays">TD-BOTWEEKDAYS, TD-HALFSHADOW, TD-EXTSCORE</h3>
+<ul>
+<li><strong><code>bots/engine.ts</code>:</strong> <code>marketShut</code>: o acțiune e închisă doar sâmbăta și duminica la New York (<code>nyWeekday</code>, injectabil prin <code>BotEngineDeps.tradingDay</code> pentru teste); <code>price</code>: eToro cu prețul platformei, ceilalți cu <code>readPrice(…, open = true)</code> (04:00–20:00). <code>service.ts</code>: textul din „Ce va face botul”.</li>
+<li><strong><code>sentiment/market-move.ts</code>:</strong>
+<ul>
+<li><code>MARKET_INDICES[].etf</code> (SPY, QQQ); <code>MarketDeps.extended(etf, fromDay)</code>, cu bare și cotație; <code>MarketSeries.ext</code> (barele ETF terminate și prețul live în pre/post) și <code>next</code> (ziua obișnuită și vârful ședinței următoare, din <code>nextOf</code>);</li>
+<li><code>readingAt</code>: în sesiune, ca înainte; după ea, <code>extendedAt</code> (ultima bară sau cotația, raportate la bara ETF care se termină la <code>closeAt</code>) dă after-hours-ul ședinței sau pre-market-ul ședinței următoare (<code>sessionOn</code>: cea din istoric, altfel făcută din <code>next</code>);</li>
+<li><code>marketAt</code>: <code>change</code> = (ziua + de la vârf) ÷ 2, cu <code>peakPct</code> când vârful e peste închiderea anterioară; <code>MarketPoint.session</code> ('pre' | 'post'); live 35 de minute după ultimul preț.</li>
+</ul></li>
+<li><strong><code>market/stocks.ts</code>:</strong> <code>extendedBars(sym, fromDay)</code> (barele CNBC de 30 de minute cu orele extinse, din cache-ul FD-EXTHOURS). <code>context.ts</code>: <code>extended</code> = barele + <code>stocks.quote(etf, 20 s)</code>.</li>
+<li><strong><code>daily.ts</code>:</strong> <code>INDEX_VERSION = 12</code>.</li>
+<li><strong>Texte:</strong> <code>market-text.ts</code> (<code>marketWhen</code>, nota „jumătate ziua … jumătate de la vârf”), <code>IndexExplain.tsx</code>, <code>summary/context.ts</code>; iOS: <code>MarketIndexMove.peakPct</code>, <code>MarketPart.session</code>, <code>MarketText.when</code>, <code>shadowNote</code>, <code>ExplainSheet</code>.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FIX-BOTWEEKDAYS: eToro noaptea și în weekend, Trading 212 în pre-market), <code>market-move.test.ts</code> (jumătate-jumătate, after-hours, pre-market, cotația, fără referință, citirea benzii), <code>market-text.test.ts</code>, iOS <code>MarketTextTests</code>.</li>
+</ul>
+<h3 id="td-botunsure">TD-BOTUNSURE, TD-ETOROSLOW, TD-BOTWATCH, TD-CHARTFAST</h3>
+<ul>
+<li><strong><code>bots/exec.ts</code>:</strong> <code>ExecResult.kind</code> 'unknown' (<code>UNKNOWN_OUTCOME</code>); eToro: o deschidere fără răspuns devine <code>refsWait</code> cu <code>unsure</code> (fill aplicat, poziția găsită după), iar <code>opening()</code> o scoate după <code>UNSURE_WAIT_MS</code> (15 min).</li>
+<li><strong><code>bots/engine.ts</code>:</strong>
+<ul>
+<li><code>unsure()</code> (din <code>finish</code>): fără „Problemă”, <code>st.unsure[sym]</code> (ieșire: motivul și prețul; intrare pe futures: <code>purpose</code>), <code>entryPause</code> 15 min;</li>
+<li><code>checkUnsure()</code> (înaintea <code>reconcile</code>): adoptă intrarea când contul o arată; <code>external()</code> trece o ieșire fără răspuns cu motivul ei;</li>
+<li><code>watch()</code> / <code>peek()</code> (jobul <code>bots.watch</code>, la 5 s), cu ritmul limitat de <code>botCap</code>; <code>look()</code>: <code>busy</code> per bot, rândul recitit, <code>due</code> trece peste <code>nextRead</code>.</li>
+</ul></li>
+<li><strong><code>bots/state.ts</code>:</strong> <code>UNSURE_WAIT_MS</code>, <code>UnsureOrder</code>, <code>BotState.unsure</code>, <code>RefsWait.unsure</code>.</li>
+<li><strong><code>trading/etoro.ts</code>:</strong> <code>ETORO_WRITE_TIMEOUT_MS</code> 45 s pe scrieri; <code>modify</code>: <code>applied()</code> recitește poziția (3 × 3 s).</li>
+<li><strong><code>market/stocks.ts</code>:</strong> <code>candles</code> / <code>fxCandles</code> / <code>load</code> / <code>fresh</code> cu <code>maxAge</code> (niciodată cât piața e închisă); graficul (<code>live</code>) cu <code>CHART_BAR_MS</code> când e scadentă o lumânare; <code>livePrice</code> de la CNBC (<code>CHART_LIVE_MS</code>); <code>BOT_WATCH_MS</code>, <code>BOT_READS_PER_MINUTE</code>, <code>reserve()</code> × 12, <code>botCap()</code>. <code>market.ts</code>: <code>maxAge</code>, TTL 3 s până la 15 minute.</li>
+<li><strong>Interfață:</strong> <code>Charts.tsx</code> (<code>CHART_REFRESH_MS</code> 3 s), iOS <code>ChartEngineNative.startLoops</code> (3 s).</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FIX-BOTUNSURE pe eToro și pe futures, FIX-BOTWATCH), <code>brokers.test.ts</code> (FIX-ETOROSLOW).</li>
+</ul>
+<h3 id="td-botneverstop">TD-BOTNEVERSTOP, TD-NEARSTOP, TD-STOCKSFIRST</h3>
+<ul>
+<li><strong><code>bots/engine.ts</code>:</strong>
+<ul>
+<li><code>problem(message, sym)</code>: <code>halted</code> pentru verificarea curentă și <code>noteOnce</code>, fără <code>setStatus('problem')</code>;</li>
+<li><code>unexpected</code>, prețul lipsă și ieșirea refuzată: <code>noteOnce</code>; <code>finish</code> (default): ca un refuz;</li>
+<li><code>go()</code>: un bot cu <code>status = 'problem'</code> trece în <code>running</code>; s-a scos oprirea „A problem sends nothing until Reia”; constantele <code>EXIT_FAILURES_MAX</code>, <code>NO_PRICE</code> și <code>ERRORS_MAX</code> au dispărut;</li>
+<li><code>decide</code>: FIX-NEARSTOP, cu referința <code>s.late.at</code> sau <code>bar.close</code>, cu <code>LATE_TOLERANCE</code>.</li>
+</ul></li>
+<li><strong>Interfață:</strong> <code>Today.tsx</code>, iOS <code>SubIndexTiles.parts</code>, <code>TodaySkeletons.labels</code>, widgetul <code>SentimentWidget</code>.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (testele cu „Problemă” rescrise, FIX-BOTNEVERSTOP, FIX-NEARSTOP).</li>
+</ul>
+<h3 id="td-bot5s">TD-BOT5S</h3>
+<ul>
+<li><strong><code>shared/bot.ts</code>:</strong> <code>BOT_TICK_MS = 5_000</code> (jobul <code>bots</code>); jobul <code>bots.watch</code>, <code>watch()</code> și <code>peek()</code> au dispărut.</li>
+<li><strong><code>bots/engine.ts</code>:</strong> <code>BOT_STOCK_PRICE_MS = 4_500</code>, <code>FX_OPEN_CHECK_MS = 60 s</code>; în bucla barelor, un simbol cu lumânarea scadentă e citit cu <code>maxAge</code> (<code>bar(input, sym, maxAge)</code>), iar <code>nextRead</code> = <code>pace()</code> (limitat de <code>botCap</code>) cât e scadentă, altfel cel mult un minut până la scadență. Blocarea per bot și recitirea rândului rămân.</li>
+<li><strong><code>exchange/etoro-shared.ts</code> (nou):</strong> <code>sharedPnl</code> (4 s, câte o citire), <code>forgetPnl</code> (după o scriere), <code>sharedRate</code> (toate id-urile cerute în ultimele 2 minute, cel mult 100, 4 s), <code>etoroShareKey</code> (mediul și un hash al cheii); <code>trading/etoro.ts</code> (<code>pnl()</code>, <code>rateAt(id, now)</code>, <code>readRates</code>, <code>positionById(id, fresh)</code>) și <code>brokers.ts</code> (<code>Etoro.load</code>) le folosesc. Testele le golesc înainte de fiecare test (<code>test/setup-each.ts</code>).</li>
+<li><strong><code>accounts.ts</code>:</strong> <code>PORTFOLIO_TTL_MS = 4_500</code>. <code>market.ts</code>: TTL de 4,5 s până la 15 minute. <code>stocks.ts</code>: <code>CHART_LIVE_MS = 4_500</code>.</li>
+<li><strong>Interfață:</strong> <code>Trades.tsx</code> (5 s), <code>Charts.tsx</code> (<code>CHART_REFRESH_MS</code> 5 s, portofoliile și nivelurile boților 5 s); iOS <code>TradesView</code>, <code>ChartScreen.loadBots</code>, <code>ChartTrades</code>, <code>ChartEngineNative</code> (5 s).</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FIX-BOT5S), <code>trading/brokers.test.ts</code> (prețurile grupate, la 5 s).</li>
+</ul>
+<h3 id="td-pricecheck">TD-PRICECHECK, TD-ETOROUNITS</h3>
+<ul>
+<li><strong><code>bots/engine.ts</code> <code>price()</code>:</strong> la eToro, o acțiune: <code>readPrice</code> (CNBC, 4,5 s) e referința; dacă eToro diferă cu peste <code>PRICE_CHECK</code> (2%), se folosește referința (cu <code>noteOnce</code>); fără eToro, referința.</li>
+<li><strong><code>bots/exec.ts</code> <code>positions()</code>:</strong> o deschidere găsită își scrie unitățile și <code>openRate</code> în <code>found</code> (<code>st.refsFound</code>); <code>engine.takeFound()</code> (după <code>dropVoidOpenings</code>) actualizează <code>qty</code>, <code>entry</code>, <code>margin</code> și <code>fees</code> ale ultimei poziții de acea parte.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FIX-PRICECHECK, FIX-ETOROUNITS, cu prețul și unitățile eToro simulate).</li>
+</ul>
+<h3 id="td-pushreal">TD-PUSHREAL</h3>
+<ul>
+<li><strong><code>BotEventDetail</code>:</strong> <code>confirm</code> (o intrare la eToro, fără notificare) și <code>opened</code> (poziția găsită, cu notificare).</li>
+<li><strong><code>engine.ts</code>:</strong> evenimentul <code>enter</code> la eToro are <code>confirm</code>; <code>takeFound()</code> scrie mereu evenimentul cu <code>opened</code> (unitățile, prețul, suma, levierul), chiar și când cifrele nu se schimbă.</li>
+<li><strong><code>push/service.ts</code>:</strong> deschiderile sunt evenimentele <code>enter</code> fără <code>confirm</code> plus cele cu <code>opened</code>.</li>
+<li><strong>Teste:</strong> <code>push/service.test.ts</code> (AMD: 300 cerut, 21,61 deschis), <code>engine.test.ts</code> (FIX-PRICECHECK, FIX-ETOROUNITS).</li>
+</ul>
+<h3 id="td-botcash">TD-BOTCASH, TD-BOTSTRAY</h3>
+<ul>
+<li><strong><code>engine.ts</code> <code>freeFunds</code>:</strong> pe acțiuni, <code>pf.cash</code> (al unui broker, nu doar al Paper), apoi <code>fitFunds</code>; mesajul pentru 0 bani liberi.</li>
+<li><strong><code>exec.ts</code>:</strong> un refuz eToro întoarce <code>orderId</code>; <code>cancelStray</code> (prin <code>TradingService.cancel</code>; nu <code>cancelOrder</code>, nume rezervat modulului <code>exchange/trading/</code> de testul de securitate). <strong><code>engine.ts</code>:</strong> <code>st.refusedOrders</code> (din <code>finish</code>, la refuz), <code>cancelStray()</code> după <code>reconcile</code>: anulează ordinele din <code>pf.orders</code> cu acele id-uri; după o zi, uitate.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FIX-BOTCASH, FIX-BOTSTRAY; mesajul nou la „less in the account than the trade asks”).</li>
+</ul>
+<h3 id="td-botrestart">TD-BOTRESTART, TD-BOTEDITSTOPPED</h3>
+<ul>
+<li><strong><code>bots/service.ts</code>:</strong> <code>restart()</code> (<code>POST /api/bots/:id/restart</code>): <code>status = 'ended'</code> → <code>running</code>, cu limita, <code>conflict</code> și <code>check</code>; configurația citită fără start și fără un sfârșit trecut; în stare se golesc <code>endAction</code>, <code>endReason</code>, <code>pending</code> și barele Slingshot (<code>lastBar</code>, <code>nextRead</code>). <code>edit()</code> și <code>checkEdit()</code> pentru un bot oprit: <code>stoppedNext</code> (aceeași strategie și arie, fără start), <code>check</code> ca la unul nou, scriere doar cât e oprit.</li>
+<li><strong>Interfață:</strong> <code>BotDetailView.tsx</code> („Repornește”, „Editează” și pentru botul oprit); iOS <code>BotsView</code> (rândul botului oprit: Grafic, Editează, Repornește; meniul de pe iPad).</li>
+<li><strong>FIX-RESTARTSTART</strong> (24 nov 2026; utilizatorul: „primesc eroare când salvez botul de acțiuni”; jurnalul de producție: „Cannot insert the value NULL into column 'starts_at'… UPDATE fails.”): <code>restart()</code> salva configurația cu <code>startsAt: null</code>, iar o editare cu botul pornit (<code>nextOf</code>) copia acel <code>null</code> în coloana <code>starts_at</code> (NOT NULL). Acum <code>restart()</code> salvează <code>startsAt: now</code> în configurație, iar <code>nextOf</code> ia <code>ctx.current.startsAt ?? ctx.row.starts_at</code>. Botul 4, repornit înainte de reparație, se salvează din nou fără nicio scriere manuală.</li>
+<li><strong>Teste:</strong> <code>engine.test.ts</code> (FIX-BOTRESTART, FIX-BOTEDITSTOPPED, FIX-RESTARTSTART: configurația ține startul după repornire; editarea cu botul pornit merge, și pentru o configurație fără start. Testul pică fără reparație).</li>
+</ul>
+<h3 id="td-paneorder">TD-PANEORDER</h3>
+<ul>
+<li><strong>Setarea</strong> (<code>shared/settings.ts</code>): <code>charts.paneOrder</code>, un array de chei (<code>'lma'</code> sau uid-ul unui indicator, <code>/^(lma|[a-z0-9]{6,24})$/</code>), cel mult <code>STUDY_MAX + 1</code>, implicit <code>[]</code>. <code>DEFAULT_CHART_PREFS</code> (Charts.tsx) primește <code>[]</code>.</li>
+<li><strong>Ordinea</strong> (<code>web/chart/pane-order.ts</code>, aceeași în iOS <code>PaneOrder.swift</code>):
+<ul>
+<li><code>paneSequence(all, saved)</code>: cheile salvate încă existente (o dată fiecare), apoi restul lui <code>all</code> (<code>'lma'</code>, apoi indicatorii cu panou propriu, vizibili sau nu, în ordinea listei);</li>
+<li><code>arrangePanes(all, saved, shown)</code>: secvența filtrată la panourile afișate, adică <code>paneOrder</code> din CandleChart / <code>ChartFrame.paneOrder</code>;</li>
+<li><code>movePane(all, saved, shown, key, ±1)</code>: mută cheia peste primul vecin afișat din direcția cerută; cheile neafișate își păstrează locul. Întoarce <code>null</code> la capăt. Se salvează secvența întreagă: <code>remember({ charts: { paneOrder } })</code> pe site, <code>save(…, optimistic: true)</code> + <code>rebuildFrame()</code> în iOS.</li>
+</ul></li>
+<li><strong>Site:</strong> <code>LegendButtons</code> primește <code>moves?: PaneMoves</code> (<code>up</code> / <code>down</code>, <code>null</code> = dezactivat), cu <code>ArrowUp</code> / <code>ArrowDown</code> de 13 px înaintea ochiului. <code>StudyLegendRow</code> îl trece mai departe, iar <code>paneMoves(key)</code> din Charts.tsx îl dă doar legendelor din panourile de jos, cu cel puțin 2 panouri. CandleChart își reface panourile la schimbarea <code>layoutKey</code> (ordinea), deci desenul urmează singur.</li>
+<li><strong>iOS:</strong> <code>legendRow(…, pane:)</code> în <code>NativeChartView</code>: ↑ / ↓ în capsulă (<code>legendButton(enabled:)</code>: gri, <code>.disabled</code>) și în meniul cu butoanele ascunse. <code>ChartEngineNative.movePane</code>, <code>savedPaneOrder</code>, <code>paneKeys</code>.</li>
+<li><strong>Teste:</strong> <code>pane-order.test.ts</code> (ordinea, mutările, capetele, panourile neafișate, schema); <code>server.test.ts</code> (<code>paneOrder: []</code> în setările citite); iOS <code>PaneOrderTests</code>.</li>
+</ul>
+<h2 id="td-paperbudget">TD-PAPERBUDGET — implementează FD-PAPERBUDGET</h2>
+<ul>
+<li><strong>Schema:</strong> <code>paperSettingsSchema</code> (<code>src/shared/paper.ts</code>) primește <code>budget</code> opțional, cu aceleași limite ca la creare. Fără el (aplicația iOS veche), bugetul rămâne.</li>
+<li><strong>Serviciul:</strong> <code>PaperService.settings</code>:
+<ul>
+<li>Prețurile pozițiilor Cross se citesc înainte de tranzacție (<code>lastOrNull</code>), ca să nu fie apeluri de rețea cât tranzacția ține lacătul de scriere.</li>
+<li>În <code>db.tx</code>: contul, pozițiile și ordinele se recitesc, iar <code>delta = budget − a.budget</code>.</li>
+<li>La o scădere, se cere <code>available(cash, positions, orders) + delta ≥ 0</code>. Mesajul dă bugetul minim, rotunjit în sus la cenți, cel puțin 100.</li>
+<li>Cu poziții Cross, se cere în plus <code>!crossBreached(cash + delta, …, prices)</code>. Fără prețul uneia dintre ele, se refuză.</li>
+<li><code>UPDATE paper_accounts SET budget = ?, cash = cash + ?</code>, atomic, ca la execuții. Apoi numele și comisionul, ca până acum.</li>
+</ul></li>
+<li><strong>Ruta:</strong> <code>PUT /api/accounts/:id/paper</code> apelează <code>ctx.accounts.invalidate(id)</code> după salvare, ca la resetare, deci portofoliul din cache se citește din nou.</li>
+<li><strong>Site:</strong> <code>PaperSettingsDialog</code> are câmpul „Buget (USD)” (<code>readAmount</code>, <code>budgetError</code> ca la creare) și trimite <code>budget</code> doar dacă textul câmpului diferă de cel afișat la deschidere. Câmpul rotunjește la 4 zecimale, deci altfel o simplă redenumire ar putea mișca banii cu o rotunjire. Textul de sus arată banii de acum în loc de „se schimbă doar cu «Resetează»”.</li>
+<li><strong>iOS:</strong> <code>PaperSettingsSheet</code> (<code>TradeActions.swift</code>) are secțiunea „Bugetul” (un rând USD cu <code>NumberField</code>), <code>Payload.budget</code> (<code>nil</code>, deci absent din JSON, când e neschimbat), iar „Salvează” e dezactivat fără un număr. Nota de jos e cea nouă.</li>
+<li><strong>Teste:</strong>
+<ul>
+<li><code>paper/service.test.ts</code>: creșterea (banii, poziția și botul rămân), fără buget, scăderea la limită și peste ea, nimic disponibil, rezerva unui ordin, Cross la limită de lichidare, prețul Cross lipsă, creșterea fără preț;</li>
+<li><code>server.test.ts</code>: <code>PUT</code> cu buget, portofoliul recitit, refuzul cu mesajul în format românesc.</li>
+</ul></li>
+</ul>
+<h2 id="td-volscale">TD-VOLSCALE — implementează FIX-VOLSCALE</h2>
+<ul>
+<li><strong>Site:</strong>
+<ul>
+<li><code>compactVolume</code> în <code>src/web/indicators/volume.ts</code>: unitățile 1e12 / 1e9 / 1e6 / 1e3 („tril.”, „mld.”, „mil.”, „mii”), 0 / 1 / 2 zecimale după mărime (trei cifre semnificative), <code>Intl.NumberFormat('ro-RO')</code>;</li>
+<li><code>VolumeStudy.scaleFormatter</code>, un câmp opțional nou în <code>StudyModule</code>;</li>
+<li><code>styledEntry</code> îl trece ca <code>RenderOptions.priceFormatter</code>, iar <code>IndicatorRenderer.plotOptions</code> dă atunci seriei <code>priceFormat: { type: 'custom', formatter }</code>, înaintea preciziei. Biblioteca îl folosește pe scală și pe eticheta crucii.</li>
+</ul></li>
+<li><strong>iOS:</strong> <code>ChartFormat.compactVolume</code> (<code>ChartStyleKit.swift</code>), aceeași regulă. <code>ChartRender.scaleText</code> o alege pentru panoul unui studiu cu <code>kind == "volume"</code> la etichetele scalei, la lățimea ei și la eticheta crucii.</li>
+<li><strong>Teste:</strong> <code>volume.test.ts</code> (formatul, trecerea la unitatea următoare, doar Volume primește formatter-ul) și iOS <code>VolScaleTests</code>.</li>
+</ul>
+<h2 id="td-stalls">TD-STALLS — implementează FIX-STALLS</h2>
+<ul>
+<li><strong><code>loop-watch.ts</code>:</strong>
+<ul>
+<li><code>watchEventLoop(log, running, opts)</code>: <code>running</code> dă acum <code>RunningJob[]</code> (<code>{ name, since }</code>); fiecare job e scris cu timpul de la <code>since</code> până la sfârșitul blocajului (minimul dintre listele de dinainte și de după);</li>
+<li>la fiecare tick: <code>processCounters()</code> = <code>process.resourceUsage()</code> (CPU user + system, <code>majorPageFault</code>, <code>involuntaryContextSwitches</code>); diferența dintre tick-uri e a blocajului;</li>
+<li>GC: un <code>PerformanceObserver</code> pe <code>gc</code> ține intrările din ultimele 15 minute (cel mult 50.000); <code>between(from, to)</code> adună suprapunerea cu fereastra (în timpul <code>performance.now()</code>). Linia blocajului se scrie după <code>settleMs = 250</code>, ca intrările blocajului să fi ajuns;</li>
+<li><code>processMemory()</code>: <code>memoryUsage()</code>, <code>getHeapStatistics().heap_size_limit</code>, <code>constrainedMemory()</code> (limita containerului, dacă e sub memoria mașinii), <code>availableMemory()</code>; citită doar când se scrie o linie;</li>
+<li><code>memoryEveryMs = 10 min</code>: o linie <code>info</code> cu memoria și CPU / GC / pagini din interval (nu în tick-ul unui blocaj);</li>
+<li><code>slowestLogWrite</code>: din <code>log.ts</code>;</li>
+<li>totul injectabil pentru teste (<code>now</code>, <code>perfNow</code>, <code>counters</code>, <code>memory</code>, <code>gcMsBetween</code>, <code>settleMs</code>).</li>
+</ul></li>
+<li><strong><code>log.ts</code>:</strong> timpul fiecărui <code>appendFileSync</code> (<code>performance.now()</code>); <code>takeSlowestLogWrite()</code> dă maximul de la apelul precedent și îl pune pe zero.</li>
+<li><strong><code>jobs/scheduler.ts</code>:</strong> <code>JobRuntime.startedAt</code>; <code>runningSince()</code>; <code>LONG_RUN_MS = 60_000</code>: o rulare de cel puțin atât e scrisă la sfârșit (<code>info</code> „job X ran N s”, și după o eroare). <code>runningJobs()</code> rămâne.</li>
+<li><strong><code>main.ts</code>:</strong> <code>watchEventLoop(log, () =&gt; ctx.scheduler.runningSince(), { slowestLogWrite: takeSlowestLogWrite })</code>.</li>
+<li><strong><code>sentiment/nli-worker.ts</code> (nou):</strong> firul modelului: încarcă <code>pipeline('zero-shot-classification', NLI_MODEL, { dtype: 'q8', session_options: { intraOpNumThreads: 1, interOpNumThreads: 1 } })</code> cu <code>cacheDir</code> din <code>workerData</code>; mesaje <code>progress</code> / <code>ready</code> / <code>failed</code>; cererile <code>score</code> rulează pe rând (un lanț de promisiuni) și răspund cu <code>scored</code> (etichete și scoruri) sau <code>scoreFailed</code>.</li>
+<li><strong><code>sentiment/local.ts</code>, <code>TransformersNli</code>:</strong>
+<ul>
+<li>aceeași interfață <code>NliScorer</code>; <code>warmUp()</code> pornește <code>new Worker(new URL('./nli-worker.ts', import.meta.url))</code> (<code>unref</code>), o dată; după un eșec, nu înainte de <code>RETRY_MS</code> (30 min);</li>
+<li><code>score()</code>: <code>null</code> dacă modelul nu e <code>ready</code> (și pornește încărcarea); altfel un mesaj cu <code>id</code>, iar răspunsul e P(good) − P(bad), după etichete;</li>
+<li><code>SCORE_TIMEOUT_MS = 60_000</code>: fără răspuns, <code>fail()</code>; <code>error</code> / <code>exit</code> al firului curent: <code>fail()</code>. <code>fail()</code> pune starea <code>failed</code>, rezolvă cererile în așteptare cu <code>null</code> și oprește firul;</li>
+<li><code>close()</code> pentru teste; opțiuni <code>workerUrl</code>, <code>scoreTimeoutMs</code>, <code>retryMs</code>.</li>
+</ul></li>
+<li><strong>Teste:</strong>
+<ul>
+<li><code>loop-watch.test.ts</code>: linia blocajului cu joburile și timpii lor, CPU / GC / pagini / preluări, memoria, cea mai lentă scriere; GC-ul citit după <code>settleMs</code>; linia de memorie la 10 minute; oprirea șterge o linie în așteptare; contoarele și memoria reale;</li>
+<li><code>jobs/scheduler.test.ts</code> (nou): <code>runningSince</code> în timpul unei rulări; rularea de 64 s scrisă, cea scurtă nu; o rulare expirată după 70 s scrisă și ea;</li>
+<li><code>sentiment/nli-thread.test.ts</code> (nou, cu <code>__fixtures__/fake-nli-worker.ts</code>): <code>null</code> înainte de gata, apoi scorul după etichete; 40 de cereri simultane; un singur fir la două <code>warmUp</code>; eroare la un titlu; model care nu se încarcă; fir care aruncă la pornire și reîncercarea după pauză; fir care se termină în timpul scorării; scor fără răspuns în timp;</li>
+<li>manual, cu modelul real (Node 24.22.3, ca pe Azure, și Node 26): scoruri identice cu pipeline-ul din firul principal, întârzierea buclei 2 ms la încărcare și la 60 de scorări.</li>
+</ul></li>
+</ul>
+<h2 id="td-aiadvice">TD-AIADVICE — implementează FD-AIADVICE</h2>
+<ul>
+<li><strong><code>advice/context.ts</code> (nou), <code>buildAdviceContext(deps, userId, { symbol, asset, tf }, now)</code>:</strong>
+<ul>
+<li>lumânările: <code>stocks.fxCandles</code> (perechi, mărfuri), <code>stocks.candles</code> (acțiuni, ETF-uri), <code>market.candles</code> cu sursa din <code>marketSource.forSymbol</code> (crypto); intervalul graficului plus două mai mari (<code>higherTfs</code>, scara 15m / 1h / 4h / 1d / 1w), citite în paralel. Cu mai puțin de 30 de lumânări pe intervalul graficului, aruncă (singurul caz în care analiza se oprește);</li>
+<li><code>tfStats</code>: EMA 20 / 50 / 200, RSI(14), ATR(14) %, schimbarea pe 20, maxim / minim pe 20 și 100, volumul ultimei lumânări <em>închise</em> față de media celor 20 dinainte; <code>candleRows</code>: ultimele 40 de lumânări, câte o linie; <code>px</code> scrie numerele fără zerouri în plus;</li>
+<li>fără Slingshot (25 nov.); scorul (<code>marketScore</code>) cu ponderea <code>slingshot: 0</code> și fără rândul lui;</li>
+<li>VWAP și sesiunile (25 nov.):
+<ul>
+<li><code>shared/indicator/vwap.ts</code> (nou): <code>vwapBands(candles, anchor, zone, mult)</code>, portul VWAP-ului graficului (<code>vendor/standard/vwap.ts</code> cu <code>ta.vwap</code> din oakscriptjs, pe care serverul nu-l are: e doar la dezvoltare). Formula e aceeași: hlc3, sumele de la începutul perioadei, <code>sqrt(max(0, Σv·s²/Σv − vwap²))</code>. Perioada începe la schimbarea cheii (ziua, săptămâna de luni, luna), în fusul bursei, de la începutul sesiunii. <code>SHARE_ZONE</code>: New York, 09:30–16:00; o lumânare dinainte de 09:30 ține perioada dinainte (prima lumânare: perioada zilei lucrătoare precedente), ca graficul, al cărui context are doar sesiunea obișnuită. <code>UTC_ZONE</code>: UTC, toată ziua. <code>vwap.test.ts</code> o compară cu VWAP-ul graficului pe aceleași lumânări (crypto 15m / 1h; acțiuni 15m / 1h cu pre-market, after-hours, schimbarea orei și Thanksgiving; Session / Week / Month), la 1e-9;</li>
+<li><code>advice/sessions.ts</code> (nou): <code>sessionsOf</code> (perioadele Session, cu rândurile; deschiderea, maximul, minimul, închiderea, volumul și numărătorile doar pe sesiunea obișnuită), <code>streakOf</code> (lumânările închise de la sfârșit, la rând, peste banda de sus sau sub cea de jos), <code>anchoredNow</code> (VWAP-ul săptămânii sau al lunii, doar când începutul perioadei e în lumânări), <code>vwapLines</code>, <code>signedPct</code>;</li>
+<li>contextul citește 15m (altfel 1h): crypto 480, acțiuni 340 de lumânări; 1h (300) pentru săptămână; 4h (300, altfel 1 zi, 60) pentru lună;</li>
+<li>CNBC pune în lumânarea de after-hours de la 16:00 volumul întregii zile (135–282 mil. la AAPL, 23–25 nov.): numărătorile și rezumatele sunt doar pe 09:30–16:00, iar rândurile de after-hours sunt marcate;</li>
+</ul></li>
+<li>sesiunea (<code>stocks.confirmedStatus</code>, cotația), sentimentul zilei (<code>readMood</code>), știrile simbolului (<code>readSymbolNews</code>, cel mult 10), scorul pieței (<code>marketScore</code> cu <code>DEFAULT_WEIGHTS</code>), evenimentele cu impact mare (<code>highImpact</code>, 24 h) și rezultatele financiare (<code>calendar.query</code>, sursa <code>earn</code>, 14 zile);</li>
+<li>piața: la crypto BTC (1h, 1 zi); la rest QQQ și SPY (1 zi cu IBS-ul de ieri, trendul pe 1h) și <code>^VIX</code>;</li>
+<li>contul: <code>pickAccount(caps, ultimul din bilet, cerere)</code> (memoria biletului <code>orderTicket.lastAccount[kind]</code>, altfel primul care tranzacționează simbolul); <code>trading.instrument</code> dă banii liberi, levierul maxim, pozițiile; Paper, comisionul profilului. Spre AI pleacă doar platforma, piața, banii liberi, levierul maxim (la eToro și treptele 1× / 2× / 5×), short-ul, costul, poziția; niciodată numele, cheile sau id-urile;</li>
+<li>fiecare citire are <code>catch</code>: ce lipsește intră în <code>missing</code>, ce s-a citit în <code>read</code>; rezultatul <code>{ prompt, read, missing, price, account }</code>.</li>
+</ul></li>
+<li><strong><code>advice/service.ts</code> (nou):</strong>
+<ul>
+<li><code>adviceSchema</code> (zod → JSON Schema, strict la OpenAI, deci fără câmpuri opționale): <code>decision</code> long / short / none, <code>confidence</code> 0–100, <code>headline</code>, <code>horizon</code>, <code>entryType</code> market / limit, <code>entryPrice</code>, <code>stopLoss</code>, <code>takeProfit</code>, <code>leverage</code> ≥ 1, <code>amount</code> ≥ 0 (din banii liberi, fără levier), <code>reasons[{ source, text }]</code>, <code>risks[]</code>, <code>invalidation</code>; instrucțiunile modelului în română (§3);</li>
+<li><code>checkAdvice(content, price, account, req)</code> → <code>{ ticket, blocked, notes }</code>: nivelurile pe laturile intrării, limita la cel mult 20% de preț, numerele prezente (altfel <code>blocked</code>); fără cont sau short pe un cont care nu poate, <code>blocked</code>; levierul coborât la maxim, la eToro la <code>snapEtoroLeverage</code>; suma coborâtă la banii liberi, scoasă când ei nu se cunosc; piața din <code>marketFor</code> (futures pentru short sau levier &gt; 1, unde contul are); tipul ordinului: <code>limit</code> unde platforma îl are în <code>TRADING[exchange].kinds[market]</code>, altfel <code>mit</code> (eToro), altfel la piață, cu notă; suma biletului: la futures și Paper marja × levier, altfel marja, în monedă sau în unități după <code>amountIn</code>;</li>
+<li><code>AdviceService</code>: <code>latest</code> (cel mult <code>ADVICE_KEEP_MS</code> = 30 min), <code>retryAt</code> (<code>ADVICE_COOLDOWN_MS</code> = 2 min de la ultima), <code>generate</code> (o promisiune per <code>user|symbol|tf</code>: două cereri deodată primesc aceeași analiză); apelul AI: <code>maxTokens 16000</code>, <code>effort medium</code>, <code>long</code>, 150 s; consumul înregistrat ca <code>advice</code> înainte de citirea răspunsului; refuz, <code>max_tokens</code>, răspuns de necitit → <code>AdviceFailedError</code> cu textul românesc;</li>
+<li>tabelul <code>trade_advice (user_id, symbol, tf, created_at, data)</code>, cheie <code>(user_id, symbol, tf)</code>, <code>ON DELETE CASCADE</code>; un rând per simbol și interval, suprascris (UPDATE, apoi INSERT dacă nu era).</li>
+</ul></li>
+<li><strong>Banii liberi când contul nu răspunde (§5):</strong>
+<ul>
+<li><code>exchange/free-money.ts</code> (nou), <code>FreeMoneyMemory</code>: ultima cifră per <code>cont|piață|monedă</code>, cu ora ei, în memorie. O cifră necunoscută sau negativă nu se scrie, iar una mai veche nu înlocuiește una mai nouă. <code>latest(cont, piață, monedă?)</code>: fără monedă, cea mai nouă de pe piață. <code>forget(cont)</code> e apelat la ștergerea contului;</li>
+<li>o ține <code>AccountsService.freeMoney</code>; o alimentează:
+<ul>
+<li><code>TradingService.instrument</code> (<code>availableQuote</code> în <code>currency</code>, cifra biletului);</li>
+<li>portofoliul crypto, din citirea brută: <code>free</code> al contului <code>spot</code> / <code>unified</code> / <code>trade</code> (nu <code>main</code>) pentru USDT / USDC / USD / EUR, plus <code>futuresAvailable</code> ca USDT pe <code>futures</code>;</li>
+<li>portofoliul eToro și Trading 212 (<code>snap.cash</code>, aceeași cifră ca biletul; nu Alpaca);</li>
+</ul></li>
+<li><code>positionsValueOf(portofoliu)</code>: valoarea deținerilor (nu banii, nici stablecoin-urile) plus, pentru fiecare poziție futures, marja (<code>margin</code>, altfel noționalul / levier) și profitul. <code>AdviceDeps.portfolio</code> e <code>accounts.portfolio(id)</code> (păstrat câteva minute). <code>AdviceAccount.positionsValue</code> e trimis cu totalul contului;</li>
+<li><code>readAccount</code> (exportată, cu <code>now</code>): fără <code>availableQuote</code>, ia <code>freeMoney.latest</code> (crypto în moneda perechii, futures în USDT, acțiunile în orice monedă) și pune <code>AdviceAccount.freeAt</code>; linia trimisă spune vârsta (<code>agoRo</code>). <code>checkAdvice(…, now)</code> adaugă nota cu vârsta și păstrează suma. O sumă peste banii liberi rămâne, cu nota „ar trebui eliberați ~X”; doar peste tot contul (bani liberi și poziții) e coborâtă.</li>
+</ul></li>
+<li><strong>Server:</strong> <code>db/schema.ts</code>, migrația tabelului și <code>trade_advice</code> în <code>TABLES</code>; <code>ai/usage.ts</code>, felul <code>advice</code>; <code>context.ts</code>, <code>ctx.advice</code>; <code>http/routes.ts</code>, <code>GET /api/advice?symbol&amp;asset&amp;tf</code> (ultima, cheia, modelul, <code>retryAt</code>) și <code>POST /api/advice</code> (una nouă), simbolul validat cu <code>PAIR_RE</code> / <code>STOCK_SYMBOL_RE</code> / <code>FX_SYMBOL_RE</code>; o pereche sau o marfă adusă la forma Twelve Data (<code>fxSymbolOf</code>: site-ul trimite „EURUSD”, aplicația „EUR/USD”, aceeași analiză), iar biletul primește forma contului (<code>tradeSymbol</code> → <code>fxCompact</code>); <code>http/app.ts</code>: <code>NO_AI_KEY</code> 400, <code>TOO_SOON</code> 429 cu <code>retryAt</code>, <code>ADVICE_FAILED</code> 502.</li>
+<li><strong>Site:</strong>
+<ul>
+<li><code>components/AiAdvice.tsx</code> (nou): fereastra (pe telefon tot ecranul); fără analiză, o cere singură; așteptarea cu secundele scurse, cu locul răspunsului rezervat; <code>AdviceBody</code>; „ce a citit” la sfârșitul răspunsului, subsolul doar cu butoanele; <code>riskReward</code> („1:2,3”); <code>adviceSeed</code> → <code>TicketSeed</code> (la <code>mit</code>, prețul în <code>triggerPrice</code>);</li>
+<li><code>pages/Charts.tsx</code>: butonul „AI” (<code>Sparkles</code>) înaintea lui „Tranzacționează”, nu pe indici; „Execută recomandarea” închide fereastra și deschide biletul cu seed-ul; schimbarea simbolului sau a intervalului închide fereastra;</li>
+<li><code>OrderTicket.tsx</code>: <code>TicketSeed</code> are <code>stopLoss</code>, <code>takeProfit</code>, <code>leverage</code>, <code>amountIn</code>, <code>triggerPrice</code>; <code>ticket-memory.ts</code> nu suprascrie câmpurile date de seed;</li>
+<li><code>AiSettings.tsx</code>: rândul de consum „Analizele de pe grafic” și textul de confidențialitate.</li>
+</ul></li>
+<li><strong>Teste:</strong> <code>advice/advice.test.ts</code> (verificările și biletul, inclusiv eToro 3× → 2× și limită → <code>mit</code>; statisticile, volumul lumânării închise; <code>pickAccount</code> / <code>marketFor</code> / <code>tradeSymbol</code>; serviciul cu un AI fals: păstrarea 30 min, pauza de 2 min, cererile simultane, erorile, consumul); <code>AiAdvice.test.ts</code> (<code>riskReward</code>, <code>adviceSeed</code>); <code>ticket-memory.test.ts</code>. Manual: contextul pe date reale (BTC/USDT 1h, AAPL 1 zi, pe o schemă de test); fereastra și biletul în Chrome pe desktop, 390 și 320 px (fără depășire), KuCoin futures și eToro.</li>
+</ul>
+<h2 id="td-keeppanes">TD-KEEPPANES — implementează FIX-KEEPPANES</h2>
+<ul>
+<li><code>CandleChart.tsx</code>: <code>keptView</code> (ref). Efectul de date, când FD-CHARTKEEP mută vederea (<code>scrollToPosition(scrollPosition() + shift)</code>), ține și intervalul logic cerut (<code>getVisibleLogicalRange()</code> + <code>shift</code>), până la următorul cadru (<code>requestAnimationFrame</code>). Efectul indicatorilor ia <code>viewBefore = keptView.current ?? ts.getVisibleLogicalRange()</code>.</li>
+<li>Cauza, văzută cu o compilare neminificată și cu stive pe <code>subscribeVisibleLogicalRangeChange</code>: <code>IndicatorRenderer.setData</code> (Volume) aplica imediat datele, iar <code>keepView</code> punea la loc intervalul de dinainte de scroll-ul încă neaplicat.</li>
+<li>Verificat (sondă Playwright, server de audit, NVDA și AAPL 1m cu date CNBC, BTC/USDT 1m): x-ul ultimei lumânări rămâne același la fiecare bară nouă, în Chrome și în WebKit, fără indicatori, cu Volume singur și cu cei patru ai utilizatorului.</li>
+</ul>
+<h2 id="td-hlinefull">TD-HLINEFULL — implementează FIX-HLINEFULL</h2>
+<ul>
+<li><code>vendor/render/primitives.ts</code>: <code>HBandsPrimitive</code>, umpluturi între două prețuri pe toată lățimea panoului (<code>fillRect(0, y, mediaSize.width, h)</code>, <code>zOrder</code> „bottom”) și <code>autoscaleInfo</code> cu min / max al liniilor.</li>
+<li><code>vendor/render/renderer.ts</code>, <code>drawHLines</code>:
+<ul>
+<li>o serie invizibilă pe toate barele, cu liniile ca <code>createPriceLine</code> (fără etichetă) și primitiva atașată;</li>
+<li><code>priceLines</code> le ține minte, iar <code>clearOwned</code> le scoate înainte de desenarea următoare, ca o serie refolosită să nu le dubleze;</li>
+<li>umpluturile de o culoare merg la primitivă, iar cele cu gradient sau culori pe bare rămân bară cu bară; <code>BaselineSeries</code> nu mai e folosită.</li>
+</ul></li>
+<li>iOS, <code>ChartRender.drawLayers</code>: <code>.hline</code> cu <code>x0</code> / <code>x1</code> nil (toată lățimea), <code>.band</code> pe <code>rect</code>.</li>
+<li>Teste: <code>hline-bands.test.ts</code> (dreptunghiul de la 0 la lățimea panoului, scalarea automată). Văzut în Chrome (Stoch RSI și RSI cu setările utilizatorului, după un drag) și pe iPhone.</li>
+</ul>
+<h2 id="td-tradedetail">TD-TRADEDETAIL — implementează FD-TRADEDETAIL</h2>
+<ul>
+<li><code>exchange/trade-history.ts</code>: <code>TradeHistoryRow.fee</code> (plătit, rabatul negativ; null = nu se știe) și <code>funding</code> (+ primit, − plătit; null = nu). <code>positionCosts(exchange, info)</code>: la KuCoin <code>tradeFee</code> / <code>fundingFee</code>, la celelalte null. <code>brokerRow</code> ia <code>ClosedTrade.fee</code> / <code>funding</code>. eToro (<code>brokers.ts</code>, <code>closedTrades</code>): <code>pnl = net = netProfit − fees</code>, <code>fee = fees</code> (când e dat); verificat printr-o citire unică din Kudu, cu acordul utilizatorului. <code>grossOf</code> vine din <code>shared/trade-detail.ts</code>.</li>
+<li><code>bots/service.ts</code>, <code>accountTrades</code>: <code>bot_trades.fees</code> ca <code>fee</code>; pozițiile deschise null. <code>paper/service.ts</code>, <code>history</code>: <code>paper_trades.fees</code>.</li>
+<li><code>shared/trade-detail.ts</code>: <code>grossOf</code> (net + fee − funding; null fără fee) și <code>tradeBreakdown</code>:
+<ul>
+<li>procentele sunt din <code>margin</code>;</li>
+<li>rata = fee / (|qty| × (intrare + ieșire)), fără ea la un contract invers (BTC/USD decontat în BTC).</li>
+</ul></li>
+<li>Site, <code>TradeHistory.tsx</code>: <code>opener</code> face rândul tabelului și cardul de telefon focusabile (click, Enter, Spațiu, <code>aria-haspopup="dialog"</code>); linkul simbolului oprește propagarea. <code>TradeDetail</code> (Modal 460 px) cu <code>TradeDetailBody</code>; <code>feeRateText</code>.</li>
+<li>iOS: <code>TradeHistoryRow.fee</code> / <code>funding</code> (opționale: un server mai vechi nu le trimite), <code>TradeBreakdown</code> (portul), <code>TradeDetailView</code> + <code>ResultLine</code> (<code>TradeDetail.swift</code>). Rândurile istoricului sunt <code>NavigationLink(value: TradeDetailRoute)</code>: <code>listLink</code> nu merge aici, pentru că forma cardului (<code>rowCard</code>) ia atingerea. Destinația e declarată în <code>TradeHistoryView</code>, ca să meargă și din legăturile notificărilor.</li>
+<li>Teste: <code>trade-history.test.ts</code> (server: exemplul KuCoin, alte exchange-uri, brokerul), <code>brokers.test.ts</code> (netul eToro după comision), <code>shared/trade-detail.test.ts</code>, <code>web/trade-history.test.ts</code> (fereastra, „necunoscut”, acțiunile, rândurile focusabile), <code>engine.test.ts</code> și <code>paper/service.test.ts</code> (comisionul în rând); iOS <code>TradeDetailTests</code>. Văzut în Chrome și WebKit (desktop, telefon) și pe iPhone, pe un profil Paper de test.</li>
+</ul>
+<h2 id="td-closedone">TD-CLOSEDONE — implementează FIX-CLOSEDONE</h2>
+<ul>
+<li>Site: <code>close-picker.ts</code> <code>nothingLeft(status, ticket, rows, closeIds, size)</code>; <code>OrderTicket</code> <code>send.onSuccess</code> cheamă <code>onClose()</code> în loc de rezultat, pe un formular de închidere (<code>isClosing</code> sau <code>seed.closing</code>). <code>TicketSeed.closing</code> e pus de seed-urile pozițiilor din <code>trade-seeds.ts</code>.</li>
+<li>iOS: <code>ClosePicker.nothingLeft</code>, aceeași regulă; <code>OrderTicketSheet.send</code> cheamă <code>dismiss()</code>. <code>onDismiss</code>-ul foii din Tranzacții recitește.</li>
+<li>Teste: <code>close-picker.test.ts</code>, iOS <code>CloseDoneTests</code>.</li>
+</ul>
+<h2 id="td-panefit">TD-PANEFIT — implementează FIX-PANEFIT</h2>
+<ul>
+<li>Site, <code>CandleChart.tsx</code>:
+<ul>
+<li><code>layout.panes.enableResize: false</code>;</li>
+<li><code>PaneFit</code> pe fiecare panou de jos: un buton (mânerul, 60 × 24 px, <code>cursor-row-resize</code>, captura pointerului, săgețile) la <code>plotWidth / 2</code> pe linia de deasupra lui. Mai are un strat transparent peste scara lui, care oprește <code>pointerdown</code> / <code>mousedown</code> / <code>touchstart</code> / <code>dblclick</code>;</li>
+<li><code>gripFactors(heights, index, dy)</code> dă factorii de întindere față de panoul de preț (minimum 40 px). La ridicarea degetului, <code>checkFactorsRef</code> salvează înălțimile, ca la tragerea separatorului de înainte;</li>
+<li>panourile noi primesc <code>autoScale: true</code>.</li>
+</ul></li>
+<li>Site, <code>vendor/render/renderer.ts</code>:
+<ul>
+<li><code>histScaleOptions</code>: într-un panou de jos, <code>autoscaleInfoProvider</code> cu baza inclusă, pentru coloane și histograme;</li>
+<li><code>anchorBase</code>: fără valori sub bază, marginea de jos a scării panoului e 0.</li>
+</ul>
+Biblioteca nu mută prețul la o tragere în panou cât timp scara e automată, deci rămâne de blocat doar tragerea scării.</li>
+<li>iOS:
+<ul>
+<li><code>ChartGrabHandle</code> (desenul, cu un inel în culoarea fundalului, și zona de atingere de 60 × 32 pt);</li>
+<li><code>ChartCanvasView.kind(at:)</code> dă <code>.separator</code> doar pe mâner, iar scara unui panou de jos dă <code>.scroll</code>;</li>
+<li>tragerea verticală mută prețul doar pe panoul de preț, iar <code>priceScale(key)</code> e automată pentru panourile de jos;</li>
+<li>la dublu tap se reface doar scara graficului de preț;</li>
+<li><code>ChartRender</code> desenează mânerele și pune <code>marginBottom = 0</code> când baza coloanelor (<code>histogramBase</code>) e cea mai mică valoare. Baza era deja în scară.</li>
+</ul></li>
+<li>Teste: <code>chart/pane-fit.test.ts</code> (mânerul, minimul, baza în scară, marginea), iOS <code>PaneFitTests</code>. Văzut:
+<ul>
+<li>în Chrome și WebKit: o tragere pe linie, departe de mâner, nu mută nimic; mânerul mută doar separatorul lui; tragerea scării Volume nu schimbă panoul; volumul stă pe bază;</li>
+<li>pe iPhone: aceleași, plus tragerea verticală în panou; scara graficului de preț se trage în continuare.</li>
+</ul></li>
+</ul>
+<h2 id="td-cnbcvolume">TD-CNBCVOLUME — implementează FIX-CNBCVOLUME</h2>
+<ul>
+<li><code>market/ext-hours.ts</code>: <code>afterHours(t, sessionOf)</code> (de la <code>close</code>-ul zilei, din <code>sessionsOf</code>, inclusiv închiderea devreme, până la <code>POST_END</code>). <code>extCandles</code> nu adună volumul acestor bare. Barele CNBC păstrate în memorie rămân neatinse; volumul se aruncă doar când se construiesc lumânările.</li>
+<li>Teste: <code>ext-hours.test.ts</code> (30 nov.: pre-market-ul cu volumul lui, after-hours-ul 0; 27 nov.: 0 de la 13:00).</li>
+</ul>
+<h2 id="td-stocksfirst2">TD-STOCKSFIRST, a doua parte</h2>
+<ul>
+<li>Site, fișierele schimbate:
+<ul>
+<li><code>AddSymbol.tsx</code> (<code>kind</code> pornește pe <code>stock</code>, ordinea);</li>
+<li><code>AccountWizard.tsx</code> (filtrul, lista);</li>
+<li><code>PaperDialogs.tsx</code>;</li>
+<li><code>News.tsx</code> (<code>CATEGORIES</code>);</li>
+<li><code>IndexExplain.tsx</code>;</li>
+<li><code>SettingsAdmin.tsx</code> (<code>CAT_ORDER</code>, categoria unei surse noi);</li>
+<li><code>CommandPalette.tsx</code> (Acțiuni înaintea Perechilor);</li>
+<li><code>Today.tsx</code> (<code>SERIES_KEYS</code>).</li>
+</ul></li>
+<li>iOS: aceleași locuri, plus căutarea de simboluri din grafic (documentația iOS, TD-STOCKSFIRST).</li>
+<li>Teste: site 509 / 509, iOS 260 / 260 (<code>StocksFirstTests</code>). Văzut în Chrome (adăugarea în listă, „Adaugă un cont”) și pe iPhone.</li>
+</ul>
+<h2 id="td-defstrat">TD-DEFSTRAT, TD-VWAPSIG, TD-VWAPBOT — strategia implicită, semnalele VWAP și botul VWAP (2 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fd-defstrat">FD-DEFSTRAT</a>, <a href="functional-design.html#fd-vwapsig">FD-VWAPSIG</a>, <a href="functional-design.html#fd-vwapbot">FD-VWAPBOT</a>. Research și backtest: <a href="research.html#19-strategia-vwap-cercetare-2-dec-2026">research §19</a>.</p>
+<h3 id="td-vwapsig-core">1. Strategia, comună (<code>src/shared/indicator/vwap-strategy.ts</code>)</h3>
+<ul>
+<li><code>runVwapStrategy({ candles, closed, zone, nowMs, sessionOver? })</code> → <code>VwapStrategyResult</code>.
+<ul>
+<li>Seriile vin din <code>vwapBands(candles, 'Session', zone, 1)</code> (<code>vwap.ts</code>, testat egal cu graficul).</li>
+<li><code>signals</code>: semnalele pe lumânările închise (index ≤ <code>closed</code>). Fiecare are <code>side</code>, <code>bar</code>, <code>time</code>, <code>entry</code> (închiderea) și <code>outcome</code> (<code>active</code>, <code>tp</code>, <code>vwap</code> sau <code>eod</code>), plus <code>closedBar</code> / <code>closedTime</code>.</li>
+<li><code>last</code>: ultima lumânare închisă, cu închiderea, VWAP-ul, benzile, <code>sigma</code> = (C − VWAP) / σ (null la σ = 0) și <code>above</code>.</li>
+<li><code>noVolume</code>: niciun volum pe sesiunea ultimei lumânări (VWAP NaN).</li>
+</ul></li>
+<li><strong>Semnalul</strong> pe bara i:
+<ul>
+<li><code>!periodStart[i]</code>, iar VWAP-ul lui i și al lui i−1 e finit;</li>
+<li>LONG: C[i] &gt; VWAP[i] și C[i−1] ≤ VWAP[i−1]; SHORT invers.</li>
+</ul></li>
+<li><strong>Starea</strong> unui semnal, pe j &gt; i, j ≤ <code>closed</code>, în ordinea asta:
+<ul>
+<li><code>periodStart[j]</code> → <code>eod</code> (încheiat pe j−1);</li>
+<li>H[j] ≥ banda de sus[j−1] (LONG) → <code>tp</code>;</li>
+<li>C[j] &lt; VWAP[j] → <code>vwap</code>;</li>
+<li>după <code>closed</code>: <code>sessionOver(i)</code> → <code>eod</code>. Pentru o sesiune terminată fără o lumânare nouă (acțiuni după 16:00, weekend).</li>
+</ul></li>
+<li><code>dayClose(result, i)</code>: închiderea lumânării dinaintea începutului sesiunii lui i (ieri), pentru „Doar în direcția zilei”.</li>
+<li><code>vwapSlope(result, i, 10)</code>: semnul VWAP[i] − VWAP[i−10], 0 dacă între ele începe o sesiune. Partea „Panta VWAP” din scorul botului.</li>
+<li><code>lateVwapSignals(result, closed, candles, price)</code>: semnalele active ale lumânărilor dinainte, cel mai nou pe fiecare direcție, cu prețul între VWAP și bandă și cel mult <code>LATE_TOLERANCE</code> (10%) din drumul spre bandă mai rău decât închiderea semnalului.</li>
+<li>Teste: <code>vwap-strategy.test.ts</code> (treceri, stări, prima lumânare a sesiunii, NaN, ziua de ieri, panta, intrările târzii, aceleași semnale ca simulatorul din research pe lumânările SPY din test).</li>
+</ul>
+<h3 id="td-defstrat-settings">2. Setarea (<code>src/shared/settings.ts</code>)</h3>
+<ul>
+<li><code>SIGNAL_STRATEGIES = ['slingshot', 'vwap']</code> și <code>scanner.strategy</code>, implicit <code>'slingshot'</code>.
+<ul>
+<li>Stă lângă <code>scanner.tf</code>, cheia utilizatorului care decide deja semnalele de pe Azi.</li>
+<li>Setările vechi o primesc implicit, iar iOS o citește din același obiect.</li>
+</ul></li>
+<li><code>VWAP_SIGNAL_TFS</code> = 1m – 4h. Pe Azi, comutatorul arată <code>SCANNER_TFS</code> fără 1d când strategia e VWAP.</li>
+<li><code>routes.ts</code>: o schimbare a <code>scanner.strategy</code> pornește scannerul (<code>nudge</code>), ca una a <code>scanner.tf</code>.</li>
+</ul>
+<h3 id="td-vwapsig-scanner">3. Scannerul (<code>src/server/scanner/scanner.ts</code>)</h3>
+<ul>
+<li><code>ScanRow</code> primește <code>strategy</code> și <code>vwap?: VwapRow</code>. <code>VwapRow</code> are:
+<ul>
+<li><code>above</code>, <code>sigma</code>, <code>vwap</code>, <code>upper</code>, <code>lower</code>;</li>
+<li><code>last</code>: <code>{ side, time, entry, outcome }</code> sau null;</li>
+<li><code>noVolume</code>.</li>
+</ul>
+Rândurile Slingshot nu se schimbă.</li>
+<li><code>runFor</code> alege după <code>s.scanner.strategy</code>.
+<ul>
+<li>Crypto: aceleași lumânări de la exchange. Cheia de memo primește strategia.</li>
+<li>Acțiuni: <code>stocks.sessionBars(sym, tf)</code> (nou, <code>stocks.ts</code>).
+<ul>
+<li>CNBC 1M pe ultimele 7 zile calendaristice, cu volum (<code>extended</code>), apoi doar sesiunea normală (<code>sessionsOf</code>, zilele scurte incluse) și ultimele 2 sesiuni.</li>
+<li>Adunate la timeframe de la 09:30 (<code>aggregateSession</code>).</li>
+<li>Cache-ul e comun tuturor, 50 de secunde pe simbol.</li>
+</ul></li>
+<li>Indici: <code>noVolume</code>, fără cerere.</li>
+<li>1d: rândul are <code>error: 'VWAP_DAILY'</code>, iar cardul scrie textul din FD.</li>
+</ul></li>
+<li><code>sessionOver</code>:
+<ul>
+<li>acțiuni: ora New York ≥ închiderea zilei lumânării. Închiderea e 13:00 dacă ultima lumânare a zilei începe înainte de 13:00 și ora e deja peste 13:00, altfel 16:00;</li>
+<li>crypto: următorul 00:00 UTC.</li>
+</ul></li>
+<li><strong>Ritmul:</strong> jobul <code>scanner</code> rămâne la 5 minute, pentru toți. Un job nou, <code>scanner.vwap</code>, rulează la fiecare minut <code>Scanner.runLive</code>: doar utilizatorii cu Azi deschis (<code>viewing</code>, prezenți) și cu strategia VWAP.</li>
+<li><code>summary/context.ts</code>: titlul secțiunii („semnale VWAP, timeframe 1m”) și rândurile VWAP („peste VWAP (+0,8σ); ultimul semnal LONG 10:31, activ”).</li>
+<li><code>Health.tsx</code> și <code>HealthScreen.swift</code>: „Scanner de semnale” și „Semnale VWAP (Azi deschis)” (<code>scanner.vwap</code>).</li>
+</ul>
+<h3 id="td-vwapsig-web">4. Azi și Setări pe site</h3>
+<ul>
+<li><code>Today.tsx</code>:
+<ul>
+<li><code>ScanLines</code> alege după <code>r.strategy</code>. Un rând al altei strategii decât cea din setări se arată ca „se calculează…”;</li>
+<li><code>VwapLines</code>: rândul semnalului cu σ în dreapta, apoi trei rânduri de niveluri cu aceeași așezare ca cele TP / SL (<code>LEVEL_PART</code>);</li>
+<li><code>TrendArrow</code> primește eticheta („Peste VWAP” / „Sub VWAP”);</li>
+<li><code>SignalTimeframe</code> primește numele strategiei, timeframe-urile ei și tooltip-ul cu regula (fără backtest: utilizatorul l-a scos).</li>
+</ul></li>
+<li><code>card-levels.ts</code>: <code>vwapLevels(row.vwap)</code>.</li>
+<li><code>Settings.tsx</code>, <code>GeneralSection</code>: „Strategia implicită” (select), salvată cu <code>{ scanner: { strategy } }</code>.</li>
+</ul>
+<h3 id="td-vwapbot">5. Botul VWAP</h3>
+<ul>
+<li><code>src/shared/bot.ts</code>:
+<ul>
+<li><code>BOT_STRATEGIES</code> primește <code>'vwap'</code>, iar <code>STRATEGY_RO.vwap</code> = „VWAP”;</li>
+<li><code>vwapSchema</code>: câmpurile de risc ale Slingshot-ului cu aceleași nume (<code>direction</code>, <code>maxPerTrade</code>, <code>slPct</code>, <code>tpPct</code>, <code>exitAtEntry</code>, <code>exitAtEntryPct</code>, <code>longMin</code>, <code>shortMax</code>, <code>areaVeto</code>, <code>newsWindowMin</code>, <code>ai</code>, <code>aiFallback</code>, <code>maxOpen</code>, <code>cooldownMin</code>), plus:
+<ul>
+<li><code>levels: 'vwap' | 'percent'</code>, <code>afterBand</code>, <code>dayTrend</code>;</li>
+<li><code>weights</code> cu <code>vwap</code> în locul lui <code>slingshot</code>.</li>
+</ul></li>
+<li><code>BotTradeReason</code> primește <code>'vwap'</code> (înapoi la VWAP), <code>'reversal'</code> (2 lumânări opuse) și <code>'session'</code> (sfârșitul sesiunii);</li>
+<li>validarea: simbolurile fără volum (index, forex, mărfuri) sunt refuzate, la fel timeframe-urile peste 4h.</li>
+</ul></li>
+<li><code>src/server/bots/score.ts</code>: <code>marketScore</code> ia a cincea parte după cheie: <code>slingshot</code> (structura) sau <code>vwap</code> (panta). Ponderile Slingshot rămân neschimbate.</li>
+<li><code>src/server/bots/vwap.ts</code> (nou, funcții pure, testate):
+<ul>
+<li><code>vwapLevels(cfg, side, bands, price)</code>: SL la banda opusă sau la %, TP la bandă sau la %, fără TP cu <code>afterBand</code>;</li>
+<li><code>bandOf(result, side, i)</code>;</li>
+<li><code>twoOpposite(candles, closed, side)</code>: ultimele două lumânări închise sunt roșii la LONG, verzi la SHORT; o lumânare fără corp nu contează;</li>
+<li><code>sessionEndAt(market, t)</code>: 15:59 New York (12:59 în zilele scurte, din starea pieței Nasdaq) la acțiuni, 23:59 UTC la crypto.</li>
+</ul></li>
+<li><code>engine.ts</code>: <code>vwapRun()</code>, alături de <code>premium()</code>, cu aceeași stare (<code>PremiumState</code>) și aceleași funcții generalizate la configurația comună (<code>decide</code>, <code>enter</code>, <code>confirm</code>, <code>toEntry</code>, <code>sizeFor</code>):
+<ul>
+<li><code>bar()</code> întoarce și <code>v</code> (rezultatul VWAP) pentru strategia VWAP, pe lumânările botului;</li>
+<li><strong>la fiecare privire:</strong> SL / TP la preț. Banda atinsă cu <code>afterBand</code> pune <code>pos.band = now</code> și scrie în jurnal o dată. Ora de sfârșit al sesiunii închide tot (<code>session</code>) și oprește intrările;</li>
+<li><strong>la o lumânare nouă:</strong>
+<ul>
+<li>la nivelurile VWAP, TP-ul se mută la banda lumânării închise, dacă <code>pos.tp === pos.vwapTp</code> (nemutat pe grafic);</li>
+<li>maximul sau minimul lumânării a atins banda: <code>pos.band</code>, la <code>afterBand</code>;</li>
+<li><code>pos.band</code> și două lumânări opuse după el → <code>reversal</code>;</li>
+<li>închiderea pe cealaltă parte a VWAP → <code>vwap</code>;</li>
+<li>apoi semnalele lumânării, cele târzii și intrarea.</li>
+</ul></li>
+<li><code>BotPosition</code> primește <code>vwapTp?</code> (ultimul TP pus de bot) și <code>band?</code> (când prețul a atins banda). Ordinul de intrare are <code>tp: null</code> cu nivelurile VWAP sau cu <code>afterBand</code>.</li>
+</ul></li>
+<li><code>inputs.ts</code>: textul pentru AI al strategiei VWAP (regula, benzile, σ, opțiunile).</li>
+<li><code>service.ts</code>: descrierea configurației, validarea simbolurilor la salvare (tipul din lista de urmărire și <code>fxKindOf</code>).</li>
+<li><strong>Site:</strong>
+<ul>
+<li><code>bot-form.ts</code>: valorile implicite și verificările;</li>
+<li><code>BotFormView.tsx</code>: a patra strategie, secțiunea VWAP (Nivelurile, Ieșire după bandă, Doar în direcția zilei), fără avertisment despre backtest;</li>
+<li><code>BotDetailView.tsx</code>, <code>Bots.tsx</code> și <code>BotsDialog.tsx</code>: numele și rezumatul;</li>
+<li>motivele noi în istoricul tranzacțiilor.</li>
+</ul></li>
+<li><strong>iOS</strong> (după aprobarea designului): <code>BotForm.swift</code>, <code>BotsView.swift</code>, motivele, Setări, cardurile din Azi, <code>HealthScreen.swift</code>.</li>
+</ul>
+<h2 id="td-vwapind">TD-VWAPIND, TD-UNTITLED — [DE] VWAP pe grafic și rândurile fără nume (2 dec 2026)</h2>
+<h3 id="td-vwapind-shared">1. Partea comună (site, server, nucleul iOS)</h3>
+<ul>
+<li><code>src/shared/indicator/vwap-params.ts</code>:
+<ul>
+<li><code>VWAP_IND_TITLE</code> „[DE] VWAP”;</li>
+<li><code>vwapIndParamsSchema</code>, cu cel puțin o parte bifată, și <code>DEFAULT_VWAP_IND_PARAMS</code>;</li>
+<li>stările etichetelor: <code>${side}${state}Color/Size</code>, cu stările Forming, '', Failed, Tp, Sl, Exit;</li>
+<li>liniile: <code>${side}${Tp|Sl}LineColor/LineWidth/LineStyle/LabelSize</code>.</li>
+</ul></li>
+<li><code>src/shared/indicator/vwap-indicator.ts</code>: <code>runVwapIndicator({candles, zone, params, tfMs, nowMs})</code>.
+<ul>
+<li>Benzile vin din <code>vwapBands(…, 'Session', zone, bandMult)</code>, pe toate lumânările.</li>
+<li>Ultima lumânare e în formare cât timp <code>nowMs &lt; t + tfMs</code>.</li>
+<li><code>reg[i]</code>: lumânarea e în sesiunea normală. La acțiuni folosește <code>clockOf</code> (data și minutul New York) și <code>earlyCloseDay</code>; la crypto e mereu adevărat.</li>
+<li><code>prevClose[i]</code>: ultima lumânare normală dinaintea sesiunii, într-o singură trecere.</li>
+<li>Semnalele sunt aceleași ca în <code>runVwapStrategy</code>, cu filtrele de parte, sesiune normală și direcția zilei. Testul pe 3000 de lumânări cere aceleași bare și părți.</li>
+<li>Ieșirile urmează ordinea din FD. Pe lumânarea în formare contează doar atingerile, nu închiderile.</li>
+<li>Rezultatul: <code>signals</code>, <code>forming</code>, <code>markers</code> (signal / tp / sl / exit cu starea), <code>last</code> (σ împărțit la multiplicator), <code>noVolume</code>. <code>VWAP_IND_OUTCOME_RO</code> adaugă „stop loss atins” și „ieșit după bandă”.</li>
+</ul></li>
+<li><code>src/shared/nyse.ts</code>: <code>earlyCloseDay</code> mutat din <code>server/market/ext-hours.ts</code> (care îl re-exportă), ca graficul să-l poată folosi.</li>
+<li><code>src/shared/indicator/vwap.ts</code>: <code>clockOf(t, tz)</code>. <code>vwap-strategy.ts</code>: <code>mult?</code>, cu valoarea implicită 1.</li>
+<li><code>settings.ts</code>: <code>vwapInd</code> (o cheie a fiecărui utilizator, <code>USER_KEYS</code>), plus <code>charts.showVwap</code> (implicit false) și <code>charts.vwapHidden</code>.</li>
+<li><code>studies.ts</code>: <code>PREMIUM_KEYS</code> primește <code>'devwap'</code>. Cheia nu e <code>'vwap'</code>, pentru că acela e id-ul VWAP-ului standard (favoritele s-ar fi amestecat).</li>
+</ul>
+<h3 id="td-vwapind-web">2. Site</h3>
+<ul>
+<li><code>web/chart/premium.ts</code>:
+<ul>
+<li><code>premiumState</code> întoarce și <code>devwap</code> (o setare care lipsește înseamnă off);</li>
+<li><code>premiumPrefs(key, {on} | {hidden})</code> dă cheile din <code>charts</code>;</li>
+<li><code>PREMIUM_ITEMS</code> are al treilea rând.</li>
+</ul></li>
+<li><code>web/chart/premium-form.ts</code>:
+<ul>
+<li><code>VWAP_IND_GROUPS</code> și <code>VWAP_IND_INTRO</code>;</li>
+<li><code>FieldDef.activeWhen</code>: câmpul e estompat și nu se poate schimba, pe site (<code>disabled</code>) și în foaia iOS (<code>off</code>).</li>
+</ul></li>
+<li><code>web/chart/vwap-draw.ts</code>:
+<ul>
+<li><code>vwapShapes</code>, cu poziția și <code>stack</code> pe aceeași parte a lumânării;</li>
+<li><code>shownLevels</code>, cu ultimul semnal al fiecărei părți și <code>hideOnExit</code>;</li>
+<li><code>vwapSegments</code> și <code>vwapTable</code>.</li>
+</ul></li>
+<li><code>primitives.ts</code>:
+<ul>
+<li><code>ShapeLabel.stack</code> așază eticheta după cele de dinainte (forma și textul lor plus 8 px);</li>
+<li><code>CloudFill.setData(…, opacity)</code>: Slingshot rămâne la 0,5, iar VWAP-ul folosește 1 (culoarea cu opacitatea ei).</li>
+</ul></li>
+<li><code>CandleChart.tsx</code>:
+<ul>
+<li>trei serii <code>LineSeries</code> (benzile și VWAP-ul, deci și autoscala) și umplerea;</li>
+<li><code>HSegments</code> și <code>ShapeLabels</code> proprii, peste ale lui Slingshot;</li>
+<li>un efect separat, pe <code>[candles, vwap, vwapParams, digits]</code>.</li>
+</ul></li>
+<li><code>Charts.tsx</code>:
+<ul>
+<li><code>vwapRes</code>, calculat doar când e desenat (acțiune: <code>SHARE_ZONE</code>, altfel <code>UTC_ZONE</code>);</li>
+<li>rândul din legendă și panoul de setări (<code>'devwap'</code>, <code>settingsKey 'vwapInd'</code>);</li>
+<li>tabelul comun cu Slingshot;</li>
+<li>„Șterge N indicatori” și „Anulează”;</li>
+<li><code>addPremium</code> prin <code>premiumPrefs</code>.</li>
+</ul></li>
+</ul>
+<h3 id="td-vwapind-server">3. Server</h3>
+<ul>
+<li><code>scanner.ts</code>:
+<ul>
+<li><code>vwapRow(…, now, params)</code> rulează <code>runVwapIndicator</code> pe lumânările închise (<code>tfMs: 0</code>: niciuna în formare);</li>
+<li><code>runVwap</code> citește <code>settings.vwapInd</code> al utilizatorului, iar cheia din <code>memo</code> conține parametrii.</li>
+</ul></li>
+<li><code>bots/engine.ts</code> → <code>vbar()</code>: <code>runVwapStrategy({…, mult: settings.vwapInd.bandMult})</code>.</li>
+<li><code>Today.tsx</code> și <code>summary/context.ts</code>: <code>VWAP_IND_OUTCOME_RO</code>.</li>
+</ul>
+<h3 id="td-vwapind-ios">4. iOS (<code>src/ios-core</code> + Sentiq.iOS)</h3>
+<ul>
+<li><code>ios-core/chart.ts</code>:
+<ul>
+<li><code>ComputeRequest</code> primește <code>vwapInd?</code> și <code>premium.devwap?</code>, absente la o aplicație mai veche;</li>
+<li><code>ChartModel.vwap</code> conține seriile, stilurile, umplerea, formele, segmentele și tabelul.</li>
+</ul></li>
+<li><code>ios-core/forms.ts</code>: ținta <code>'devwap'</code>, cu <code>settingsKey 'vwapInd'</code> și introducerea proprie.</li>
+<li>Swift:
+<ul>
+<li><code>VwapModel</code>, iar <code>Shape.stack</code> e opțional;</li>
+<li><code>ChartRender</code> desenează umplerea, liniile, autoscala, segmentele și formele (<code>segments</code> / <code>shapes</code> primesc liste);</li>
+<li><code>ChartEngine</code>: <code>PremiumStates.devwap</code>, <code>premiumKeys</code>, cererea și formularul cu <code>vwapInd</code>, numărătoarea, „Șterge” și „Anulează”;</li>
+<li><code>NativeChartView</code>: legenda și tabelul.</li>
+</ul></li>
+<li><code>ChartCore.js</code> e reconstruit cu <code>scripts/build-core.sh</code>. Calculul pe 5000 de lumânări de acțiune, fără JIT, a durat 66 ms pe Mac și rulează pe firul motorului.</li>
+</ul>
+<h3 id="td-untitled">5. TD-UNTITLED (<code>web/indicators/study-form.ts</code>)</h3>
+<ul>
+<li><code>untitledNames(inputs)</code> lucrează pe rândurile <code>groupsOf</code>.</li>
+<li>O bifă care pornește rândul (alte intrări au <code>active</code> egal cu ea) ia valoarea nivelului pe care îl pornește (<code>Level &lt;defval&gt;</code>), altfel numele rândului (<code>band_N</code> → „Bands #N”, <code>mtfN</code> → „Timeframe #N”).</li>
+<li>O intrare pornită de o bifă fără titlu ia numele bifei.</li>
+<li>Celelalte iau, în ordine:
+<ul>
+<li>partea de după „|” din titlul vecin;</li>
+<li>id-ul, la o culoare (<code>colStrongBuy</code> → „Strong Buy”);</li>
+<li>titlul de dinainte, sau de după;</li>
+<li>numele rândului sau grupul;</li>
+</ul>
+plus „ · tip / sursă / valoare / culoare / afișat / interval”.</li>
+<li><code>readable()</code> scoate semnele invizibile (U+200F la Pivot Points).</li>
+<li>Testul trece prin toți cei 118 indicatori: niciun rând fără nume.</li>
+</ul>
+<h3 id="td-dayclose">6. TD-DAYCLOSE</h3>
+<ul>
+<li><code>vwap-indicator.ts</code> → <code>regularSessionOf(zone)</code>: sesiunea normală (acțiuni: 09:30 – închiderea, cu <code>earlyCloseDay</code>; crypto: mereu). Îl folosesc graficul și botul.</li>
+<li><code>vwap-strategy.ts</code> → <code>dayClose(r, candles, i, regular?)</code>: de la lumânarea dinaintea sesiunii înapoi, prima pentru care <code>regular(t)</code>.</li>
+<li><code>bots/vwap.ts</code> → <code>vwapCandidates(…, regular?)</code>. <code>engine.ts</code> trimite <code>regularSessionOf(SHARE_ZONE)</code> pentru acțiuni.</li>
+<li>Test: <code>bots/vwap.test.ts</code> (after-hours la 200 și pre-market la 300 după o închidere la 50: ieri e 50).</li>
+</ul>
+<h3 id="td-vwapind-tidy">7. Graficul curat (2 dec 2026, după captura pe ANT 1m)</h3>
+<ul>
+<li><code>VwapIndResult.drawn[i]</code> = <code>reg[i] &amp;&amp; !(periodStart[i] &amp;&amp; reg[i − 1])</code>. Seriile primesc goluri unde e fals: <code>CandleChart</code> (whitespace, umplerea cu NaN) și <code>ios-core/chart.ts</code> (null, cu <code>breaks: true</code> în <code>ChartRender</code>).</li>
+<li><code>placeShapes</code> (site) și <code>shapes(avoidOverlap:)</code> (iOS) nu mai urcă etichetele. Fiecare rămâne la nivelul ei, <code>stack</code>. Când textul ar atinge textul unei etichete deja așezate pe aceeași parte, primește <code>noText</code> și se desenează doar triunghiul. Ordinea: LONG / SHORT întâi.</li>
+<li>Verificat pe date: în JavaScriptCore, cu after-hours și pre-market cu volum 0, VWAP-ul are goluri acolo și pornește la 09:30. Pe ecran: site-ul și simulatorul iPhone.</li>
+</ul>
+<h3 id="td-vwappre">8. TD-VWAPPRE</h3>
+<ul>
+<li><code>vwap.ts</code>: <code>VwapZone.anchorStartMin</code> (începutul zilei VWAP) și <code>SHARE_VWAP_ZONE = {...SHARE_ZONE, anchorStartMin: 240}</code>. <code>vwapBands</code> pune înainte de ancoră în ziua de dinainte. <code>SHARE_ZONE</code> rămâne la 09:30 pentru VWAP-ul standard și AI.</li>
+<li><code>vwap-indicator.ts</code>: <code>drawn[i] = !(periodStart[i] &amp;&amp; i &gt; 0)</code>. Semnalele și ieșirile rămân pe <code>reg</code> (09:30 – închiderea).</li>
+<li><code>vwap-strategy.ts</code>: <code>regular?</code>, pentru că o lumânare din afara sesiunii nu dă semnal. <code>engine.ts</code> → <code>vbar</code> trimite <code>SHARE_VWAP_ZONE</code> și <code>regularSessionOf(SHARE_VWAP_ZONE)</code>.</li>
+<li><code>Charts.tsx</code>, <code>ios-core/chart.ts</code> și <code>scanner.ts</code> folosesc <code>SHARE_VWAP_ZONE</code>.</li>
+<li><code>stocks.sessionBars</code>: barele CNBC de la 04:00 (<code>PRE_START</code>) la închidere. <code>preEnd(t)</code>: o lumânare din pre-market se termină cel târziu la 09:30.</li>
+<li><code>ext-hours.ts</code> → <code>aggregateSession</code>: în pre-market grupează de la 04:00, ultima lumânare e tăiată la 09:30; în sesiune grupează de la 09:30.</li>
+<li><code>scanner.ts</code>: doar ultima lumânare poate fi în formare. E închisă la <code>min(t + tf, close, preEnd)</code>.</li>
+<li>Teste: [DE] VWAP (VWAP de la 04:00 cu prețurile pre-market-ului, fără semnale în pre-market, întreruperea între zile), barele (04:00 – 13:00 în ziua scurtă, volumul pre-market-ului, <code>preEnd</code>), botul (ieri), scanerul. Verificat în JavaScriptCore: VWAP-ul pornește la 04:00 și continuă la 09:30.</li>
+</ul>
+<h2 id="td-tdvolume">TD-TDVOLUME — implementează FIX-TDVOLUME (2 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fix-tdvolume">FIX-TDVOLUME</a>.</p>
+<ul>
+<li><code>market/ext-hours.ts</code> → <code>withCnbcVolume(session, bars, tfMs, sessionOf)</code>:
+<ul>
+<li>pentru fiecare lumânare din sesiune, <code>v</code> = suma barelor CNBC cu <code>c.t ≤ b.t &lt; min(c.t + tfMs, închiderea zilei)</code>;</li>
+<li>parcurge cu doi indici, pentru că ambele liste sunt ordonate;</li>
+<li>doar din prima zi pe care CNBC o are întreagă (prima bară cel târziu la 09:30); zilele dinainte rămân neatinse; fără bare, lista e întoarsă neschimbată;</li>
+<li>prețurile nu se schimbă, iar o lumânare cu același volum rămâne același obiect.</li>
+</ul></li>
+<li><code>market/stocks.ts</code> → <code>extendedCandles</code>:
+<ul>
+<li><code>withExtended(withCnbcVolume(regular, bars, …), extCandles(…))</code>; sunt aceleași bare CNBC pe care le citea deja pentru orele extinse (<code>extBaseInterval</code>: 1M sub 5m, 5M sub 30m, 30M în rest);</li>
+<li>nota <code>CNBC nu răspunde: volumul lumânărilor noi lipsește.</code> apare când piața e <code>open</code> și ultima citire a picat (<code>extFailed</code> are cheia).</li>
+</ul></li>
+<li><code>extBarsFor</code>: TTL 30 s cât piața nu e <code>closed</code> (înainte, 5 minute în <code>open</code>); 15 minute când e închisă.</li>
+<li><code>sessionBars</code> (boții, scanerul) nu se schimbă: e deja numai CNBC.</li>
+<li>Teste, <code>ext-hours.test.ts</code> 23 / 23:
+<ul>
+<li>1h: suma celor două jumătăți de oră; ultima lumânare fără after-hours-ul (volumul lui e 10⁹ în test);</li>
+<li>ziua scurtă, tăiată la 13:00;</li>
+<li>zilele pe care CNBC nu le are întregi păstrează volumul Twelve Data;</li>
+<li>lumânarea cea mai nouă: volum parțial, apoi 0; fără bare, lista neschimbată;</li>
+<li><code>StockData</code> în sesiune: volumul de la CNBC, recitit după 30 s, iar cu CNBC căzut apare nota.</li>
+</ul></li>
+<li>Verificat pe barele reale ANT din 1–2 dec., cu <code>vwapBands(…, SHARE_VWAP_ZONE)</code>: înainte 108,95, după 110,06, ca pe TradingView.</li>
+</ul>
+<h2 id="td-cnbcbars">TD-CNBCBARS — implementează FD-CNBCBARS (2 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fd-cnbcbars">FD-CNBCBARS</a>.</p>
+<ul>
+<li><code>market/cnbc.ts</code> → <code>bars(…, fresh)</code>: adaugă <code>?_=Date.now()</code> la adresă, ca să ocolească cache-ul CNBC. <code>extBarsFor</code> îl folosește cât piața nu e <code>closed</code>.</li>
+<li><code>market/ext-hours.ts</code>:
+<ul>
+<li><code>sessionsByRules(today)</code>: sesiunea după regulile NYSE (<code>earlyCloseDay</code>); pentru azi, starea pieței.</li>
+<li><code>candleStart(t, tfMs, sessionOf)</code>: în sesiune de la deschidere, în afara ei <code>extBucket</code>.</li>
+<li><code>candleEnd</code>: <code>min(t + tfMs, marginea părții de zi)</code>.</li>
+<li><code>cnbcCandles(bars, tfMs, sessionOf)</code>: grupează barele care nu se suprapun; volumul din after-hours e 0.</li>
+</ul></li>
+<li><code>market/stocks.ts</code> → <code>candles</code>: la o acțiune cu cheie și un timeframe sub 1d, merge pe <code>cnbcIntraday</code>. Cheia de deduplicare e <code>cn|sym|tf|count[|live][|bot]</code>, fără utilizator.
+<ul>
+<li>Rezultatul <code>{ ok }</code> se întoarce direct.</li>
+<li><code>{ kept }</code> trece la <code>tdCandles</code> (vechiul <code>load</code>, cu <code>noteBot</code>). Dacă și acesta aruncă eroare, se întoarce <code>kept</code>, dacă există.</li>
+</ul></li>
+<li><code>cnbcIntraday</code>:
+<ul>
+<li>zilele: <code>min(120, ⌈count · 1,5 / perDay · 7/5⌉ + 4)</code>, unde <code>perDay</code> e numărul de lumânări între 04:00 și 20:00;</li>
+<li><code>extBarsFor(sym, '1M', …)</code>: pentru <code>1m</code> de la <code>fromDay</code>, altfel doar azi. TTL: <code>CHART_BAR_MS</code> pentru grafic, <code>maxAge</code> pentru bot, 30 s implicit, 15 minute când piața e închisă;</li>
+<li>pentru 5m–4h, istoricul vine din <code>extBarsFor(sym, interval, fromDay, …, 15 min)</code>, numai zilele dinainte de azi;</li>
+<li><code>failing</code>: <code>extFailed</code> are 1M sau intervalul;</li>
+<li><code>lastClosedIndex</code>: o lumânare e închisă dacă <code>candleEnd ≤ ultimul minut + 60 s</code> sau <code>now ≥ candleEnd + 60 s</code>.</li>
+</ul></li>
+<li><code>liveMinuteBars</code> (memorie pe acțiune, cel mult 200):
+<ul>
+<li>doar pentru grafic și doar când partea zilei (pre / sesiune / after), starea pieței și sesiunea prețului CNBC se potrivesc;</li>
+<li>minutul în curs se actualizează din preț, iar unul nou pornește de la închiderea anterioară, cu volumul 0;</li>
+<li>minutele pe care CNBC le-a publicat ies din memorie.</li>
+</ul></li>
+<li>Teste, <code>ext-hours.test.ts</code> 25 / 25:
+<ul>
+<li>1h din jumătăți de oră: pre-market, sesiunea și after-hours fără volum; marginile 09:30 și 16:00;</li>
+<li>ziua scurtă pe 4h;</li>
+<li>graficul de sâmbătă e în întregime de la CNBC, citit o dată în 15 minute;</li>
+<li>graficul de 1 minut în sesiune: minutele nepublicate vin din preț și se închid când vine bara; botul vede doar barele; 5m din minute; CNBC căzut duce la Twelve Data, iar cu ambele căzute rămâne CNBC citit înainte, cu notă.</li>
+</ul></li>
+<li>Verificat pe CRWV și ANT reale, cu <code>StockData.candles</code> și Twelve Data blocat: 0 cereri la Twelve Data, iar VWAP-ul ANT e 110,06.</li>
+</ul>
+<h2 id="td-vwapfresh">TD-VWAPFRESH — implementează FIX-VWAPFRESH</h2>
+<ul>
+<li><code>stocks.sessionBars</code>:
+<ul>
+<li><code>cnbc.bars(…, '1M', from, today, true, status?.state !== 'closed')</code>;</li>
+<li>răspunsul se unește, după <code>t</code>, cu barele păstrate (<code>sessionCache</code>); barele noi le înlocuiesc pe cele vechi, iar cele care lipsesc din răspuns rămân.</li>
+</ul></li>
+<li>Test, <code>ext-hours.test.ts</code>: cu piața deschisă se citește cu adresă unică; un răspuns rămas cu un minut în urmă păstrează 12:09; cu piața închisă se folosește adresa obișnuită. 26 / 26.</li>
+</ul>
+<h2 id="td-yahoolive">TD-YAHOOLIVE — implementează FD-YAHOOLIVE</h2>
+<ul>
+<li><code>market/yahoo-stream.ts</code>:
+<ul>
+<li><code>decodeYahoo</code>: <code>PricingData</code> din base64 (câmpurile 1 id, 2 preț float32 rotunjit la 4 zecimale, 3 ora sint64, 7 orele pieței, 9 volumul zilei sint64); restul câmpurilor sunt sărite.</li>
+<li><code>YahooStream</code>: un singur <code>WebSocket</code> (Node 24 îl are), <code>want(sym)</code> abonează, <code>minutes(sym, after)</code> dă minutele după o oră (cel mult 30 păstrate). Neabonare după <code>YAHOO_IDLE_MS</code> (2 min), închiderea fără acțiuni, reconectare 1/2/5/10/30 s, refacere după 90 s de tăcere; <code>stop()</code> la oprirea serverului.</li>
+</ul></li>
+<li><code>context.ts</code>: <code>new YahooStream()</code> în afara testelor (<code>VITEST</code>). <code>main.ts</code>: <code>ctx.stocks.stopLive()</code> la oprire.</li>
+<li><code>stocks.cnbcIntraday</code>: cu <code>live</code>, <code>yahoo.want</code>; minutele după ultima bară CNBC: <code>withStreamed(liveMinuteBars, yahoo.minutes)</code> (04:00–20:00, piața neînchisă); doar barele ultimelor <code>count</code> lumânări se grupează (<code>lastCandlesBars</code>).</li>
+<li><code>stocks.liveTail(sym, tf, userId)</code> (ruta <code>GET /api/market/live</code>): <code>cnbcIntraday(…, LIVE_TAIL = 3, live)</code>; <code>kept</code> cu notă dacă CNBC nu răspunde; niciodată Twelve Data.</li>
+<li>Site: <code>chart/live.ts</code> → <code>withLiveTail(full, tail)</code>; <code>Charts.tsx</code>: interogarea <code>candles-live</code> la <code>LIVE_EVERY_MS</code> (1 s) pentru o acțiune intraday în folosință; <code>chartData</code> înlocuiește <code>candles.data</code> peste tot.</li>
+<li>iOS: <code>LiveTail.swift</code> (aceleași reguli, combinarea în afara firului principal), <code>ChartEngineNative</code>: <code>fullCandles</code> + <code>liveTail</code> → <code>candles</code>, bucla la o secundă după cea de 5 s.</li>
+<li>Teste: <code>yahoo-stream.test.ts</code> (mesajul, minutele, volumul, reconectarea, eliberarea), <code>live.test.ts</code>.</li>
+</ul>
+<h2 id="td-nofx">TD-NOFX — implementează FD-NOFX</h2>
+<ul>
+<li><code>shared/fx.ts</code>: doar <code>fxKindOf</code>, <code>fxFromCompact</code>, <code>isFxRate</code> (istoricul). Scoase: <code>FX_KINDS</code>, <code>fxQuote</code>, <code>isUsdFx</code>, <code>fxCompact</code>, <code>fxTradable</code>, <code>etoroInverseOf</code>, <code>fxAliases</code>, <code>fxOpen</code>, <code>commodityName</code>, textele.</li>
+<li>Server: <code>stocks.ts</code> (catalogul, căutarea, prețul, lumânările forex, modul <code>'fx'</code>), <code>routes.ts</code> (<code>/api/fx/*</code>, tipurile forex/commodity din liste, profil, lumânări, părerea AI), <code>watchlists</code>, <code>scanner</code>, <code>quote.ts</code>, <code>bots</code> (motorul, verificarea, <code>shared/bot.ts</code>), <code>paper</code>, <code>advice</code>, <code>eToro</code> (FIX-ETOROFX scos), <code>trading/service</code>, <code>profile</code>, <code>push</code>, <code>summary</code>, <code>news</code>.</li>
+<li>Setări: <code>CHART_SYMBOL_RE</code> fără forex/commodity (validarea la scriere rămâne strictă); <code>rememberedPath</code> și <code>ChartTarget.remembered</code> duc un simbol vechi „forex:…” la BTC/USDT.</li>
+<li>Migrarea: <code>DELETE</code> din <code>watch_list_items</code> și <code>watchlist</code> pentru <code>kind IN (forex, commodity)</code>.</li>
+<li>Site: <code>web/fx.ts</code> șters; <code>AddSymbol</code>, <code>CommandPalette</code>, <code>Watchlist</code>, <code>Watchlists</code>, <code>SymbolInfo</code>, <code>MarketStrip</code>, <code>Today</code>, <code>Charts</code>, <code>OrderTicket</code>, <code>AiAdvice</code>, <code>bots</code>, <code>bot-lines</code>, <code>paths</code> (rutele vechi trimit la <code>/charts</code>), <code>compute</code>, <code>icons</code> (semnul după forma simbolului, pentru istoric).</li>
+<li>iOS: <code>FxFeature</code>, <code>FxHit</code>, <code>FxQuote</code>, <code>FxDigits</code>, <code>WatchItem.isFx</code>, <code>ChartTarget.forex/.commodity</code> scoase; căutările, adăugarea, listele, Azi, știrile, graficul, ordinul, botul, părerea AI. <code>FxRate</code> rămâne (istoricul); <code>CoinLogoView</code> ia semnul după forma simbolului. <code>ChartCore.js</code> refăcut.</li>
+</ul>
 </body></html>

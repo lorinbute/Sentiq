@@ -49,6 +49,73 @@ export function groupsOf(inputs: readonly InputConfig[]): { title: string | null
   return out;
 }
 
+/** A title as shown: without the invisible marks some scripts pad with; null when nothing readable is left (a lone „/”). */
+const readable = (t: string | undefined): string | null => {
+  const x = (t ?? '').replace(/[\u200B-\u200F\u2060\uFEFF]/g, '').trim();
+  return /[\p{L}\p{N}]/u.test(x) ? x : null;
+};
+/** A row's Pine `inline` key as a name, when it reads as one (`band_1` → „Bands #1”, `mtf1` → „Timeframe #1”). */
+function inlineName(inline: string | undefined): string | null {
+  if (!inline) return null;
+  let m = /^band_(\d+)$/.exec(inline);
+  if (m) return `Bands #${m[1]}`;
+  m = /^mtf(\d+)$/.exec(inline);
+  if (m) return `Timeframe #${m[1]}`;
+  m = /^level(\d+)$/.exec(inline);
+  if (m) return `Level ${Number(m[1]) + 1}`;
+  return /[A-Za-z]{2,}/.test(inline) && !/^[a-z]+[A-Z]/.test(inline) ? inline : null;
+}
+/** What an input without a name of its own is, in the sheet's words. */
+const KIND_WORD: Partial<Record<InputConfig['type'], string>> = { bool: 'afișat', color: 'culoare', int: 'valoare', float: 'valoare', source: 'sursă', timeframe: 'interval', string: 'tip', text_area: 'text', time: 'ora', session: 'sesiune', symbol: 'simbol' };
+
+/**
+ * FIX-UNTITLED (2 Dec 2026, the user on the VWAP's sheet: „ce sunt rândurile alea goale cu toggle?”): in TradingView an
+ * input with no title sits on its row next to the one it belongs to (Pine `inline`: the box that switches a band on, the
+ * colour after a name). The app's sheet lists each input on its own row, so each gets a name from its row: a box that
+ * switches the row on, the row's name („Bands #1”); another, the name of the input it follows (else the next one, the
+ * row's, the group's) and what it is („MA #1 · tip”, „R1 · afișat”).
+ */
+export function untitledNames(inputs: readonly InputConfig[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const g of groupsOf(inputs)) {
+    for (const row of g.rows) {
+      let firstUntitled = true;
+      row.forEach((cfg, j) => {
+        if (readable(cfg.title)) return;
+        const word = KIND_WORD[cfg.type] ?? 'valoare';
+        const gated = row.filter((o) => o.active === cfg.id);
+        const gates = cfg.type === 'bool' && gated.length > 0;
+        // A level's box (Auto Fib, Pitchfork): named by its level's value, as TradingView's row shows it.
+        const level = gates ? gated.find((o) => (o.type === 'int' || o.type === 'float') && !readable(o.title)) : undefined;
+        const inl = inlineName(cfg.inline);
+        const before = row.slice(0, j).reverse().map((o) => readable(o.title)).find((t) => t !== null) ?? null;
+        const owner = before ?? row.slice(j + 1).map((o) => readable(o.title)).find((t) => t !== null) ?? null;
+        // An input switched by a box with no title (named already: the box comes first in its row): after that box.
+        const switcher = cfg.active ? row.find((o) => o.id === cfg.active && !readable(o.title)) : undefined;
+        // „Extend Left | Extend Right”: the second box is the part after the bar.
+        const split = owner?.includes('|') ? (owner.split('|').at(-1) as string).trim() : null;
+        // The id's own words when they name it better than the input before it („colStrongBuy” after „Buy”).
+        const words = cfg.id.replace(/^(col|color)(?=[A-Z])/, '').replace(/Color$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\s_]+/).filter(Boolean);
+        const idWords = words.map((w) => w[0]?.toUpperCase() + w.slice(1)).join(' ');
+        const idName = cfg.type === 'color' && owner && !owner.includes(' ') && words.length > 1 && words.some((w) => w.toLowerCase() === owner.toLowerCase()) ? idWords : null;
+        let name: string;
+        if (level) name = `Level ${String(level.defval)}`;
+        else if (gates && inl) name = inl;
+        else if (switcher && out.has(switcher.id)) name = `${out.get(switcher.id)} · ${word}`;
+        else if (split) name = split;
+        else if (idName) name = `${idName} · ${word}`;
+        else if (owner) name = `${owner} · ${word}`;
+        else if (cfg.type === 'color' && words.length > 0) name = `${idWords} · ${word}`;
+        else if (inl && firstUntitled) name = inl;
+        else name = `${inl ?? readable(g.title ?? undefined) ?? cfg.id} · ${word}`;
+        firstUntitled = false;
+        out.set(cfg.id, name);
+      });
+    }
+  }
+  return out;
+}
+
 /** The draft a form opens with (FD-COLORUNIFY: in the linked form). */
 export function studyDraftOf(mod: StudyModule, study: Study): StudyDraft {
   const st = linkStyle(study);
@@ -155,17 +222,19 @@ export function describeStudy(args: { mod: StudyModule; study: Study; draft: Stu
     if (lb.lineStyle !== undefined) look.style = { key: add(`${prefix}:s`, (d, v) => setPlots(ids, { style: hostStyle(v) })(d)), value: lb.lineStyle };
     return look;
   };
+  // FIX-UNTITLED: the inputs without a title of their own, named from their row.
+  const untitled = untitledNames(mod.inputConfig);
   const hostInput = (cfg: InputConfig): HostField => {
     const v = draft.inputs[cfg.id];
     const off = !active(cfg);
-    const label = cfg.title ?? cfg.id;
+    const label = readable(cfg.title) ? (cfg.title as string) : (untitled.get(cfg.id) ?? cfg.id);
     const tip = cfg.tooltip;
     const key = `in:${cfg.id}`;
     if (cfg.type === 'bool') return { k: 'bool', key: add(key, (d, x) => setInput(cfg.id, x === true)(d)), label, value: Boolean(v), off, ...(tip ? { tip } : {}) };
     if (cfg.type === 'color') {
       const ids = INPUT_LINES[study.id]?.[cfg.id] ?? [];
       const line = ids.length ? mod.plotConfig.find((p) => p.id === ids[0]) : undefined;
-      const boxName = label.trim() || line?.title || cfg.inline || cfg.id;
+      const boxName = readable(cfg.title) ?? line?.title ?? label;
       const look: Extract<HostField, { k: 'look' }> = { k: 'look', label: line ? `${boxName}: linie` : boxName, colors: [{ key: add(key, (d, x) => setInput(cfg.id, hostString(x))(d)), label: boxName, value: String(v ?? '#000000') }], ...(tip ? { tip } : {}) };
       return line ? withLineBox(look, line, ids, key) : look;
     }

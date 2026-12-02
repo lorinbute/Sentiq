@@ -72,17 +72,38 @@ export interface SubIndex {
   index: number;
   raw: number;
   weight: number;
+  /** Its news. */
   count: number;
+  /** FIX-MARKETFIRST: the market's reaction is in it (also before the part's first news of the day). */
+  market?: boolean;
+  /**
+   * FIX-CARRY: its news pulled towards the day before's (raw scale, before tanh), where the next day's news start; the
+   * news' alone, never the market's reaction (the price carries its own shadow).
+   */
+  carry?: number;
+  /** FIX-CARRY: the value (0–100) its news started the day from, the day before's; absent without a day before. */
+  prior?: number;
+}
+
+/**
+ * FIX-CARRY (the user: „nu există macro scor”, after „ziua de astăzi trăiește în umbra zilei de ieri” and „nu contează
+ * dacă avem știri sau nu”): where each news side starts the day, the day before's `carry` (raw scale); absent: neutral.
+ */
+export interface IndexPrior {
+  day?: number;
+  parts: Partial<Record<SourceCategory, number>>;
 }
 
 /**
  * FD-MARKETMOVE: a market's reaction as it entered the index: one more item of its part (stocks: the S&P 500 and the
- * Nasdaq 100; crypto: BTC and ETH), weighing `share` of it (at least as much as `shrinkK` of news when the part has
+ * Nasdaq 100; crypto: the user's watch-list coins or BTC and ETH, FIX-CRYPTOMOVE), weighing `share` of it (at least as much as `shrinkK` of news when the part has
  * fewer), and through it of the day.
  */
 export interface MarketPart extends MarketPoint {
   /** The part from its news alone. */
   news: number;
+  /** FIX-MARKETFIRST: how many news the part has (0: the part is the reaction alone). */
+  newsCount: number;
   /** The reaction's weight: share ÷ (1 − share) × the stocks news' weight (at least `shrinkK`). */
   weight: number;
   /** Its part of the day's weight. */
@@ -98,10 +119,14 @@ export interface IndexResult {
   /** `stocks` with the market's reaction in it (FD-MARKETMOVE); its `count` is its news'. */
   breakdown: Record<SourceCategory, SubIndex>;
   drivers: { positive: Driver[]; negative: Driver[] };
-  /** FD-MARKETMOVE: null without index data, without stock news, or when the reaction weighs nothing. */
+  /** FD-MARKETMOVE: null without index data or without stock news (FIX-CRYPTOMOVE: a reaction weighing nothing is kept). */
   market: MarketPart | null;
-  /** FD-MARKETMOVE: BTC and ETH's reaction in the crypto part, the same way. */
+  /** FD-MARKETMOVE: the coins' reaction in the crypto part, the same way (FIX-CRYPTOMOVE: also within a normal day, weighing 0). */
   crypto: MarketPart | null;
+  /** FIX-CARRY: the day's news pulled towards the day before's (raw scale), where the next day's start. */
+  carry: number;
+  /** FIX-CARRY: the value (0–100) the day's news started from, the day before's; null without a day before. */
+  prior: number | null;
 }
 
 const LABEL_T = 0.2;
@@ -136,6 +161,30 @@ export function indexValue(raw: number, weight: number, p: IndexParams): number 
   const shrunk = weight > 0 ? (raw * weight) / (weight + p.shrinkK) : 0;
   return 50 + 50 * Math.tanh(p.gamma * shrunk);
 }
+
+/**
+ * FIX-CARRY: the news pulled, by how few they are, towards where the day started (`prior`, the day before's; 0 =
+ * neutral without one): (raw × W + prior × K) ÷ (W + K). Without news: where the day started.
+ */
+export function newsSide(news: { raw: number; weight: number }, p: IndexParams, prior = 0): number {
+  return news.weight > 0 ? (news.raw * news.weight + prior * p.shrinkK) / (news.weight + p.shrinkK) : prior;
+}
+
+/**
+ * FIX-NEWSSHRINK (the user: „crypto are 44,7 acum, tot nu e corect”): the value pulled: the news by how few they are
+ * (`newsSide`: towards the day before's, FIX-CARRY), then the markets' reactions as they are (a price is not an
+ * uncertain story), each with its weight. Without reactions it is the news' side; without news, the reactions alone
+ * (their shadow is the day before's).
+ */
+export function shrunkWith(news: { raw: number; weight: number }, reactions: { s: number; w: number }[], p: IndexParams, prior = 0): number {
+  const newsShrunk = newsSide(news, p, prior);
+  const wm = reactions.reduce((a, r) => a + (r.w > 0 ? r.w : 0), 0);
+  if (!(wm > 0)) return newsShrunk;
+  return (Math.max(0, news.weight) * newsShrunk + reactions.reduce((a, r) => a + (r.w > 0 ? r.s * r.w : 0), 0)) / (Math.max(0, news.weight) + wm);
+}
+
+/** The index's value from a pulled raw value (unrounded). */
+export const valueOfShrunk = (shrunk: number, p: IndexParams): number => 50 + 50 * Math.tanh(p.gamma * shrunk);
 
 /** Scales sources so none exceeds `cap` of the total (waterfall), when ≥ 4 sources contribute. */
 export function capSourceShares(weights: Map<string, number>, cap: number): Map<string, number> {
@@ -242,14 +291,19 @@ function select(allItems: IndexItem[], window: { start: number; end: number }, a
   return { counts, eligible };
 }
 
-function breakdownOf(weighted: Weighted[], p: IndexParams, cats: readonly SourceCategory[] = ['crypto', 'macro', 'geopolitics', 'stocks']): Record<SourceCategory, SubIndex> {
+const round1 = (v: number) => Math.round(v * 10) / 10;
+
+/** Each part from its news, pulled towards the day before's (FIX-CARRY; neutral without one, as `toIndex`). */
+function breakdownOf(weighted: Weighted[], p: IndexParams, prior: IndexPrior | null, cats: readonly SourceCategory[] = ['crypto', 'macro', 'geopolitics', 'stocks']): Record<SourceCategory, SubIndex> {
   const breakdown = {} as Record<SourceCategory, SubIndex>;
   for (const cat of cats) {
     const sub = aggregate(
       weighted.filter((r) => r.item.category === cat),
       p,
     );
-    breakdown[cat] = { index: toIndex(sub.raw, sub.weight, p), raw: sub.raw, weight: sub.weight, count: sub.rows.length };
+    const from = prior?.parts[cat];
+    const carry = newsSide(sub, p, from ?? 0);
+    breakdown[cat] = { index: round1(valueOfShrunk(carry, p)), raw: sub.raw, weight: sub.weight, count: sub.rows.length, carry, ...(from !== undefined ? { prior: round1(valueOfShrunk(from, p)) } : {}) };
   }
   return breakdown;
 }
@@ -266,49 +320,59 @@ interface Points {
 const pointsAt = (tape: MarketTape | null, t: number, p: IndexParams): Points => ({ stocks: marketAt(tape, t, p), crypto: cryptoAt(tape, t, p) });
 
 /**
- * FD-MARKETMOVE: each market's reaction into its part (stocks, crypto) and the day. It needs a news item of the part
- * (before the first one, after midnight, the part waits for it); its weight makes it `share` of the part's (at least as
- * much as `shrinkK` of news).
+ * FD-MARKETMOVE: each market's reaction into its part (stocks, crypto) and the day; FIX-MARKETFIRST: also before the
+ * part's first news (the part is then the reaction alone). Its weight makes it `share` of the part's (at least as much
+ * as `shrinkK` of news).
  */
 function mixMarkets(
   total: { raw: number; weight: number },
   breakdown: Record<SourceCategory, SubIndex>,
   points: Points,
   p: IndexParams,
-): { total: { raw: number; weight: number }; breakdown: Record<SourceCategory, SubIndex>; market: MarketPart | null; crypto: MarketPart | null } {
+  prior: IndexPrior | null,
+): { total: { raw: number; weight: number; shrunk: number }; breakdown: Record<SourceCategory, SubIndex>; market: MarketPart | null; crypto: MarketPart | null } {
   let day = total;
+  const reactions: { s: number; w: number }[] = [];
   const parts = { ...breakdown };
   const out: Record<'stocks' | 'crypto', MarketPart | null> = { stocks: null, crypto: null };
   for (const area of ['stocks', 'crypto'] as const) {
     const point = points[area];
     const sub = parts[area];
-    if (!point || !(point.share > 0) || !sub || sub.count === 0) continue;
-    const weight = (point.share / (1 - point.share)) * Math.max(sub.weight, p.shrinkK);
+    // FIX-MARKETFIRST (the user: „nu înțeleg de ce contează că avem știri sau nu când acum avem și alți factori care
+    // contribuie la scor”): the reaction enters also before the part's first news of the day (the part is then the
+    // reaction alone), so the day starts in the shadow of the one before.
+    if (!point || !sub) continue;
+    // FIX-CRYPTOMOVE: a move within a normal day weighs nothing, but is said (the part stays its news').
+    const weight = point.share > 0 ? (point.share / (1 - point.share)) * Math.max(sub.weight, p.shrinkK) : 0;
     const mixed = plus(sub, point.sentiment, weight);
     day = plus(day, point.sentiment, weight);
-    parts[area] = { index: toIndex(mixed.raw, mixed.weight, p), raw: mixed.raw, weight: mixed.weight, count: sub.count };
-    out[area] = { ...point, news: sub.index, weight, dayShare: 0 };
+    reactions.push({ s: point.sentiment, w: weight });
+    // FIX-NEWSSHRINK: only the part's news are pulled by how few they are (towards the day before's, FIX-CARRY), not the reaction.
+    const partValue = valueOfShrunk(shrunkWith(sub, [{ s: point.sentiment, w: weight }], p, prior?.parts[area] ?? 0), p);
+    parts[area] = { ...sub, index: round1(partValue), raw: mixed.raw, weight: mixed.weight, market: true };
+    out[area] = { ...point, news: sub.index, newsCount: sub.count, weight, dayShare: 0 };
   }
   for (const m of [out.stocks, out.crypto]) if (m) m.dayShare = day.weight > 0 ? m.weight / day.weight : 0;
-  return { total: day, breakdown: parts, market: out.stocks, crypto: out.crypto };
+  return { total: { ...day, shrunk: shrunkWith(total, reactions, p, prior?.day ?? 0) }, breakdown: parts, market: out.stocks, crypto: out.crypto };
 }
 
 /**
  * The index of the items (news alone) and with the markets' reactions at `asOf`. `partsOnly`: of the parts only those
  * a reaction needs (`effects`, a hundred times over).
  */
-function evaluate(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams, points: Points, partsOnly = false) {
+function evaluate(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams, points: Points, prior: IndexPrior | null, partsOnly = false) {
   const { counts, eligible } = select(allItems, window, asOf);
   const weighted = weigh(eligible, asOf, p);
   const news = aggregate(weighted, p);
   const cats = (['stocks', 'crypto'] as const).filter((c) => points[c] !== null);
-  const parts = partsOnly ? breakdownOf(weighted, p, cats) : breakdownOf(weighted, p);
-  const mixed = mixMarkets({ raw: news.raw, weight: news.weight }, parts, points, p);
+  const parts = partsOnly ? breakdownOf(weighted, p, prior, cats) : breakdownOf(weighted, p, prior);
+  const mixed = mixMarkets({ raw: news.raw, weight: news.weight }, parts, points, p, prior);
   return { counts, eligible, news, ...mixed };
 }
 
-export function computeIndex(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null): IndexResult {
-  const { counts, news: total, total: mixed, breakdown, market, crypto } = evaluate(allItems, window, asOf, p, pointsAt(tape, asOf, p));
+/** FIX-CARRY: `prior`: where the day's news start, the day before's (null: neutral, as before). */
+export function computeIndex(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null, prior: IndexPrior | null = null): IndexResult {
+  const { counts, news: total, total: mixed, breakdown, market, crypto } = evaluate(allItems, window, asOf, p, pointsAt(tape, asOf, p), prior);
 
   // The news' contributions to their own mean (the drivers): the market's reaction is not one of them.
   const contributions = total.rows
@@ -333,7 +397,7 @@ export function computeIndex(allItems: IndexItem[], window: { start: number; end
     .slice(0, 5);
 
   return {
-    index: toIndex(mixed.raw, mixed.weight, p),
+    index: Math.round(valueOfShrunk(mixed.shrunk, p) * 10) / 10,
     raw: mixed.raw,
     weight: mixed.weight,
     confidence: confidenceFor(mixed.weight),
@@ -342,6 +406,8 @@ export function computeIndex(allItems: IndexItem[], window: { start: number; end
     drivers: { positive, negative },
     market,
     crypto,
+    carry: newsSide(total, p, prior?.day ?? 0),
+    prior: prior?.day !== undefined ? round1(valueOfShrunk(prior.day, p)) : null,
   };
 }
 
@@ -377,8 +443,12 @@ export interface ExplainItem {
 
 export interface IndexExplain {
   counts: Counts;
-  /** The news alone: their weighted mean and weight (step 3); `items` are shares and contributions of it. */
-  news: { raw: number; weight: number };
+  /**
+   * The news alone: their weighted mean and weight (step 3); `items` are shares and contributions of it. `shrunk`: the
+   * mean pulled by how few they are (FIX-NEWSSHRINK: the news only, never the markets' reactions) towards `prior`, the
+   * day before's (FIX-CARRY, raw scale; null: neutral).
+   */
+  news: { raw: number; weight: number; shrunk: number; prior: number | null };
   /** With the market's reaction (FD-MARKETMOVE; the news' when it has none). `value`: the index before rounding. */
   total: { raw: number; weight: number; shrunk: number; index: number; value: number; confidence: Confidence };
   breakdown: Record<SourceCategory, SubIndex>;
@@ -394,10 +464,10 @@ export interface IndexExplain {
 }
 
 /** FD-INDEXWHY: `computeIndex` step by step, from the same selection, weighing and cap (the same numbers). */
-export function explainIndex(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null): IndexExplain {
-  const { counts, eligible, news: total, total: mixed, breakdown, market, crypto } = evaluate(allItems, window, asOf, p, pointsAt(tape, asOf, p));
+export function explainIndex(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null, prior: IndexPrior | null = null): IndexExplain {
+  const { counts, eligible, news: total, total: mixed, breakdown, market, crypto } = evaluate(allItems, window, asOf, p, pointsAt(tape, asOf, p), prior);
   const W = total.weight;
-  const shrunk = mixed.weight > 0 ? (mixed.raw * mixed.weight) / (mixed.weight + p.shrinkK) : 0;
+  const shrunk = mixed.shrunk;
   const names = new Map(eligible.map((it) => [it.sourceId, it.sourceName]));
   const sourceWeights = new Map(eligible.map((it) => [it.sourceId, it.sourceWeight]));
   const sourceCount = new Map<string, number>();
@@ -431,8 +501,8 @@ export function explainIndex(allItems: IndexItem[], window: { start: number; end
     .sort((a, b) => b.weight - a.weight || b.publishedAt - a.publishedAt || a.id.localeCompare(b.id));
   return {
     counts,
-    news: { raw: total.raw, weight: W },
-    total: { raw: mixed.raw, weight: mixed.weight, shrunk, index: toIndex(mixed.raw, mixed.weight, p), value: indexValue(mixed.raw, mixed.weight, p), confidence: confidenceFor(mixed.weight) },
+    news: { raw: total.raw, weight: W, shrunk: newsSide(total, p, prior?.day ?? 0), prior: prior?.day ?? null },
+    total: { raw: mixed.raw, weight: mixed.weight, shrunk, index: Math.round(valueOfShrunk(shrunk, p) * 10) / 10, value: valueOfShrunk(shrunk, p), confidence: confidenceFor(mixed.weight) },
     breakdown,
     market,
     crypto,
@@ -446,11 +516,10 @@ export function explainIndex(allItems: IndexItem[], window: { start: number; end
  * FD-WHYPLAIN: how much each of these items moved the index: the index computed again without it (the same selection,
  * weighing, cap, market reaction and pull towards neutral), unrounded. `effect` = the index − `without`.
  */
-export function effects(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, ids: string[], p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null): Map<string, { without: number; effect: number }> {
+export function effects(allItems: IndexItem[], window: { start: number; end: number }, asOf: number, ids: string[], p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null, prior: IndexPrior | null = null): Map<string, { without: number; effect: number }> {
   const points = pointsAt(tape, asOf, p);
   const valueOf = (items: IndexItem[]) => {
-    const t = evaluate(items, window, asOf, p, points, true).total;
-    return indexValue(t.raw, t.weight, p);
+    return valueOfShrunk(evaluate(items, window, asOf, p, points, prior, true).total.shrunk, p);
   };
   const full = valueOf(allItems);
   const out = new Map<string, { without: number; effect: number }>();
@@ -462,15 +531,18 @@ export function effects(allItems: IndexItem[], window: { start: number; end: num
 }
 
 /** Index at the end of each elapsed hour of the window (plus `asOf` for a partial last hour), each with the market's reaction of that hour. */
-export function intradaySeries(items: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null): { t: number; index: number; count: number }[] {
+export function intradaySeries(items: IndexItem[], window: { start: number; end: number }, asOf: number, p: IndexParams = DEFAULT_INDEX_PARAMS, tape: MarketTape | null = null, prior: IndexPrior | null = null): { t: number; index: number; count: number }[] {
   const out: { t: number; index: number; count: number }[] = [];
   const last = Math.min(asOf, window.end);
+  // FIX-MARKETFIRST: the day's start too, where the markets' reactions already put it (FIX-CARRY: and the day before's news).
+  const first = computeIndex(items, window, window.start, p, tape, prior);
+  out.push({ t: window.start, index: first.index, count: 0 });
   for (let t = window.start + 3_600_000; t <= last; t += 3_600_000) {
-    const r = computeIndex(items, window, t, p, tape);
+    const r = computeIndex(items, window, t, p, tape, prior);
     out.push({ t, index: r.index, count: r.counts.positive + r.counts.neutral + r.counts.negative });
   }
-  if (out.length === 0 || (out.at(-1) as { t: number }).t < last) {
-    const r = computeIndex(items, window, last, p, tape);
+  if ((out.at(-1) as { t: number }).t < last) {
+    const r = computeIndex(items, window, last, p, tape, prior);
     out.push({ t: last, index: r.index, count: r.counts.positive + r.counts.neutral + r.counts.negative });
   }
   return out;

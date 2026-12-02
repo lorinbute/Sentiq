@@ -8,7 +8,8 @@ import { DEFAULT_LMA_PARAMS, LMA_TITLE, lmaParamsSchema, type LmaParams } from '
 import type { Study, StudyMemoryEntry } from '../shared/studies.ts';
 import type { HostValue } from '../web/embed.ts';
 import type { HostForm } from '../web/host-form-model.ts';
-import { LMA_GROUPS, lmaLocked, premiumCheck, premiumHostField, SLINGSHOT_GROUPS, type GroupDef } from '../web/chart/premium-form.ts';
+import { LMA_GROUPS, lmaLocked, premiumCheck, premiumHostField, SLINGSHOT_GROUPS, VWAP_IND_GROUPS, VWAP_IND_INTRO, type GroupDef } from '../web/chart/premium-form.ts';
+import { DEFAULT_VWAP_IND_PARAMS, VWAP_IND_TITLE, vwapIndParamsSchema } from '../shared/indicator/vwap-params.ts';
 import { STUDY_MODULES } from '../web/indicators/catalog.ts';
 import { STUDY_META } from '../web/indicators/catalog-meta.ts';
 import { memoryOf, rememberStudy } from '../web/indicators/memory.ts';
@@ -19,7 +20,7 @@ type Status = 'idle' | 'saving' | 'saved' | { error: string };
 
 interface PremiumSession {
   kind: 'premium';
-  settingsKey: 'indicator' | 'lma';
+  settingsKey: 'indicator' | 'lma' | 'vwapInd';
   title: string;
   draft: Record<string, unknown>;
   defaults: Record<string, unknown>;
@@ -46,7 +47,7 @@ const sessions = new Map<number, Session>();
 let nextId = 1;
 
 export type FormArgs =
-  | { op: 'open'; target: string; settings: { indicator?: unknown; lma?: unknown; studies?: Study[] } }
+  | { op: 'open'; target: string; settings: { indicator?: unknown; lma?: unknown; vwapInd?: unknown; studies?: Study[] } }
   | { op: 'set'; id: number; key: string; value: HostValue }
   | { op: 'tab'; id: number; tab: 'inputs' | 'style' }
   | { op: 'defaults'; id: number }
@@ -64,10 +65,10 @@ function describe(s: Session): HostForm | null {
       return `p:${key}`;
     };
     const form: HostForm = {
-      target: s.settingsKey === 'indicator' ? 'slingshot' : 'lma',
+      target: s.settingsKey === 'indicator' ? 'slingshot' : s.settingsKey === 'lma' ? 'lma' : 'devwap',
       title: s.title,
       premium: true,
-      intro: 'Aceleași nume, limite și valori implicite ca în TradingView.',
+      intro: s.settingsKey === 'vwapInd' ? VWAP_IND_INTRO : 'Aceleași nume, limite și valori implicite ca în TradingView.',
       groups: s.groups.map((g) => ({ title: g.title, fields: g.fields.map((f) => premiumHostField(f, s.draft, forced, add)) })),
       invalid: s.invalid,
       error: typeof s.status === 'object' ? s.status.error : null,
@@ -118,6 +119,23 @@ export function formCall(args: FormArgs): { id: number; form: HostForm | null; p
         status: 'idle',
         setters: new Map(),
       };
+    } else if (args.target === 'devwap') {
+      // FD-VWAPIND: [DE] VWAP's form, as Slingshot's.
+      const parsed = vwapIndParamsSchema.safeParse(args.settings.vwapInd ?? {});
+      const defaults = DEFAULT_VWAP_IND_PARAMS as unknown as Record<string, unknown>;
+      s = {
+        id,
+        kind: 'premium',
+        settingsKey: 'vwapInd',
+        title: VWAP_IND_TITLE,
+        draft: parsed.success ? (parsed.data as unknown as Record<string, unknown>) : defaults,
+        defaults,
+        groups: VWAP_IND_GROUPS as unknown as GroupDef<Record<string, unknown>>[],
+        locked: null,
+        invalid: null,
+        status: 'idle',
+        setters: new Map(),
+      };
     } else if (args.target.startsWith('study:')) {
       const uid = args.target.slice(6);
       const study = (args.settings.studies ?? []).find((x) => x.uid === uid);
@@ -154,7 +172,7 @@ export function formCall(args: FormArgs): { id: number; form: HostForm | null; p
     }
     case 'save': {
       if (s.kind === 'premium') {
-        const schema = s.settingsKey === 'indicator' ? slingshotParamsSchema : lmaParamsSchema;
+        const schema = s.settingsKey === 'indicator' ? slingshotParamsSchema : s.settingsKey === 'lma' ? lmaParamsSchema : vwapIndParamsSchema;
         const r = premiumCheck(schema as never, s.draft as SlingshotParams & LmaParams, s.groups as never);
         if (!r.ok) {
           s.invalid = r.invalid;

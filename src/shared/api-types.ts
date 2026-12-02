@@ -28,10 +28,11 @@ export type { ScanResult, ScanRow } from '../server/scanner/scanner.ts';
 export type { AccountView, Portfolio, BalanceRow, PositionRow, OrderRow, FillRow, TradeStats } from '../server/exchange/accounts.ts';
 export type { StatsPeriod } from '../server/exchange/trade-stats.ts';
 export type { HistoryMarket, TradeHistory, TradeHistoryRow } from '../server/exchange/trade-history.ts';
+export type { AllHistoryRow, AllPortfolio } from '../server/exchange/all-accounts.ts';
 export type { SourceRow } from '../server/news/sources.ts';
 export type { JobStatus } from '../server/jobs/scheduler.ts';
 export type { ModelStatus } from '../server/sentiment/local.ts';
-export type { StockQuote, StockSearchHit, MarketStatus, FxEntry, FxQuote } from '../server/market/stocks.ts';
+export type { StockQuote, StockSearchHit, MarketStatus } from '../server/market/stocks.ts';
 export type { StockContext, StockFearGreed, IndexQuote } from '../server/market/stock-context.ts';
 
 export interface WatchItem {
@@ -39,11 +40,8 @@ export interface WatchItem {
   quote: string;
   position: number;
   aliases: string[];
-  /**
-   * FD-SENTIQ §4.1 (rows saved before it are crypto); an index (FD-INDICES) has its id as `coin` ("^SPX"); a forex pair
-   * or a commodity (FD-FXCOMMODITIES) its Twelve Data symbol ("EUR/USD", "XAU/USD").
-   */
-  kind: 'crypto' | 'stock' | 'index' | 'forex' | 'commodity';
+  /** FD-SENTIQ §4.1 (rows saved before it are crypto); an index (FD-INDICES) has its id as `coin` ("^SPX"). */
+  kind: 'crypto' | 'stock' | 'index';
   /** Company or index name; exchange (stocks only). */
   name: string | null;
   exchange: string | null;
@@ -123,6 +121,14 @@ export interface SummaryState {
   summary: import('../server/summary/service.ts').StoredSummary | null;
   hasKey: boolean;
   /** The user's provider and model (a server from before FD-AIKEYS sends none). */
+  ai?: { provider: import('./ai.ts').AiProvider; model: string };
+  retryAt: number | null;
+}
+
+/** FD-AIADVICE: GET / POST /api/advice. */
+export interface AdviceState {
+  advice: import('../server/advice/service.ts').StoredAdvice | null;
+  hasKey: boolean;
   ai?: { provider: import('./ai.ts').AiProvider; model: string };
   retryAt: number | null;
 }

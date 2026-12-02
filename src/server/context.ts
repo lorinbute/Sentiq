@@ -16,12 +16,15 @@ import { Db } from './db/database.ts';
 import type { Logger } from './log.ts';
 import { MarketData } from './market/market.ts';
 import { MarketSource } from './market/source.ts';
+import { cryptoWatch, watchedCoins } from './watchlists/crypto.ts';
 import { StockData } from './market/stocks.ts';
+import { YahooStream } from './market/yahoo-stream.ts';
 import { CoinRegistry } from './news/coin-registry.ts';
 import { IndexMembersService } from './news/index-members.ts';
 import { stockScopeFor } from './news/stock-scope.ts';
 import { seedSources, syncStockSources } from './news/sources.ts';
 import { Scheduler } from './jobs/scheduler.ts';
+import { BOTS_JOB } from './jobs/register.ts';
 import { Scanner } from './scanner/scanner.ts';
 import { BotEngine } from './bots/engine.ts';
 import { BotService } from './bots/service.ts';
@@ -38,6 +41,8 @@ import { Sessions } from './auth/sessions.ts';
 import { Throttle } from './auth/throttle.ts';
 import { UserService } from './auth/users.ts';
 import { PaperService } from './paper/service.ts';
+import { buildAdviceContext } from './advice/context.ts';
+import { AdviceService } from './advice/service.ts';
 import { Apns, apnsConfig } from './push/apns.ts';
 import { PushService } from './push/service.ts';
 
@@ -76,6 +81,8 @@ export interface AppContext {
   economy: EconomyService;
   /** FD-SUMMARY. */
   summary: SummaryService;
+  /** FD-AIADVICE: the AI's view of a trade on the chart's symbol. */
+  advice: AdviceService;
   /** FD-USERS. */
   users: UserService;
   sessions: Sessions;
@@ -193,18 +200,32 @@ export async function createContext(config: AppConfig, log: Logger, overrides: C
   const economy = new EconomyService(db, log);
   const market = overrides.market ?? new MarketData({ proxy, retryDelaysMs: overrides.retryDelaysMs });
   // FD-TDKEYS: each user's Twelve Data key.
-  const stocks = overrides.stocks ?? new StockData({ db, key: (userId) => settings.getTwelveDataKey(userId) });
-  // FD-MARKETMOVE: the S&P 500 and the Nasdaq 100 (CNBC, then Cboe / Nasdaq), BTC and ETH, for the markets' reactions in the index.
+  // FD-YAHOOLIVE: the charts' prices every second (Yahoo's stream; never opened by the tests).
+  const stocks = overrides.stocks ?? new StockData({ db, key: (userId) => settings.getTwelveDataKey(userId), yahoo: process.env.VITEST ? null : new YahooStream() });
+  // FD-MARKETMOVE: the S&P 500 and the Nasdaq 100 (CNBC, then Cboe / Nasdaq), and the coins (FIX-CRYPTOMOVE: BTC, ETH and
+  // the users' watch-list coins), for the markets' reactions in the index.
   const moves = new MarketMoves({
     history: (id) => stocks.indices.history(id),
     intraday: (id, tf, count) => stocks.indices.intraday(id, tf, count),
     quote: (id) => stocks.indices.quote(id),
-    // BTC and ETH from the admin's default exchange (FD-MARKETMOVE, crypto).
+    // From the admin's default exchange (FD-MARKETMOVE, crypto).
     crypto: async (symbol, tf, count) => (await market.candles((await settings.get()).marketData.exchange, symbol, tf, count)).candles,
+    cryptoCoins: () => watchedCoins(db),
+    listed: async (symbol) => market.lists((await settings.get()).marketData.exchange, symbol),
+    // FIX-EXTSCORE: SPY and QQQ outside the session (CNBC: their pre-market and after-hours bars, their live price).
+    extended: async (etf, fromDay) => ({ bars: await stocks.extendedBars(etf, fromDay), quote: await stocks.quote(etf, 20_000).catch(() => null) }),
     now: Date.now,
   });
-  // FD-INDEXNEWS: a user's own index also when only their stock news are limited to indices.
-  const daily = new DailySentimentService(db, settings, ai, (userId) => stockScopeFor(db, settings, userId), overrides.marketTape === undefined ? () => moves.tape() : overrides.marketTape);
+  // FD-INDEXNEWS: a user's own index also when only their stock news are limited to indices; FIX-CRYPTOMOVE: or their
+  // watch lists have other coins than BTC and ETH.
+  const daily = new DailySentimentService(
+    db,
+    settings,
+    ai,
+    (userId) => stockScopeFor(db, settings, userId),
+    overrides.marketTape === undefined ? () => moves.tape() : overrides.marketTape,
+    (userId) => cryptoWatch(db, userId),
+  );
   const marketSource = new MarketSource(db, settings, market);
   const scanner = new Scanner(db, settings, market, log, stocks, marketSource, present);
   const accounts = new AccountsService(db, box, log, overrides.clientFactory ?? defaultClientFactory(proxy), { retryDelaysMs: overrides.retryDelaysMs, brokerFactory: overrides.brokerFactory });
@@ -223,7 +244,15 @@ export async function createContext(config: AppConfig, log: Logger, overrides: C
   const push = new PushService({ db, log, apns, accounts });
   const botEngine = new BotEngine({ db, log, settings, market, stocks, source: marketSource, daily, calendar, ai, trading, accounts, ran: (row, events, trades) => push.botRan(row, events, trades) });
   const bots = new BotService(db, botEngine);
+  // FD-CLOSEALL: what „Închide tot” closed goes to the account's bots at once, and they look now.
+  trading.onClosed = async (userId, accountId, closed) => {
+    if (await bots.closedOutside(userId, accountId, closed)) scheduler.nudge(BOTS_JOB, 0);
+  };
+  // FIX-ETOROOPENORDERS: a bot's opening cancelled from Sentiq leaves the bot at its next look, in a few seconds (eToro
+  // confirms a cancel a moment after it accepts it).
+  trading.onCancelled = () => scheduler.nudge(BOTS_JOB, 5_000);
   const summary = new SummaryService({ db, ai, log, build: (userId, now) => buildDayContext({ db, settings, daily, calendar, economy, scanner }, userId, now) });
+  const advice = new AdviceService({ db, ai, log, build: (userId, req, now) => buildAdviceContext({ settings, stocks, market, marketSource, daily, calendar, trading, paper, freeMoney: accounts.freeMoney, portfolio: (id) => accounts.portfolio(id), log }, userId, req, now) });
   const sessions = new Sessions(db);
   const passkeys = new PasskeyService(db, users);
   const mailer = new Mailer(() => settings.getResend(), log);
@@ -248,6 +277,7 @@ export async function createContext(config: AppConfig, log: Logger, overrides: C
     calendar,
     economy,
     summary,
+    advice,
     market,
     marketSource,
     stocks,

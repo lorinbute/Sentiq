@@ -1,10 +1,9 @@
 // Trading bots (FD-BOT, TD-BOT §2): their settings (the same rules on the page and on the server), the plans the form and
 // the engine both compute (a grid's lines and quantity, a DCA's orders), and what the API returns.
 import { z } from 'zod';
-import { fxKindOf, isUsdFx } from './fx.ts';
 import { TIMEFRAMES, type Timeframe } from './time.ts';
 
-export const BOT_STRATEGIES = ['grid', 'dca', 'premium'] as const;
+export const BOT_STRATEGIES = ['grid', 'dca', 'premium', 'vwap'] as const;
 export type BotStrategy = (typeof BOT_STRATEGIES)[number];
 export type BotExec = 'paper' | 'real';
 export type BotMarket = 'spot' | 'futures' | 'stock';
@@ -13,7 +12,9 @@ export const BOT_STATUSES = ['scheduled', 'running', 'paused', 'problem', 'endin
 export type BotStatus = (typeof BOT_STATUSES)[number];
 export type BotEndAction = 'close' | 'finish' | 'leave';
 export type BotSide = 'long' | 'short';
-export type BotTradeReason = 'tp' | 'sl' | 'tp_signal' | 'flip' | 'opposite' | 'grid' | 'end' | 'stop' | 'liquidation' | 'external' | 'loss_limit' | 'grid_stop' | 'edit';
+/** FD-BOTBREAKEVEN: `breakeven`, the stop moved to the entry once the price went the chosen percent in the trade's favour. */
+/** FD-VWAPBOT: `vwap`, a close back across VWAP; `reversal`, two candles the other way after the band; `session`, its end. */
+export type BotTradeReason = 'tp' | 'sl' | 'tp_signal' | 'flip' | 'opposite' | 'grid' | 'end' | 'stop' | 'liquidation' | 'external' | 'loss_limit' | 'grid_stop' | 'edit' | 'breakeven' | 'vwap' | 'reversal' | 'session';
 /** FD-BOTEDIT §3: what becomes of the positions the new settings cannot keep (they finish with the old ones, or close now). */
 export type PositionsMode = 'finish' | 'close';
 export type BotEventKind = 'start' | 'signal' | 'skip' | 'enter' | 'exit' | 'order' | 'problem' | 'info' | 'end';
@@ -31,14 +32,14 @@ export const MAX_ACTIVE_BOTS = 10;
 export const MAX_BOT_SYMBOLS = 20;
 /** The trades a bot holds at once (the user: „numărul de tranzacții poate să rămână maxim 10”). */
 export const MAX_BOT_OPEN = 10;
-/** How often the engine looks (FD-BOT §8). */
-export const BOT_TICK_MS = 30_000;
+/** How often the engine looks (FD-BOT §8; FIX-BOT5S, the user: „o dată la 5 secunde”). */
+export const BOT_TICK_MS = 5_000;
 /** The maintenance margin taken for the liquidation distance (FD-BOT §6). */
 export const MAINT_MARGIN = 0.005;
 /** The SL must sit within this share of the liquidation distance (FD-BOT §6). */
 export const LIQ_SAFETY = 0.8;
 
-export const STRATEGY_RO: Record<BotStrategy, string> = { grid: 'Grid', dca: 'DCA', premium: 'Slingshot' };
+export const STRATEGY_RO: Record<BotStrategy, string> = { grid: 'Grid', dca: 'DCA', premium: 'Slingshot', vwap: 'VWAP' };
 export const STATUS_RO: Record<BotStatus, string> = { scheduled: 'Programat', running: 'Rulează', paused: 'Pauză', problem: 'Problemă', ending: 'Se încheie', ended: 'Încheiat' };
 export const END_ACTION_RO: Record<BotEndAction, string> = { close: 'Închide pozițiile', finish: 'Termină tranzacțiile deschise', leave: 'Lasă pozițiile deschise' };
 export const TRADE_REASON_RO: Record<BotTradeReason, string> = {
@@ -55,12 +56,24 @@ export const TRADE_REASON_RO: Record<BotTradeReason, string> = {
   loss_limit: 'pierderea maximă',
   grid_stop: 'oprește sub / peste',
   edit: 'setări noi',
+  breakeven: 'la intrare',
+  vwap: 'înapoi la VWAP',
+  reversal: '2 lumânări opuse',
+  session: 'sfârșitul sesiunii',
 };
 
 export const WEIGHT_KEYS = ['day', 'area', 'general', 'symbol', 'slingshot'] as const;
 export type WeightKey = (typeof WEIGHT_KEYS)[number];
-export const WEIGHT_RO: Record<WeightKey, string> = { day: 'Scorul zilei', area: 'Aria', general: 'Sentimentul general', symbol: 'Știrile simbolului', slingshot: 'Slingshot' };
+/** FD-VWAPBOT: a VWAP bot's parts: the same four, then VWAP's slope in place of Slingshot's structure. */
+export const VWAP_WEIGHT_KEYS = ['day', 'area', 'general', 'symbol', 'vwap'] as const;
+export type VwapWeightKey = (typeof VWAP_WEIGHT_KEYS)[number];
+/** A part of a bot's market score: Slingshot's five or VWAP's. */
+export type ScoreKey = WeightKey | VwapWeightKey;
+export const WEIGHT_RO: Record<ScoreKey, string> = { day: 'Scorul zilei', area: 'Aria', general: 'Sentimentul general', symbol: 'Știrile simbolului', slingshot: 'Slingshot', vwap: 'Panta VWAP' };
 export const DEFAULT_WEIGHTS: Record<WeightKey, number> = { day: 20, area: 30, general: 15, symbol: 15, slingshot: 20 };
+export const DEFAULT_VWAP_WEIGHTS: Record<VwapWeightKey, number> = { day: 20, area: 30, general: 15, symbol: 15, vwap: 20 };
+/** FD-VWAPBOT: the timeframes of a VWAP bot (the session's VWAP has one candle a day on 1d). */
+export const VWAP_BOT_TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h'] as const;
 
 const number = (label: string, min: number, max: number) =>
   z
@@ -163,9 +176,20 @@ export const premiumSchema = z.preprocess(
     exitOnTpSignal: z.boolean(),
     exitOnFlip: z.boolean(),
     exitOnOpposite: z.boolean(),
+    /**
+     * FD-BOTBREAKEVEN (the user: „dacă prețul atinge prețul de intrare, să iasă din trade”): once the price has gone
+     * `exitAtEntryPct` (of the price, from the entry) in the trade's favour, its stop loss moves to the entry. Absent in
+     * the bots saved before it: off.
+     */
+    exitAtEntry: z.boolean().default(false),
+    exitAtEntryPct: number('Profitul după care iese la intrare', 0.1, 50).default(0.5),
     /** FD-BOTDIR: on the market's score, a long enters from this up, a short from `shortMax` down. */
     longMin: whole('Scorul minim pentru long', 0, 100),
     shortMax: whole('Scorul maxim pentru short', 0, 100),
+    /**
+     * FIX-AREASCORE („Aria trebuie să fie de acord”): on, the market's score with `longMin` / `shortMax` (and `weights`)
+     * decides; off, the bot uses no score at all.
+     */
     areaVeto: z.boolean(),
     newsWindowMin: whole('Minutele dinaintea știrilor economice importante', 0, 720),
     weights: z
@@ -185,6 +209,48 @@ export const premiumSchema = z.preprocess(
   .strict(),
 );
 export type PremiumConfig = z.infer<typeof premiumSchema>;
+
+/**
+ * FD-VWAPBOT (2 Dec 2026): the VWAP bot's settings. The risk fields are Slingshot's, with the same names (the engine's
+ * checks, sizing and AI read both); its own: `levels` (VWAP: the stop at the opposite band, the take profit at the band
+ * its way, moved with every candle; or the user's percents), `afterBand` (no take profit: once the price reached the
+ * band, out at two candles the other way) and `dayTrend` (a LONG only above yesterday's close, a SHORT only below it).
+ */
+export const vwapSchema = z
+  .object({
+    direction: z.enum(['long', 'short', 'both']),
+    maxPerTrade: positive('Suma maximă pe tranzacție'),
+    levels: z.enum(['vwap', 'percent']),
+    slPct: number('Stop loss-ul', 0.1, 50),
+    tpPct: number('Take profit-ul', 0.1, 500),
+    afterBand: z.boolean(),
+    dayTrend: z.boolean(),
+    exitAtEntry: z.boolean(),
+    exitAtEntryPct: number('Profitul după care iese la intrare', 0.1, 50),
+    longMin: whole('Scorul minim pentru long', 0, 100),
+    shortMax: whole('Scorul maxim pentru short', 0, 100),
+    areaVeto: z.boolean(),
+    newsWindowMin: whole('Minutele dinaintea știrilor economice importante', 0, 720),
+    weights: z
+      .object({
+        day: whole('Ponderea scorului zilei', 0, 100),
+        area: whole('Ponderea ariei', 0, 100),
+        general: whole('Ponderea sentimentului general', 0, 100),
+        symbol: whole('Ponderea știrilor simbolului', 0, 100),
+        vwap: whole('Ponderea pantei VWAP', 0, 100),
+      })
+      .strict(),
+    ai: z.enum(['off', 'confirm']),
+    aiFallback: z.enum(['skip', 'rules']),
+    maxOpen: whole('Tranzacțiile deschise odată', 1, MAX_BOT_OPEN),
+    cooldownMin: whole('Pauza după o pierdere', 0, 10_080),
+  })
+  .strict();
+export type VwapConfig = z.infer<typeof vwapSchema>;
+/** FD-VWAPBOT: the levels, as the form and the summary say them. */
+export const VWAP_LEVELS_RO: Record<VwapConfig['levels'], string> = { vwap: 'VWAP', percent: 'Risc / câștig' };
+/** The strategies that trade signals on several symbols with the same risk settings (Slingshot, VWAP). */
+export const signalStrategy = (s: BotStrategy): s is 'premium' | 'vwap' => s === 'premium' || s === 'vwap';
 /** FIX-BOTSHORTS: the entry, as the form and the summary say it. */
 export const ENTRY_RO: Record<PremiumConfig['entry'], string> = { setup: 'La setup', signal: 'La confirmare' };
 
@@ -223,30 +289,26 @@ export const LEVERAGE_FUTURES = 'Levierul se aplică pe futures, la eToro și pe
 export const MARGIN_FUTURES = 'Marja se alege doar pe futures (pe spot și pe acțiuni, doar pe un profil Paper Trading).';
 
 /** The side a bot's settings may open short on (FD-BOT §3–§6): a grid not only long, a short DCA, a Slingshot not only long. */
-export const wantsShort = (b: { strategy: BotStrategy; grid?: GridConfig; dca?: DcaConfig; premium?: PremiumConfig }): boolean =>
-  b.strategy === 'grid' ? b.grid?.direction !== 'long' : b.strategy === 'dca' ? b.dca?.direction === 'short' : b.premium?.direction !== 'long';
+export const wantsShort = (b: { strategy: BotStrategy; grid?: GridConfig; dca?: DcaConfig; premium?: PremiumConfig; vwap?: VwapConfig }): boolean =>
+  b.strategy === 'grid' ? b.grid?.direction !== 'long' : b.strategy === 'dca' ? b.dca?.direction === 'short' : b.strategy === 'vwap' ? b.vwap?.direction !== 'long' : b.premium?.direction !== 'long';
 
 /**
  * The rules across fields (FD-BOT §3–§6), shared by the form and the server. FIX-PAPERLEV: the leverage, the margin and a
  * short on spot depend on the account (a Paper Trading profile allows them everywhere): the server's check says them.
  */
-function checkBot(b: BotInputBase & { grid?: GridConfig; dca?: DcaConfig; premium?: PremiumConfig }, ctx: z.RefinementCtx): void {
+function checkBot(b: BotInputBase & { grid?: GridConfig; dca?: DcaConfig; premium?: PremiumConfig; vwap?: VwapConfig }, ctx: z.RefinementCtx): void {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
   const area = areaOf(b.market);
   const seen = new Set<string>();
   b.symbols.forEach((s, i) => {
-    // FD-FXCOMMODITIES: on the stocks market also a forex pair or a commodity, in USD only (the bot's sums are in USD).
-    const fx = area === 'stocks' && fxKindOf(s) !== null;
-    if (fx && !isUsdFx(s)) fail(['symbols', i], `„${s}” nu e cotat în USD: boții tranzacționează forex și mărfuri doar în USD (EUR/USD, XAU/USD)`);
-    else if (!fx && (area === 'stocks' ? !STOCK_TICKER_RE.test(s) : !CRYPTO_PAIR_RE.test(s)))
-      fail(['symbols', i], area === 'stocks' ? `„${s}” nu e simbolul unei acțiuni (AAPL) sau al unei perechi forex / mărfi în USD (EUR/USD)` : `„${s}” nu e o pereche crypto (BTC/USDT)`);
+    if (area === 'stocks' ? !STOCK_TICKER_RE.test(s) : !CRYPTO_PAIR_RE.test(s)) fail(['symbols', i], area === 'stocks' ? `„${s}” nu e simbolul unei acțiuni (AAPL)` : `„${s}” nu e o pereche crypto (BTC/USDT)`);
     if (seen.has(s)) fail(['symbols', i], `„${s}” apare de două ori`);
     seen.add(s);
   });
   if (b.exec === 'real' && b.accountId === null) fail(['accountId'], 'Alege contul în care tranzacționează botul.');
   if (b.exec === 'paper' && b.accountId !== null) fail(['accountId'], 'Simularea nu folosește un cont.');
   if (b.startsAt !== null && b.endsAt !== null && b.endsAt <= b.startsAt) fail(['endsAt'], 'Sfârșitul trebuie să fie după început.');
-  if (b.strategy !== 'premium' && b.symbols.length !== 1) fail(['symbols'], `Un bot ${STRATEGY_RO[b.strategy]} are un singur simbol.`);
+  if (!signalStrategy(b.strategy) && b.symbols.length !== 1) fail(['symbols'], `Un bot ${STRATEGY_RO[b.strategy]} are un singur simbol.`);
   if (b.strategy === 'grid' && b.grid) {
     const g = b.grid;
     if (b.endAction === 'finish') fail(['endAction'], 'O grilă nu are tranzacții de terminat: alege „Închide pozițiile” sau „Lasă pozițiile deschise”.');
@@ -271,7 +333,17 @@ function checkBot(b: BotInputBase & { grid?: GridConfig; dca?: DcaConfig; premiu
     const p = b.premium;
     const r = p.tpPct / p.slPct;
     if (p.levels === 'percent' && !(r >= 0.5 - 1e-9 && r <= 10 + 1e-9)) fail(['premium', 'tpPct'], `Raportul risc : câștig ${rrText(p.slPct, p.tpPct)} iese din limite: take profit-ul e între jumătate și de 10 ori distanța stop loss-ului (de la 2:1 la 1:10).`);
+    // FD-BOTBREAKEVEN: a threshold at or past the take profit never comes (the take profit closes the trade first).
+    if (p.exitAtEntry && p.levels === 'percent' && p.exitAtEntryPct >= p.tpPct - 1e-9) fail(['premium', 'exitAtEntryPct'], `Profitul după care iese la intrare (${fmtPctPlain(p.exitAtEntryPct)}) trebuie să fie sub take profit (${fmtPctPlain(p.tpPct)}): altfel take profit-ul închide tranzacția înainte.`);
     if (WEIGHT_KEYS.every((k) => p.weights[k] === 0)) fail(['premium', 'weights'], 'Cel puțin o pondere a scorului trebuie să fie peste zero.');
+  }
+  if (b.strategy === 'vwap' && b.vwap) {
+    const p = b.vwap;
+    if (!(VWAP_BOT_TFS as readonly string[]).includes(b.tf)) fail(['tf'], 'VWAP-ul de sesiune: alege un timeframe de cel mult 4h (pe 1d are o singură lumânare pe zi).');
+    const r = p.tpPct / p.slPct;
+    if (p.levels === 'percent' && !p.afterBand && !(r >= 0.5 - 1e-9 && r <= 10 + 1e-9)) fail(['vwap', 'tpPct'], `Raportul risc : câștig ${rrText(p.slPct, p.tpPct)} iese din limite: take profit-ul e între jumătate și de 10 ori distanța stop loss-ului (de la 2:1 la 1:10).`);
+    if (p.exitAtEntry && p.levels === 'percent' && !p.afterBand && p.exitAtEntryPct >= p.tpPct - 1e-9) fail(['vwap', 'exitAtEntryPct'], `Profitul după care iese la intrare (${fmtPctPlain(p.exitAtEntryPct)}) trebuie să fie sub take profit (${fmtPctPlain(p.tpPct)}): altfel take profit-ul închide tranzacția înainte.`);
+    if (VWAP_WEIGHT_KEYS.every((k) => p.weights[k] === 0)) fail(['vwap', 'weights'], 'Cel puțin o pondere a scorului trebuie să fie peste zero.');
   }
 }
 
@@ -282,6 +354,7 @@ export const botInputSchema = z
     z.object({ strategy: z.literal('grid'), ...common, grid: gridSchema }).strict(),
     z.object({ strategy: z.literal('dca'), ...common, dca: dcaSchema }).strict(),
     z.object({ strategy: z.literal('premium'), ...common, premium: premiumSchema }).strict(),
+    z.object({ strategy: z.literal('vwap'), ...common, vwap: vwapSchema }).strict(),
   ])
   .superRefine(checkBot);
 export type BotInput = z.infer<typeof botInputSchema>;
@@ -332,7 +405,7 @@ export function transitionOf(basis: BotInput, next: BotInput): string[] {
   if (basis.exec !== next.exec) out.push(`execuția: ${basis.exec === 'paper' ? 'Simulare → Real' : 'Real → Simulare'}`);
   else if (basis.accountId !== next.accountId) out.push('contul');
   if (basis.market !== next.market) out.push(`piața: ${MARKET_RO[basis.market]} → ${MARKET_RO[next.market]}`);
-  if (basis.strategy !== 'premium' && basis.symbols[0] !== next.symbols[0]) out.push(`simbolul: ${basis.symbols[0] ?? ''} → ${next.symbols[0] ?? ''}`);
+  if (!signalStrategy(basis.strategy) && basis.symbols[0] !== next.symbols[0]) out.push(`simbolul: ${basis.symbols[0] ?? ''} → ${next.symbols[0] ?? ''}`);
   // FIX-BOTMARGIN: a grid's positions all hold its margin; another one makes the grid again.
   const margin = basis.market === 'futures' && next.market === 'futures' && basis.marginMode !== next.marginMode;
   if (basis.strategy === 'grid' && next.strategy === 'grid' && (GRID_REBUILD.some((k) => basis.grid[k] !== next.grid[k]) || basis.maxAmount !== next.maxAmount || basis.leverage !== next.leverage || margin))
@@ -491,6 +564,17 @@ export const perpetualOf = (pair: string): string => {
   return pair.includes(':') ? pair : `${pair}:${quote}`;
 };
 
+/**
+ * FD-CLOSEALL: a bot's symbol (the chart's: BTC/USDT, SPCX, EUR/USD) and an account's position (BTC/USDT:USDT, SPCX/USD,
+ * EURUSD/USD) are one instrument: a coin by its pair, a share by its ticker (a pair at eToro also compact).
+ */
+export function sameInstrument(botSymbol: string, accountSymbol: string, area: string): boolean {
+  const pair = (s: string) => (s.split(':')[0] ?? s).toUpperCase();
+  const base = (s: string) => pair(s).split('/')[0] ?? s;
+  const mine = pair(botSymbol);
+  return area === 'stocks' ? base(accountSymbol) === base(mine) || base(accountSymbol) === mine.replace('/', '') : pair(accountSymbol) === mine;
+}
+
 /** The quote a bot counts in: a pair's (USDT), or USD for shares. */
 export const botCurrency = (market: BotMarket, symbols: string[]): string => (market === 'stock' ? 'USD' : (symbols[0]?.split('/')[1] ?? 'USDT'));
 
@@ -593,7 +677,8 @@ export interface BotTradeRow {
 }
 
 export interface ScorePart {
-  key: WeightKey;
+  /** FD-VWAPBOT: `vwap`, VWAP's slope (+1 rising, −1 falling, 0 flat or at the session's start), a VWAP bot's part. */
+  key: ScoreKey;
   /**
    * What was read: an index (0–100), or for Slingshot the last break of the market structure (+1 up, −1 down, 0 none;
    * before FD-BOTDIR +1 with the trade, −1 against); null when there was no data.
@@ -637,6 +722,13 @@ export interface BotEventDetail {
   /** FIX-BOTBUDGET: the amount an entry took from the budget (its margin). */
   margin?: number;
   pnl?: number;
+  /**
+   * FIX-PUSHREAL (the user: „notificare: long AMD 300,00 USD… valoarea e 21,61”): an entry on eToro, whose real units
+   * are known only once eToro shows the position: no notification for it then (`opened` brings it).
+   */
+  confirm?: boolean;
+  /** FIX-PUSHREAL: the position eToro really opened (its units, price and sum): its notification. */
+  opened?: boolean;
 }
 
 export interface BotEventRow {

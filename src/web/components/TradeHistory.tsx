@@ -1,12 +1,14 @@
 // FD-TRADES: „Istoric tranzacții”: a row per trade of the account (a position from its entry to its exit), the bots'
 // with their SL / TP, the platform's not made by a bot; the trades closed in the page's period, and the bots' open ones.
-import { useState } from 'react';
+// FD-TRADEDETAIL: a row opens the trade: its result before and after the fees, the fees, the funding, its details.
+import { useState, type KeyboardEvent } from 'react';
 import { clsx } from 'clsx';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { History } from 'lucide-react';
-import type { AccountView, HistoryMarket, StatsPeriod, TradeHistory, TradeHistoryRow } from '../../shared/api-types.ts';
+import type { AccountView, AllHistoryRow, HistoryMarket, StatsPeriod, TradeHistory, TradeHistoryRow } from '../../shared/api-types.ts';
 import { providerById } from '../../shared/providers.ts';
+import { tradeBreakdown } from '../../shared/trade-detail.ts';
 import { api, ApiError, qs } from '../api.ts';
 import { isFxRate } from '../../shared/fx.ts';
 import { amountIn, autoDigits, fmtDateTime, fmtNum, fmtPrice, fmtWeekday } from '../format.ts';
@@ -14,7 +16,9 @@ import { useTz } from '../hooks.ts';
 import { codeRo, SHOW_RAW, tradesRo } from './account-text.ts';
 import { Pnl } from './bots/bot-ui.tsx';
 import { CoinLogo } from './icons.tsx';
-import { ErrorNote, Loading, Panel } from './ui.tsx';
+import { ErrorNote, Loading, Panel, Warning } from './ui.tsx';
+import { Modal } from './Modal.tsx';
+import { ProviderLogo } from './ProviderLogo.tsx';
 
 export const historyKey = (id: number, period: StatsPeriod) => ['portfolio-history', id, period] as const;
 export const historyUrl = (id: number, period: StatsPeriod, force = false) => `/api/portfolio/${id}/history${qs({ period, force: force ? '1' : undefined })}`;
@@ -100,7 +104,7 @@ function rowView(r: TradeHistoryRow, stocks: boolean) {
     </>
   );
   const symbol = to ? (
-    <Link to={to} className="flex w-fit items-center gap-2 font-semibold whitespace-nowrap text-text">
+    <Link to={to} className="flex w-fit items-center gap-2 font-semibold whitespace-nowrap text-text" onClick={(e) => e.stopPropagation()}>
       {name}
     </Link>
   ) : (
@@ -144,16 +148,56 @@ function SizeOrAmount({ r, stocks }: { r: TradeHistoryRow; stocks: boolean }) {
   );
 }
 
-export function HistoryTable({ rows, account, tz }: { rows: TradeHistoryRow[]; account: Pick<AccountView, 'kind'>; tz: string }) {
-  const stocks = account.kind === 'stocks';
+/** FD-TRADESALL: „Toate”'s rows each have their account (its kind decides the row's amount, its name shows). */
+export type AccountOf = (r: TradeHistoryRow) => AccountView | undefined;
+
+/** FD-TRADESALL: a row's account: its platform's small logo and its name. */
+function RowAccount({ account }: { account: AccountView | undefined }) {
+  if (!account) return <span className="text-muted">—</span>;
+  return (
+    <span className="inline-flex max-w-[20ch] items-center gap-1.5 text-muted" title={account.label}>
+      <ProviderLogo id={account.exchange} size={14} />
+      <span className="truncate">{account.label}</span>
+    </span>
+  );
+}
+
+/** The amount column's name: a share's „Mărime”, a coin's „Sumă”; both when „Toate” lists both. */
+function amountHead(rows: TradeHistoryRow[], isStock: (r: TradeHistoryRow) => boolean, single: boolean | null): string {
+  if (single !== null) return single ? 'Mărime' : 'Sumă';
+  const shares = rows.filter(isStock).length;
+  return shares === 0 ? 'Sumă' : shares === rows.length ? 'Mărime' : 'Sumă / mărime';
+}
+
+/** FD-TRADEDETAIL: a row that opens its trade on a click, Enter or Space (the symbol's link still opens the chart). */
+const opener = (r: TradeHistoryRow, onOpen?: (r: TradeHistoryRow) => void) =>
+  onOpen
+    ? {
+        onClick: () => onOpen(r),
+        onKeyDown: (e: KeyboardEvent) => {
+          if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+          e.preventDefault();
+          onOpen(r);
+        },
+        tabIndex: 0,
+        // A table row keeps its cells for a screen reader (no button role); it says what it opens.
+        'aria-haspopup': 'dialog' as const,
+        title: 'Detaliile tranzacției',
+        className: 'cursor-pointer hover:bg-white/[0.03] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
+      }
+    : {};
+
+export function HistoryTable({ rows, account, tz, accountOf, onOpen }: { rows: TradeHistoryRow[]; account?: Pick<AccountView, 'kind'>; tz: string; accountOf?: AccountOf; onOpen?: (r: TradeHistoryRow) => void }) {
+  const isStock = (r: TradeHistoryRow) => (accountOf ? accountOf(r)?.kind : account?.kind) === 'stocks';
   return (
     <table className="table">
       <thead>
         <tr>
           <th>Simbol</th>
+          {accountOf && <th>Cont</th>}
           <th>Piață</th>
           <th>Direcție</th>
-          <th className="text-right">{stocks ? 'Mărime' : 'Sumă'}</th>
+          <th className="text-right">{amountHead(rows, isStock, accountOf ? null : account?.kind === 'stocks')}</th>
           <th className="text-right">Intrare</th>
           <th className="text-right">SL</th>
           <th className="text-right">TP</th>
@@ -165,15 +209,21 @@ export function HistoryTable({ rows, account, tz }: { rows: TradeHistoryRow[]; a
       </thead>
       <tbody>
         {rows.map((r) => {
+          const stocks = isStock(r);
           const v = rowView(r, stocks);
           return (
-            <tr key={r.key}>
+            <tr key={r.key} {...opener(r, onOpen)}>
               <td>
                 {v.symbol}
                 <div className="mt-0.5 max-w-[24ch] truncate text-[11.5px] text-faint" title={v.sourceTitle}>
                   {v.source}
                 </div>
               </td>
+              {accountOf && (
+                <td className="text-[12.5px] whitespace-nowrap">
+                  <RowAccount account={accountOf(r)} />
+                </td>
+              )}
               <td className="whitespace-nowrap text-muted" title={v.journal('leverage')}>
                 {marketText(r)}
               </td>
@@ -217,14 +267,14 @@ function Cell({ label, children, end }: { label: string; children: React.ReactNo
  * On a phone (under 640 px), a card per trade instead of the table's eleven columns: the same values, none of them off
  * to the side.
  */
-export function HistoryCards({ rows, account, tz }: { rows: TradeHistoryRow[]; account: Pick<AccountView, 'kind'>; tz: string }) {
-  const stocks = account.kind === 'stocks';
+export function HistoryCards({ rows, account, tz, accountOf, onOpen }: { rows: TradeHistoryRow[]; account?: Pick<AccountView, 'kind'>; tz: string; accountOf?: AccountOf; onOpen?: (r: TradeHistoryRow) => void }) {
   return (
     <ul className="rows border-t border-line">
       {rows.map((r) => {
+        const stocks = (accountOf ? accountOf(r)?.kind : account?.kind) === 'stocks';
         const v = rowView(r, stocks);
         return (
-          <li key={r.key} className="px-5 py-3">
+          <li key={r.key} {...opener(r, onOpen)} className={clsx('px-5 py-3', opener(r, onOpen).className)}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 {v.symbol}
@@ -235,6 +285,12 @@ export function HistoryCards({ rows, account, tz }: { rows: TradeHistoryRow[]; a
                     · {marketText(r)}
                   </span>
                 </div>
+                {/* FD-TRADESALL: the row's account under its line. */}
+                {accountOf && (
+                  <div className="mt-1 text-[12px]">
+                    <RowAccount account={accountOf(r)} />
+                  </div>
+                )}
               </div>
               <div className="shrink-0 text-right">
                 <Pnl value={r.pnl} currency={r.currency} />
@@ -313,6 +369,7 @@ export function TradeHistoryPanel({ account, period }: { account: AccountView; p
 
 function HistoryBody({ h, account, period, tz }: { h: TradeHistory; account: AccountView; period: StatsPeriod; tz: string }) {
   const [shown, setShown] = useState(HISTORY_PAGE);
+  const [open, setOpen] = useState<TradeHistoryRow | null>(null);
   const notes = historyNotes(h, account);
   const more = h.rows.length - shown;
   return (
@@ -329,10 +386,10 @@ function HistoryBody({ h, account, period, tz }: { h: TradeHistory; account: Acc
       ) : (
         <>
           <div className="table-wrap hidden sm:block">
-            <HistoryTable rows={h.rows.slice(0, shown)} account={account} tz={tz} />
+            <HistoryTable rows={h.rows.slice(0, shown)} account={account} tz={tz} onOpen={setOpen} />
           </div>
           <div className="table-wrap sm:hidden">
-            <HistoryCards rows={h.rows.slice(0, shown)} account={account} tz={tz} />
+            <HistoryCards rows={h.rows.slice(0, shown)} account={account} tz={tz} onOpen={setOpen} />
           </div>
         </>
       )}
@@ -345,6 +402,231 @@ function HistoryBody({ h, account, period, tz }: { h: TradeHistory; account: Acc
       )}
       {/* FD-PAPER: a Paper Trading profile keeps its spot sales too. */}
       {account.kind !== 'stocks' && account.exchange !== 'paper' && <p className="pt-2.5 text-[12px] text-faint">Pe spot apar doar tranzacțiile boților: exchange-ul ține execuțiile, nu pozițiile.</p>}
+      {open && <TradeDetail row={open} account={account} tz={tz} onClose={() => setOpen(null)} />}
+    </>
+  );
+}
+
+// ---------------- FD-TRADESALL: „Toate”'s history (every account counted, each row with its account) ----------------
+
+export const allHistoryKey = (period: StatsPeriod) => ['portfolio-all-history', period] as const;
+export const allHistoryUrl = (period: StatsPeriod, force = false) => `/api/portfolio/all/history${qs({ period, force: force ? '1' : undefined })}`;
+
+/** The combined history of the period, the newest first; the accounts that could not be read said above it. */
+export function AllTradeHistoryPanel({ accounts, period }: { accounts: AccountView[]; period: StatsPeriod }) {
+  const tz = useTz();
+  const q = useQuery({
+    queryKey: allHistoryKey(period),
+    queryFn: () => api.get<Omit<TradeHistory, 'rows'> & { rows: AllHistoryRow[] }>(allHistoryUrl(period)),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+  const h = q.data;
+  const count = h ? <span className="text-[12.5px] text-faint">{tradesRo(h.rows.length)}</span> : null;
+  return (
+    <Panel title="Istoric tranzacții" icon={History} actions={count} flush>
+      {!h ? (
+        q.isError ? (
+          <div className="py-3">
+            <ErrorNote error={q.error} onRetry={() => q.refetch()} />
+          </div>
+        ) : (
+          <div>
+            <Loading label="Se citește istoricul tranzacțiilor…" />
+          </div>
+        )
+      ) : (
+        <AllHistoryBody key={period} h={h} accounts={accounts} period={period} tz={tz} />
+      )}
+    </Panel>
+  );
+}
+
+function AllHistoryBody({ h, accounts, period, tz }: { h: Omit<TradeHistory, 'rows'> & { rows: AllHistoryRow[] }; accounts: AccountView[]; period: StatsPeriod; tz: string }) {
+  const [shown, setShown] = useState(HISTORY_PAGE);
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const accountOf: AccountOf = (r) => byId.get((r as AllHistoryRow).accountId);
+  const more = h.rows.length - shown;
+  const [open, setOpen] = useState<TradeHistoryRow | null>(null);
+  return (
+    <>
+      {h.error && (
+        <div className="pb-2.5">
+          <Warning>
+            {h.error.message.split('\n').map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </Warning>
+        </div>
+      )}
+      {h.truncated && <p className="pb-2.5 text-[12.5px] text-muted">Sunt mai multe tranzacții decât se pot afișa: se văd cele mai recente.</p>}
+      {h.rows.length === 0 ? (
+        <div className="py-4 text-[14px] text-muted">Nicio tranzacție închisă în {PERIOD_RO[period]}.</div>
+      ) : (
+        <>
+          <div className="table-wrap hidden sm:block">
+            <HistoryTable rows={h.rows.slice(0, shown)} tz={tz} accountOf={accountOf} onOpen={setOpen} />
+          </div>
+          <div className="table-wrap sm:hidden">
+            <HistoryCards rows={h.rows.slice(0, shown)} tz={tz} accountOf={accountOf} onOpen={setOpen} />
+          </div>
+        </>
+      )}
+      {more > 0 && (
+        <div className="pt-2.5">
+          <button type="button" className="btn" onClick={() => setShown((n) => n + HISTORY_PAGE)}>
+            Arată încă {Math.min(more, HISTORY_PAGE)}
+          </button>
+        </div>
+      )}
+      {open && <TradeDetail row={open} account={accountOf(open)} tz={tz} onClose={() => setOpen(null)} />}
+    </>
+  );
+}
+
+// ---------------- FD-TRADEDETAIL: one trade, its result taken apart ----------------
+
+/** One line of the detail: its name (with a note under it) and its value (with a second one under it), right-aligned. */
+function DetailLine({ label, note, children, sub, strong }: { label: string; note?: string | null; children: React.ReactNode; sub?: React.ReactNode; strong?: boolean }) {
+  return (
+    <div className={clsx('flex items-center justify-between gap-4 border-b border-line py-2.5 last:border-b-0', strong && 'font-semibold')}>
+      <dt className="min-w-0">
+        <div>{label}</div>
+        {note && <div className="text-[12px] font-normal text-faint">{note}</div>}
+      </dt>
+      <dd className="shrink-0 text-right">
+        <div className="whitespace-nowrap">{children}</div>
+        {sub !== undefined && sub !== null && <div className="num text-[12px] font-normal">{sub}</div>}
+      </dd>
+    </div>
+  );
+}
+
+/** A percent of the sum from the budget, toned as its amount. */
+function PctOf({ v }: { v: number | null }) {
+  if (v === null) return null;
+  return <span className={v > 0 ? 'text-bull' : v < 0 ? 'text-bear' : 'text-muted'}>{signedPct(v)}</span>;
+}
+
+/** The fee's rate of the value traded („0,06% din valoarea tranzacționată”): more decimals under 1 %. */
+export const feeRateText = (rate: number): string => `${fmtNum(rate, Math.abs(rate) < 1 ? 3 : 2, 2)}% din valoarea tranzacționată`;
+
+/**
+ * FD-TRADEDETAIL: the trade (the iOS design „Istoric — tranzacția”): the net on top; the result from the gross to the net
+ * (the fee, the funding where the platform gives it), with the percents of the sum from the budget; then the trade.
+ */
+export function TradeDetail({ row, account, tz, onClose }: { row: TradeHistoryRow; account: AccountView | undefined; tz: string; onClose: () => void }) {
+  const stocks = account?.kind === 'stocks';
+  const base = row.symbol.split('/')[0] ?? row.symbol;
+  const share = stocks && row.market !== 'crypto';
+  const title = (
+    <span className="inline-flex items-center gap-2">
+      <CoinLogo coin={base} size={20} badge={share} square={share} />
+      {row.symbol}
+    </span>
+  );
+  return (
+    <Modal title={title} onClose={onClose} width={460}>
+      <TradeDetailBody row={row} account={account} tz={tz} />
+    </Modal>
+  );
+}
+
+/** The detail's content (the modal's body). */
+export function TradeDetailBody({ row: r, account, tz }: { row: TradeHistoryRow; account: Pick<AccountView, 'kind' | 'exchange' | 'label'> | undefined; tz: string }) {
+  const stocks = account?.kind === 'stocks';
+  const v = rowView(r, stocks);
+  const b = tradeBreakdown(r);
+  const base = r.symbol.split('/')[0] ?? r.symbol;
+  const share = stocks && r.market !== 'crypto';
+  // The account's name (as the app writes it): an eToro account's real and demo are told apart.
+  const platform = account ? account.label || (providerById(account.exchange)?.name ?? account.exchange) : null;
+  const known = b.fee !== null;
+  return (
+    <>
+      <div className="text-center">
+        <div className="text-[12.5px] text-muted">{[platform, marketText(r), r.open ? 'deschisă' : 'închisă'].filter(Boolean).join(' · ')}</div>
+        <div className={clsx('mt-2 text-[14px] font-semibold', v.sideTone)}>
+          {v.sideText}
+          {r.leverage !== null && r.leverage > 1 ? ` ${fmtNum(r.leverage, 1)}×` : ''}
+        </div>
+        <div className="mt-0.5 text-[30px] leading-9 font-bold">
+          <Pnl value={b.net} currency={r.currency} />
+        </div>
+        <div className="text-[13px]">
+          <PctOf v={b.pct.net} />
+          <span className="text-muted">
+            {b.pct.net !== null ? ' · ' : ''}
+            {r.open ? 'nerealizat' : known ? 'net, după comision' : 'rezultatul platformei'}
+          </span>
+        </div>
+      </div>
+      <h3 className="mt-5 text-[11.5px] font-semibold tracking-wide text-faint uppercase">Rezultatul</h3>
+      <dl className="mt-1 text-[13.5px]">
+        {b.gross !== null && (
+          <DetailLine label={b.gross < 0 ? 'Pierdere brută' : 'Profit brut'} note="din mișcarea prețului" sub={<PctOf v={b.pct.gross} />}>
+            <Pnl value={b.gross} currency={r.currency} />
+          </DetailLine>
+        )}
+        {known ? (
+          <DetailLine label="Comision" note={b.feeRate !== null ? feeRateText(b.feeRate) : null} sub={<PctOf v={b.pct.fee === null ? null : -b.pct.fee} />}>
+            <Pnl value={-(b.fee as number)} currency={r.currency} />
+          </DetailLine>
+        ) : (
+          <DetailLine label="Comision" note={r.open ? 'se știe la închidere' : 'platforma nu îl dă'}>
+            <span className="text-faint">necunoscut</span>
+          </DetailLine>
+        )}
+        {b.funding !== null && (
+          <DetailLine label="Finanțare (funding)" note={b.funding < 0 ? 'plătită cât a stat deschisă' : 'primită cât a stat deschisă'} sub={<PctOf v={b.pct.funding} />}>
+            <Pnl value={b.funding} currency={r.currency} />
+          </DetailLine>
+        )}
+        <DetailLine label={r.open ? 'Nerealizat' : b.net !== null && b.net < 0 ? 'Pierdere netă' : 'Câștig net'} sub={<PctOf v={b.pct.net} />} strong>
+          <Pnl value={b.net} currency={r.currency} />
+        </DetailLine>
+      </dl>
+      {known && b.base !== null && (
+        <p className="mt-1.5 text-[12px] text-faint">
+          Procentele din dreapta sunt din suma luată din buget ({amountIn(b.base, r.currency)}), ca la PnL: brut − comision{b.funding !== null ? ' ± finanțare' : ''} = net.
+        </p>
+      )}
+      <h3 className="mt-5 text-[11.5px] font-semibold tracking-wide text-faint uppercase">Tranzacția</h3>
+      <dl className="mt-1 text-[13.5px]">
+        {!stocks && (
+          <DetailLine label="Suma (din buget)">
+            <span className="num">{amountIn(r.margin, r.currency)}</span>
+          </DetailLine>
+        )}
+        <DetailLine label="Cantitate">
+          <span className="num">{r.qty === null ? '—' : `${fmtNum(r.qty, 8)}${share ? '' : ` ${base}`}`}</span>
+        </DetailLine>
+        <DetailLine label="Intrare → Ieșire">
+          <span className="num">
+            {fmtPrice(r.entry, v.d)} → {r.open ? 'deschisă' : fmtPrice(r.exit, v.d)}
+          </span>
+        </DetailLine>
+        <DetailLine label="Stop loss / Take profit">
+          <Level value={r.sl} digits={v.d} tone="num text-bear" missing={v.unknown} title={v.journal('sl')} />
+          <span className="text-faint"> / </span>
+          <Level value={r.tp} digits={v.d} tone="num text-bull" missing={v.unknown} title={v.journal('tp')} />
+        </DetailLine>
+        {!r.open && r.reason && <DetailLine label="Închisă prin">{r.reason}</DetailLine>}
+        <DetailLine label="Făcută de">
+          <span className="text-muted" title={v.sourceTitle}>
+            {r.bot ? `botul „${r.bot.name}”` : 'din cont'}
+          </span>
+        </DetailLine>
+        <DetailLine label="Deschisă">
+          <span className="num text-muted">{r.openedAt ? fmtDateTime(r.openedAt, tz) : '—'}</span>
+        </DetailLine>
+        {!r.open && (
+          <DetailLine label="Închisă">
+            <span className="num text-muted">{r.closedAt ? fmtDateTime(r.closedAt, tz) : '—'}</span>
+          </DetailLine>
+        )}
+      </dl>
     </>
   );
 }

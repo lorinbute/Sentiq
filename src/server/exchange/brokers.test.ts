@@ -122,6 +122,26 @@ describe('eToro', () => {
     ]);
   });
 
+  it('FIX-ETOROOPENORDERS: lists the orders waiting for the market to open, cancellable (a short with leverage, a plain buy)', async () => {
+    const waiting = {
+      clientPortfolio: {
+        positions: [],
+        orders: [],
+        ordersForOpen: [
+          { orderId: 5551, instrumentId: 1001, isBuy: false, leverage: 5, amount: 110, amountInUnits: 6.75, openDateTime: '2026-11-21T15:25:55Z', stopLossRate: 81.81, takeProfitRate: 77.51 },
+          { orderId: 5552, instrumentId: 1002, isBuy: true, leverage: 1, amount: 50, amountInUnits: 0, openDateTime: '2026-11-21T15:26:13Z', stopLossRate: 0, isNoStopLoss: true, takeProfitRate: 0, isNoTakeProfit: true },
+        ],
+      },
+    };
+    serve(at('/api/v1/trading/info/real/pnl', waiting), (u) => (u.pathname === '/api/v2/market-data/instruments' ? { body: meta } : undefined));
+    const snap = await brokerAdapter('etoro', creds, 'real', noSleep).load();
+    expect(snap.orders).toEqual([
+      expect.objectContaining({ id: '5551', market: 'futures', symbol: 'AAPL/USD', type: 'market', side: 'sell', amount: 6.75, leverage: 5, stopLoss: 81.81, takeProfit: 77.51, timestamp: Date.parse('2026-11-21T15:25:55Z') }),
+      expect.objectContaining({ id: '5552', market: 'spot', symbol: 'TSLA/USD', side: 'buy', amount: null, stopLoss: null, takeProfit: null }),
+    ]);
+    expect(snap.orders.every((o) => o.cancellable !== false)).toBe(true);
+  });
+
   it('marks a coin held at eToro as crypto', async () => {
     const btc = { clientPortfolio: { positions: [{ positionID: 8, instrumentID: 100000, isBuy: true, leverage: 1, units: 0.01, openRate: 60000, amount: 600, unrealizedPnL: { pnL: 200, closeRate: 80000 } }] } };
     serve(at('/api/v1/trading/info/real/pnl', btc), (u) => (u.pathname === '/api/v2/market-data/instruments' ? { body: { results: [{ instrumentId: 100000, symbol: 'BTC', displayName: 'Bitcoin', type: 'Crypto' }] } } : undefined));
@@ -386,6 +406,9 @@ describe('closed trades (FD-BROKERSTATS)', () => {
       expect(h.trades.find((t) => t.id === '502')).toMatchObject({ pnl: null });
       expect(h.trades.find((t) => t.id === '501')).toBeUndefined();
       expect(h.trades.filter((t) => (t.pnl ?? 0) < 0)).toHaveLength(25);
+      // FD-TRADEDETAIL: eToro's netProfit is before its fees: the net is after them, the fee kept apart.
+      expect(h.trades.find((t) => t.id === '5')).toMatchObject({ pnl: 2.9, net: 2.9, fee: 0.1 });
+      expect(h.trades.find((t) => t.id === '500')?.fee).toBeUndefined();
     });
 
     it('FD-TRADES: each trade with its entry, exit, times, SL / TP, leverage and symbol; a CFD, a coin', async () => {

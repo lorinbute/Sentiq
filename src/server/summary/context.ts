@@ -1,6 +1,5 @@
 // What the user's AI reads to summarise their day (FD-SUMMARY §4, TD-SUMMARY §2), and the chart series it may choose
 // from. Only Sentiq's own data about today: nothing is fetched from the internet here.
-import { commodityName } from '../../shared/fx.ts';
 import { stockScopeFor, stockScopeSql } from '../news/stock-scope.ts';
 import { indexById, plainSymbol } from '../../shared/indices.ts';
 import { dayBounds, dayKey } from '../../shared/time.ts';
@@ -8,7 +7,8 @@ import type { CalendarService } from '../calendar/service.ts';
 import type { Db } from '../db/database.ts';
 import type { EconIndicator, EconomyService } from '../economy/service.ts';
 import { readContext } from '../market/context.ts';
-import type { Scanner } from '../scanner/scanner.ts';
+import type { Scanner, ScanRow } from '../scanner/scanner.ts';
+import { VWAP_IND_OUTCOME_RO as VWAP_OUTCOME_AI } from '../../shared/indicator/vwap-indicator.ts';
 import type { DailySentimentService } from '../sentiment/daily.ts';
 import type { SettingsService } from '../settings.ts';
 
@@ -106,16 +106,26 @@ export async function buildDayContext(deps: DayContextDeps, userId: number, now 
   const history = await deps.daily.history(7, tz, now, scope);
   const counts = today.counts;
   const markets = [today.market, today.crypto].filter((m) => m !== null && m !== undefined);
-  add('Sentimentul zilei (0–100, 50 = neutru; din toate știrile, iar la acțiuni și crypto și din reacția pieței)', [
+  add('Sentimentul zilei (0–100, 50 = neutru; din toate știrile, care pornesc de la ziua de ieri, iar la acțiuni și crypto și din reacția pieței)', [
     `Index: ${today.index} (${today.confidence === 'high' ? 'încredere ridicată' : today.confidence === 'medium' ? 'încredere medie' : 'încredere scăzută'}); știri: ${counts.positive} pozitive, ${counts.neutral} neutre, ${counts.negative} negative, ${counts.pending} în analiză.`,
     `Pe categorii: ${Object.entries(today.breakdown)
-      .filter(([, b]) => b.count > 0)
-      .map(([k, b]) => `${k} ${b.index} (${b.count} știri)`)
+      .filter(([, b]) => b.count > 0 || b.market || b.prior !== undefined)
+      .map(([k, b]) => `${k} ${b.index} (${b.count ? `${b.count} știri` : b.market ? 'din reacția pieței' : 'ca ieri, încă nicio știre azi'})`)
       .join(', ')}.`,
     // FD-MARKETMOVE: what the stocks and crypto parts hold besides their news.
     ...markets.map(
       (mk) =>
-        `Reacția pieței ${mk.area === 'crypto' ? 'crypto (ultimele 24 de ore)' : `de acțiuni (${mk.live ? 'ședința în curs' : `ședința din ${mk.day}, închisă`})`}: ${mk.indices.map((i) => `${i.name} ${r2(i.changePct)}% (o zi obișnuită ±${r2(i.typicalPct)}%)`).join(', ')}; scorul reacției ${Math.round(mk.value * 10) / 10}, cu ${Math.round(mk.share * 100)}% din partea ${mk.area === 'crypto' ? 'Crypto' : 'Acțiuni'} (din știri singure ar fi ${mk.news}) și ${Math.round(mk.dayShare * 100)}% din indexul zilei.`,
+        `Reacția pieței ${mk.area === 'crypto' ? `crypto (ultimele 24 de ore, ${mk.from === 'lists' ? `${mk.indices.length === 1 ? 'moneda' : `cele ${mk.indices.length} monede`} din listele utilizatorului` : 'BTC și ETH'})` : `de acțiuni (${mk.live ? 'ședința în curs' : `ședința din ${mk.day}, închisă`})`}: ${
+          mk.area === 'crypto'
+            ? // FIX-CRYPTOMOVE: the coins' mean, against a normal day of ±3% that does not count.
+              `media ${r2(mk.indices.reduce((a, i) => a + i.changePct, 0) / mk.indices.length)}% (o zi obișnuită ±${r2(mk.indices[0]?.typicalPct ?? 3)}%; contează doar ce trece de ea; o monedă sub vârful ultimelor 7 zile se măsoară de la el): ${mk.indices
+                .map((i) => `${i.name} ${r2(i.changePct)}%${i.dayPct !== undefined && Math.abs(i.dayPct - i.changePct) > 0.005 ? ` (de la vârful ultimelor 7 zile; în 24 h ${r2(i.dayPct)}%)` : ''}`)
+                .join(', ')}`
+            : // FIX-HALFSHADOW: an index under the last 7 days' peak: half its day, half its move from the peak.
+              mk.indices
+                .map((i) => `${i.name} ${r2(i.changePct)}%${i.peakPct !== undefined ? ` (jumătate ziua, ${r2(i.dayPct ?? i.changePct)}% de la închiderea anterioară, jumătate ${r2(i.peakPct)}% de la vârful ultimelor 7 zile)` : ''} (o zi obișnuită ±${r2(i.typicalPct)}%)`)
+                .join(', ')
+        }; scorul reacției ${Math.round(mk.value * 10) / 10}, cu ${Math.round(mk.share * 100)}% din partea ${mk.area === 'crypto' ? 'Crypto' : 'Acțiuni'} (din știri singure ar fi ${mk.news}) și ${Math.round(mk.dayShare * 100)}% din indexul zilei.`,
     ),
     `Pe ore: ${today.intraday.map((p) => `${clock(p.t, tz)} ${p.index}`).join(', ')}.`,
     `Ultimele zile: ${history.map((h) => `${h.day} ${h.index}`).join(', ')}.`,
@@ -150,7 +160,7 @@ export async function buildDayContext(deps: DayContextDeps, userId: number, now 
       polarity: 1,
     };
   }
-  const subs = Object.entries(today.breakdown).filter(([, b]) => b.count > 0);
+  const subs = Object.entries(today.breakdown).filter(([, b]) => b.count > 0 || b.market || b.prior !== undefined);
   const CAT: Record<string, string> = { crypto: 'Crypto', stocks: 'Acțiuni', macro: 'Macro', geopolitics: 'Geopolitică' };
   if (subs.length) {
     charts['sentiment-breakdown'] = {
@@ -229,12 +239,20 @@ export async function buildDayContext(deps: DayContextDeps, userId: number, now 
   // The user's favourites from the scanner.
   const scan = deps.scanner.result(userId);
   const rows = (scan?.rows ?? []).filter((row) => row.ok);
+  // FD-DEFSTRAT: the signals of the user's strategy (a row of the other one, from before a change, is left out).
+  const vwap = s.scanner.strategy === 'vwap';
+  const name = (row: ScanRow) =>
+    `${plainSymbol(row.coin)}${row.kind === 'stock' ? ' (acțiune)' : row.kind === 'index' ? ` (indice: ${indexById(row.coin)?.name ?? plainSymbol(row.coin)})` : ''}`;
+  const pricing = (row: ScanRow) => `preț ${row.price ?? 'n/a'}, 24h ${row.change24h === null || row.change24h === undefined ? 'n/a' : `${r2(row.change24h)}%`}`;
   add(
-    `Favoritele utilizatorului (scanner Slingshot, timeframe ${s.scanner.tf})`,
-    rows.map(
-      (row) =>
-        `- ${plainSymbol(row.coin)}${row.kind === 'stock' ? ' (acțiune)' : row.kind === 'index' ? ` (indice: ${indexById(row.coin)?.name ?? plainSymbol(row.coin)})` : row.kind === 'forex' ? ' (pereche forex)' : row.kind === 'commodity' ? ` (marfă: ${commodityName(row.coin)})` : ''}: preț ${row.price ?? 'n/a'}, 24h ${row.change24h === null || row.change24h === undefined ? 'n/a' : `${r2(row.change24h)}%`}, ${row.uptrend ? 'trend ascendent' : 'fără trend ascendent'}${row.liveSignal ? ', semnal LONG în formare' : ''}${row.liveShortSignal ? ', semnal SHORT în formare' : ''}${row.lastSignal ? `; ultimul semnal ${row.lastSignal.side === 'short' ? 'SHORT' : 'LONG'} ${row.lastSignal.outcome}` : ''}`,
-    ),
+    `Favoritele utilizatorului (${vwap ? 'semnale VWAP' : 'scanner Slingshot'}, timeframe ${s.scanner.tf})`,
+    rows
+      .filter((row) => (row.strategy ?? 'slingshot') === s.scanner.strategy)
+      .map((row) =>
+        vwap
+          ? `- ${name(row)}: ${pricing(row)}${row.vwap ? `, ${row.vwap.above ? 'peste' : 'sub'} VWAP${row.vwap.sigma !== null ? ` (${row.vwap.sigma >= 0 ? '+' : ''}${r2(row.vwap.sigma)}σ)` : ''}; ${row.vwap.last ? `ultimul semnal ${row.vwap.last.side === 'short' ? 'SHORT' : 'LONG'} ${VWAP_OUTCOME_AI[row.vwap.last.outcome]}` : 'fără semnal'}` : ''}`
+          : `- ${name(row)}: ${pricing(row)}, ${row.uptrend ? 'trend ascendent' : 'fără trend ascendent'}${row.liveSignal ? ', semnal LONG în formare' : ''}${row.liveShortSignal ? ', semnal SHORT în formare' : ''}${row.lastSignal ? `; ultimul semnal ${row.lastSignal.side === 'short' ? 'SHORT' : 'LONG'} ${row.lastSignal.outcome}` : ''}`,
+      ),
   );
   const movers = rows.filter((row) => typeof row.change24h === 'number');
   if (movers.length) {

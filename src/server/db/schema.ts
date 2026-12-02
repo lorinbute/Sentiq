@@ -48,6 +48,7 @@ export const TABLES = [
   'sessions',
   'passkeys',
   'day_summaries',
+  'trade_advice',
   'account_requests',
   'econ_releases',
   'econ_indicators',
@@ -678,6 +679,28 @@ export const MIGRATIONS: string[][] = [
       url ${t('MAX')} NOT NULL,
       deleted_at BIGINT NOT NULL
     );`,
+  ],
+  // FIX-CARRY: where the next day's news start, the day's news pulled towards the day before's (raw scale; the parts'
+  // in `breakdown`). Null on the days saved before it: the next day starts neutral, as it did.
+  [`ALTER TABLE daily_sentiment ADD carry FLOAT NULL;`, `ALTER TABLE ai_daily_sentiment ADD carry FLOAT NULL;`],
+  // FD-AIADVICE: the latest AI view of a trade per user, symbol and chart timeframe (shown again for 30 minutes).
+  [
+    `CREATE TABLE trade_advice (
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      symbol ${t(80)} NOT NULL,
+      tf ${t(8)} NOT NULL,
+      created_at BIGINT NOT NULL,
+      data ${t('MAX')} NOT NULL,
+      PRIMARY KEY (user_id, symbol, tf)
+    );`,
+  ],
+  // FD-NOFX (2 Dec 2026, the user: „scoate forex complet din aplicație, scoate commodities complet din aplicație”, then
+  // „Nimic deschis; șterge tot”): the pairs and commodities leave every list (their own rows and their places in the
+  // lists). Production held only those (8 of the admin's, read on 2 Dec 2026): no bot, Paper position, order or trade,
+  // AI view or saved chart on one. The journal keeps its trades as they are.
+  [
+    `DELETE i FROM watch_list_items i JOIN watch_lists l ON l.id = i.list_id JOIN watchlist w ON w.user_id = l.user_id AND w.coin = i.coin WHERE w.kind IN (N'forex', N'commodity');`,
+    `DELETE FROM watchlist WHERE kind IN (N'forex', N'commodity');`,
   ],
 ];
 

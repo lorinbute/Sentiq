@@ -113,6 +113,13 @@ const modeChanged = (name: string) => `Modul pozițiilor (one-way / hedge) s-a s
 const modeMismatch = (err: unknown) =>
   err instanceof ccxt.ExchangeError && /\b330012\b|-4061\b|\b40774\b|position\s*(idx|side)|\bposSide\b|unilateral position|one-?way mode|hedge mode/i.test(err.message);
 
+/**
+ * FIX-CONTRACTROUND: the contracts a base amount makes, before the exchange's rounding. 3,8 SOL ÷ 0,1 is
+ * 37,99999999999999 in floating point, which ccxt's truncation made 37 contracts (3,7 SOL, a bot booking 3,8): the
+ * division's error, far below any step, is dropped first (a real 37,9999 stays 37 after the truncation).
+ */
+export const contractsWanted = (base: number, size: number): number => Number((base / size).toFixed(9));
+
 /** A ccxt error, in the words the page shows (the exchange's own message kept). */
 export function tradingErrorOf(err: unknown, sent: boolean): TradingError {
   if (err instanceof TradingError) return err;
@@ -427,11 +434,11 @@ export class CcxtTrader implements Trader {
     const baseWanted = t.amountIn === 'quote' ? (ref ? t.amount / ref : 0) : t.amount;
     let contracts = 0;
     try {
-      contracts = Number(ex.amountToPrecision(t.symbol, baseWanted / size));
+      contracts = Number(ex.amountToPrecision(t.symbol, contractsWanted(baseWanted, size)));
     } catch {
       contracts = 0;
     }
-    const amount = contracts * size;
+    const amount = Number((contracts * size).toFixed(12));
     const rnd = (v: number | undefined) => (v === undefined ? null : Number(ex.priceToPrecision(t.symbol, v)));
     const price = rnd(t.price);
     const triggerPrice = rnd(t.triggerPrice);

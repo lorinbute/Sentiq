@@ -133,8 +133,9 @@ function NewsRow({ item, tz, stocks: followed }: { item: NewsItemDto; tz: string
 
 const CATEGORIES: { value: Cat; label: string }[] = [
   { value: '', label: 'Toate' },
-  { value: 'crypto', label: 'Crypto' },
+  // FIX-STOCKSFIRST: Acțiuni before Crypto.
   { value: 'stocks', label: 'Acțiuni' },
+  { value: 'crypto', label: 'Crypto' },
   { value: 'macro', label: 'Macro' },
   { value: 'geopolitics', label: 'Geopolitică' },
   // FD-MACRORULES: news about none of the categories (out of every score).

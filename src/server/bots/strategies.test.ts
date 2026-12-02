@@ -5,7 +5,7 @@ import type { SlingshotResult, SlingshotSignal } from '../../shared/indicator/sl
 import { afterClose, dcaStep, dealLevels, newDca, nextSafety } from './dca.ts';
 import { closeAllUnits, gridMoves, gridStopped, initGrid, netUnits, startMoves, triggered } from './grid.ts';
 import { barEvents, exitAt, fitFunds, lateSignals, levelsFor, signalFate, sizeFor, withMargin, type Sized } from './premium.ts';
-import { areaAgainst, favoured, marketScore, passes, scoreReach } from './score.ts';
+import { favoured, marketScore, passes, scoreReach } from './score.ts';
 import { floorToStep } from './exec.ts';
 
 const grid: GridConfig = { lower: 90, upper: 110, grids: 4, spacing: 'arithmetic', direction: 'long', stopBelow: 85, stopAbove: 120, trigger: null };
@@ -131,6 +131,8 @@ const premium: PremiumConfig = {
   exitOnTpSignal: true,
   exitOnFlip: true,
   exitOnOpposite: true,
+  exitAtEntry: false,
+  exitAtEntryPct: 0.5,
   longMin: 50,
   shortMax: 50,
   areaVeto: true,
@@ -322,6 +324,14 @@ describe("the market's score (FD-BOT §6, FD-BOTDIR)", () => {
     expect(down.parts.find((p) => p.key === 'slingshot')).toMatchObject({ value: -1, a: -0.4, note: 'ultima rupere în jos' });
   });
 
+  it('FIX-MARKETFIRST: an area without news yet is the market reaction, at full confidence; without either, no data', () => {
+    const s = marketScore({ ...none, area: { index: 30, count: 0, market: true }, slingshot: { structure: 'none' } }, DEFAULT_WEIGHTS);
+    expect(s.parts.find((p) => p.key === 'area')).toMatchObject({ value: 30, a: -0.4, note: 'negativ, din reacția pieței' });
+    // 50 + 50 × (30 × −0.4) / (30 + 20): the structure counts too, at 0.
+    expect(s.score).toBe(38);
+    expect(marketScore({ ...none, area: { index: 30, count: 0 }, slingshot: { structure: 'none' } }, DEFAULT_WEIGHTS).parts.find((p) => p.key === 'area')).toMatchObject({ value: null, note: 'fără date' });
+  });
+
   it('a negative market is a low score, the same whichever side the signal: it lets a short in and keeps a long out', () => {
     const bearish = { day: { index: 30, confidence: 'high' as const }, area: { index: 25, count: 40 }, general: 40, symbol: { index: 30, confidence: 'medium' as const, count: 5 }, slingshot: { structure: 'down' as const } };
     const s = marketScore(bearish, DEFAULT_WEIGHTS);
@@ -352,14 +362,6 @@ describe("the market's score (FD-BOT §6, FD-BOTDIR)", () => {
     expect(scoreReach({ day: 0, area: 0, general: 0, symbol: 0, slingshot: 10 })).toBe(70);
     const top = marketScore({ day: { index: 100, confidence: 'high' }, area: { index: 100, count: 10 }, general: 100, symbol: { index: 100, confidence: 'high', count: 3 }, slingshot: { structure: 'up' } }, DEFAULT_WEIGHTS);
     expect(top.score).toBe(94);
-  });
-
-  it('the area against: a long under 40, a short from 60; no news, no veto', () => {
-    expect(areaAgainst('long', { index: 39.9, count: 5 })).toBe(true);
-    expect(areaAgainst('long', { index: 40, count: 5 })).toBe(false);
-    expect(areaAgainst('short', { index: 60, count: 5 })).toBe(true);
-    expect(areaAgainst('short', { index: 59, count: 5 })).toBe(false);
-    expect(areaAgainst('long', null)).toBe(false);
   });
 });
 

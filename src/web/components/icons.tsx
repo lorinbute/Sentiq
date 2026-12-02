@@ -61,14 +61,14 @@ const STOCK_TICKER = /^[A-Z][A-Z0-9]*(?:\.[A-Z0-9]+)?$/;
  * keeps it to initials. `square`, a stock: the company's logo (FD-STOCKLOGOS, /api/logo/s/SYM, a rounded square), never
  * the logo of a coin that happens to share the ticker (FD-SENTIQ §4).
  */
-export function CoinLogo({ coin, size = 20, className, badge = false, square = false, fx }: { coin: string; size?: number; className?: string; badge?: boolean; square?: boolean; fx?: 'forex' | 'commodity' }) {
+export function CoinLogo({ coin, size = 20, className, badge = false, square = false }: { coin: string; size?: number; className?: string; badge?: boolean; square?: boolean }) {
   const sym = coin.toUpperCase();
   const [failedNow, setFailedNow] = useState<string | null>(null);
   const key = square ? `s:${sym}` : sym;
   const valid = sym.length <= 15 && (square ? STOCK_TICKER : COIN_TICKER).test(sym);
-  // FD-FXCOMMODITIES: a forex pair (a banknote) or a commodity (a gem for the metals, a drop for oil), in a square as an
-  // index, never initials that could pass for a coin or a share. Without its kind given: told by its form ("EUR/USD").
-  const fxKind = fx ?? fxKindOf(sym);
+  // FD-NOFX: forex and commodities are out of Sentiq; a past trade's pair or commodity in the history (EURUSD, gold)
+  // keeps its banknote or gem in a square, never initials that could pass for a coin or a share.
+  const fxKind = fxKindOf(sym);
   if (fxKind) {
     const hue = coinHue(sym);
     const Glyph = fxKind === 'forex' ? Banknote : /^(WTI|XBR|URALS)/.test(sym) ? Droplet : Gem;

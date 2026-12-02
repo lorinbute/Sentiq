@@ -5,14 +5,15 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { startAuthentication } from '@simplewebauthn/browser';
 import { passkeyAuthenticate, supportsPasskeys } from '../webauthn.ts';
 import { Fingerprint, Loader2, ShieldAlert, X } from 'lucide-react';
-import type { AccountView, OrderRow } from '../../shared/api-types.ts';
-import { TRADING, isDemoEnv, type OrderResult } from '../../shared/trading.ts';
+import type { AccountView, OrderRow, PositionRow } from '../../shared/api-types.ts';
+import { TRADING, isDemoEnv, type CloseAllResult, type OrderResult } from '../../shared/trading.ts';
 import { providerById } from '../../shared/providers.ts';
 import { api, errorMessage } from '../api.ts';
 import { useAccountInfo } from '../hooks.ts';
 import { passkeyMessage } from '../passkey.ts';
 import { Modal } from './Modal.tsx';
-import { TRADING_KEY, TRADING_LOG_KEY } from './OrderTicket.tsx';
+import { TRADING_KEY, TRADING_LOG_KEY, uuid } from './OrderTicket.tsx';
+import { closeAllConfirm, closeAllPositions, closeAllProblems } from './close-all.ts';
 
 /** After switching: the accounts and what each can trade are read again. */
 function useAfterSwitch() {
@@ -148,7 +149,10 @@ export function CancelOrderButton({ account, order }: { account: AccountView; or
       }),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['portfolio', account.id] });
+      void qc.invalidateQueries({ queryKey: ['portfolio-all'] });
       void qc.invalidateQueries({ queryKey: TRADING_LOG_KEY });
+      // FIX-ETOROOPENORDERS: a bot whose opening this was lets it go at its next look (in about 5 s).
+      setTimeout(() => void qc.invalidateQueries({ queryKey: ['bots'] }), 8_000);
     },
   });
   return (
@@ -166,6 +170,44 @@ export function CancelOrderButton({ account, order }: { account: AccountView; or
       </button>
       {cancel.error && <span className="max-w-[28ch] text-[11.5px] text-bear">{errorMessage(cancel.error)}</span>}
     </span>
+  );
+}
+
+/**
+ * FD-CLOSEALL: „Închide tot” in the positions panel's title: the account's positions as shown, after a confirmation, each
+ * closed at market as its own „Închide” would (the server reads them again). `onDone`: what did not close (empty: all did).
+ */
+export function CloseAllButton({ account, positions, onDone }: { account: AccountView; positions: readonly PositionRow[]; onDone: (problems: string[] | null, error: string | null) => void }) {
+  const qc = useQueryClient();
+  const stock = account.kind === 'stocks';
+  const close = useMutation({
+    mutationFn: (key: string) => api.post<CloseAllResult>(`/api/trading/${account.id}/close-all`, { idemKey: key, positions: closeAllPositions(positions) }),
+    onSuccess: (r) => onDone(closeAllProblems(r, stock), null),
+    onError: (err) => onDone(null, errorMessage(err)),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['portfolio', account.id] });
+      void qc.invalidateQueries({ queryKey: ['portfolio-all'] });
+      void qc.invalidateQueries({ queryKey: TRADING_LOG_KEY });
+      // The account's bots were told (they take the positions out at once): their lists now, and once they have looked.
+      void qc.invalidateQueries({ queryKey: ['bots'] });
+      setTimeout(() => void qc.invalidateQueries({ queryKey: ['bots'] }), 3000);
+    },
+  });
+  return (
+    <button
+      className="btn h-8 px-2.5 text-[12px]"
+      disabled={close.isPending}
+      onClick={() => {
+        if (window.confirm(closeAllConfirm(account.label, positions, stock))) {
+          onDone(null, null);
+          close.mutate(uuid());
+        }
+      }}
+      aria-label={`Închide toate pozițiile de pe ${account.label}`}
+    >
+      {close.isPending ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <X size={13} aria-hidden />}
+      Închide tot
+    </button>
   );
 }
 

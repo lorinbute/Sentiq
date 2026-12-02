@@ -113,12 +113,11 @@ describe('scanner for stocks (FD-SENTIQ §4.6)', () => {
 });
 
 describe('FIX-TDBOTS: the scanner spends the user\'s Twelve Data credits sparingly', () => {
-  it('at most 8 shares read with the key in a run (the others in the next ones); pairs and commodities not scanned', async () => {
+  it('at most 8 shares read with the key in a run (the others in the next ones)', async () => {
     const db = await testDb();
     const settings = new SettingsService(db, new SecretBox(Buffer.alloc(32, 3)));
     const shares = Array.from({ length: 13 }, (_, i) => `S${String.fromCharCode(65 + i)}`);
     for (const [i, s] of shares.entries()) await db.run("INSERT INTO watchlist(user_id, coin, quote, position, aliases, added_at, kind) VALUES (1, ?, 'USD', ?, '[]', 1, 'stock')", [s, i]);
-    await db.run("INSERT INTO watchlist(user_id, coin, quote, position, aliases, added_at, kind) VALUES (1, 'EUR/USD', 'USD', 20, '[]', 1, 'forex'), (1, 'XAU/USD', 'USD', 21, '[]', 1, 'commodity')");
     const asked: string[] = [];
     const stocks = {
       hasKey: async () => true,
@@ -128,10 +127,6 @@ describe('FIX-TDBOTS: the scanner spends the user\'s Twelve Data credits sparing
       candles: async (sym: string, tf: Timeframe, count: number) => {
         asked.push(sym);
         return { exchange: 'twelvedata', symbol: sym, tf, candles: candles(Math.min(count, 400)), pricePrecision: 2, lastClosedIndex: 0, fetchedAt: Date.now() };
-      },
-      fxCandles: async (sym: string) => {
-        asked.push(sym);
-        throw new Error('not asked');
       },
     } as unknown as StockData;
     const market = { candles: async () => Promise.reject(new Error('no crypto here')) } as unknown as MarketData;
@@ -146,5 +141,83 @@ describe('FIX-TDBOTS: the scanner spends the user\'s Twelve Data credits sparing
     // Nothing left to read for 30 minutes.
     await scanner.run();
     expect(asked).toHaveLength(13);
+  });
+});
+
+describe('FD-VWAPSIG: the VWAP strategy on Today', () => {
+  /** A session of 1-minute candles from 09:30 New York (14:30 UTC in winter): down, then up across VWAP. */
+  const session = (day: number, n: number) =>
+    Array.from({ length: n }, (_, i) => {
+      const c = i < 10 ? 100 - i * 0.1 : 99 + (i - 10) * 0.05;
+      return { t: Date.UTC(2026, 11, day, 14, 30) + i * 60_000, o: c, h: c + 0.02, l: c - 0.02, c, v: 1000 };
+    });
+
+  async function vwapSetup(watch: { coin: string; kind: string; quote?: string }[], tf: Timeframe = '1m') {
+    const db = await testDb();
+    const settings = new SettingsService(db, new SecretBox(Buffer.alloc(32, 3)));
+    for (const [i, w] of watch.entries()) await db.run('INSERT INTO watchlist(coin, quote, position, aliases, added_at, kind) VALUES (?, ?, ?, ?, 1, ?)', [w.coin, w.quote ?? 'USD', i, '[]', w.kind]);
+    const asked: string[] = [];
+    const stocks = {
+      hasKey: async () => true,
+      sessionBars: async (sym: string, t: Timeframe) => {
+        asked.push(`cnbc:${sym}:${t}`);
+        return { candles: session(2, 40), close: (x: number) => Date.UTC(2026, 11, 2, 21) + 0 * x, preEnd: () => Number.POSITIVE_INFINITY };
+      },
+      candles: async () => {
+        asked.push('td');
+        throw new Error('no Twelve Data here');
+      },
+    } as unknown as StockData;
+    const market = {
+      candles: async (_ex: string, sym: string, t: Timeframe) => {
+        asked.push(`ex:${sym}:${t}`);
+        const c = session(2, 40);
+        return { exchange: 'kucoin', symbol: sym, tf: t, candles: c, pricePrecision: 2, lastClosedIndex: c.length - 1, fetchedAt: Date.now() };
+      },
+    } as unknown as MarketData;
+    await settings.updateFor(1, true, { scanner: { tf, strategy: 'vwap' } });
+    return { scanner: new Scanner(db, settings, market, silentLogger, stocks), settings, asked };
+  }
+
+  it('shares from CNBC’s session bars (no Twelve Data), coins from the exchange; the last signal, the levels and σ', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 2, 15, 15) });
+    const { scanner, asked } = await vwapSetup([{ coin: 'AAPL', kind: 'stock' }, { coin: 'BTC', kind: 'crypto', quote: 'USDT' }]);
+    await scanner.run();
+    expect(asked.sort()).toEqual(['cnbc:AAPL:1m', 'ex:BTC/USDT:1m']);
+    const rows = scanner.result(1)!.rows;
+    for (const r of rows) {
+      expect(r).toMatchObject({ strategy: 'vwap', ok: true, tf: '1m' });
+      expect(r.vwap!.upper).toBeGreaterThan(r.vwap!.vwap);
+      expect(r.vwap!.lower).toBeLessThan(r.vwap!.vwap);
+      expect(r.vwap!.last).toMatchObject({ side: 'long' });
+      expect(r.vwap!.above).toBe(true);
+      expect(r.vwap!.sigma).toBeGreaterThan(0);
+    }
+  });
+
+  it('an index has no volume (no request); 1d has no session VWAP; a Slingshot user’s rows are not VWAP’s', async () => {
+    const { scanner, settings, asked } = await vwapSetup([{ coin: '^SPX', kind: 'index' }, { coin: 'AAPL', kind: 'stock' }], '1d');
+    await scanner.run();
+    const rows = scanner.result(1)!.rows;
+    expect(rows.map((r) => [r.coin, r.ok, r.error])).toEqual([
+      ['^SPX', false, 'VWAP_DAILY'],
+      ['AAPL', false, 'VWAP_DAILY'],
+    ]);
+    await settings.updateFor(1, true, { scanner: { tf: '1m' } });
+    await scanner.run();
+    expect(scanner.result(1)!.rows[0]).toMatchObject({ coin: '^SPX', ok: false, error: 'VWAP_NO_VOLUME' });
+    expect(asked).toEqual(['cnbc:AAPL:1m']);
+  });
+
+  it('the every-minute scan covers only the users looking at Today with VWAP', async () => {
+    const { scanner, settings, asked } = await vwapSetup([{ coin: 'AAPL', kind: 'stock' }]);
+    await scanner.runLive();
+    expect(asked).toEqual([]);
+    scanner.viewed(1);
+    await scanner.runLive();
+    expect(asked).toEqual(['cnbc:AAPL:1m']);
+    await settings.updateFor(1, true, { scanner: { strategy: 'slingshot' } });
+    await scanner.runLive();
+    expect(asked).toEqual(['cnbc:AAPL:1m']);
   });
 });

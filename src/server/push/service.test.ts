@@ -46,5 +46,11 @@ describe("FIX-PUSHMARGIN: a bot's opening says the sum taken from its budget and
     const body = (sent[0]!.aps as { alert: { body: string } }).alert.body;
     expect(body).toBe('SHORT SPCX · 130,00 USD · levier 5× · la 129,49');
     expect(body).not.toMatch(/valoare|650|buget/);
+    // FIX-PUSHREAL: an eToro entry is told only with what eToro really opened (AMD: 300 asked, 21,61 opened).
+    sent.length = 0;
+    await push.botRan(row, [{ kind: 'enter', symbol: 'AMD', message: '', detail: { side: 'long', price: 459.11, qty: 1.3069, leverage: 2, margin: 300, confirm: true } as never }], []);
+    expect(sent).toEqual([]);
+    await push.botRan(row, [{ kind: 'info', symbol: 'AMD', message: '', detail: { side: 'long', price: 458.61, qty: 0.0942, leverage: 2, margin: 21.61, opened: true } as never }], []);
+    expect((sent[0]!.aps as { alert: { body: string } }).alert.body).toBe('LONG AMD · 21,61 USD · levier 2× · la 458,61');
   });
 });
