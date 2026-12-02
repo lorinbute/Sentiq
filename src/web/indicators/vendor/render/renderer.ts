@@ -312,7 +312,12 @@ export class IndicatorRenderer {
       autoscaleInfoProvider: (original: () => AutoscaleInfo | null): AutoscaleInfo | null => {
         const r = original();
         if (!r?.priceRange) return r;
-        return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, base), maxValue: Math.max(r.priceRange.maxValue, base) } };
+        const minValue = Math.min(r.priceRange.minValue, base);
+        // FIX-VOLFLAT (3 dec. 2026, the user: „când nu există volum … ancora de jos se mută la mijlocul panoului”): every
+        // column shown at its base (no volume: the after-hours, a minute without trades yet) made a flat range, which the
+        // chart opens around its value, the base in the pane's middle: one unit above it keeps the base on the bottom edge.
+        const maxValue = Math.max(r.priceRange.maxValue, base, minValue + (r.priceRange.maxValue - minValue < 1e-12 ? 1 : 0));
+        return { ...r, priceRange: { minValue, maxValue } };
       },
     };
   }

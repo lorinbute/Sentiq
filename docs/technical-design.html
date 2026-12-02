@@ -11169,4 +11169,9 @@ plus „ · tip / sursă / valoare / culoare / afișat / interval”.</li>
 <li>Site: <code>web/fx.ts</code> șters; <code>AddSymbol</code>, <code>CommandPalette</code>, <code>Watchlist</code>, <code>Watchlists</code>, <code>SymbolInfo</code>, <code>MarketStrip</code>, <code>Today</code>, <code>Charts</code>, <code>OrderTicket</code>, <code>AiAdvice</code>, <code>bots</code>, <code>bot-lines</code>, <code>paths</code> (rutele vechi trimit la <code>/charts</code>), <code>compute</code>, <code>icons</code> (semnul după forma simbolului, pentru istoric).</li>
 <li>iOS: <code>FxFeature</code>, <code>FxHit</code>, <code>FxQuote</code>, <code>FxDigits</code>, <code>WatchItem.isFx</code>, <code>ChartTarget.forex/.commodity</code> scoase; căutările, adăugarea, listele, Azi, știrile, graficul, ordinul, botul, părerea AI. <code>FxRate</code> rămâne (istoricul); <code>CoinLogoView</code> ia semnul după forma simbolului. <code>ChartCore.js</code> refăcut.</li>
 </ul>
+<h2 id="td-volflat">TD-VOLFLAT — implementează FIX-VOLFLAT</h2>
+<ul>
+<li>Site: <code>renderer.histScaleOptions</code>: <code>maxValue = max(max, base, min + 1 dacă intervalul e plat)</code>. Test <code>pane-fit.test.ts</code>.</li>
+<li>iOS: <code>ChartRender.baseKept(range, base)</code>, aplicat intervalului unui panou de jos înainte de marginea lui; test <code>PaneFitTests.flatBase</code> (0 pe marginea de jos, nu la 60 din 100 ca înainte).</li>
+</ul>
 </body></html>

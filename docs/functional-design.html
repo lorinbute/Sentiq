@@ -19497,4 +19497,10 @@ Fără lumânare nouă, după sfârșitul sesiunii (de exemplu sâmbăta): EXIT 
 <li>Un grafic salvat pe o pereche („forex:EUR/USD”) deschide BTC/USDT (site și iOS). În producție nu era niciunul salvat așa.</li>
 <li>Twelve Data rămâne pentru: rezerva lumânărilor acțiunilor, 1d și 1w cu cheie, cursurile valutare ale conversiilor (o tranzacție în altă monedă), logo-urile de rezervă. Cheia e cerută încă pentru 1m–4h.</li>
 </ul>
+<h2 id="fix-volflat">FIX-VOLFLAT — baza panoului de volum rămâne jos când nu e volum (3 dec 2026)</h2>
+<p><strong>Utilizatorul:</strong> „Un bug în panoul de volum. În momentul în care nu există volum sau probabil foarte puțin volum, ancora de jos se mută la mijlocul panoului, pe verticală.”</p>
+<ul>
+<li><strong>Cauza:</strong> când toate coloanele vizibile sunt 0 (after-hours-ul, unde volumul CNBC e 0, FIX-CNBCVOLUME; lumânarea în formare înaintea primei tranzacții), scara panoului primea un interval plat [0, 0], pe care graficul îl deschide în jurul valorii: 0 la mijlocul panoului. La fel pe site și în aplicația iOS.</li>
+<li><strong>Acum:</strong> un interval plat chiar pe baza coloanelor devine [bază, bază + 1]: baza stă pe marginea de jos, ca în FIX-PANEFIT. Un interval cu volum (oricât de mic) rămâne cum era.</li>
+</ul>
 </body></html>

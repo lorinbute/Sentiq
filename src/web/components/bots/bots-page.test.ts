@@ -67,9 +67,8 @@ describe('the bots’ order (FIX-BOTORDER)', () => {
 });
 
 describe('where a bot leads', () => {
-  it('its symbol’s chart: a share, a forex pair, a coin; a new bot’s first coin', () => {
+  it('its symbol’s chart: a share, a coin; a new bot’s first coin', () => {
     expect(botChartPath('SPCX', 'stocks')).toBe('/charts/s/SPCX');
-    expect(botChartPath('EUR/USD', 'stocks')).toBe('/charts/f/EUR-USD');
     expect(botChartPath('BTC/USDT', 'crypto')).toBe('/charts/BTC/USDT');
     const w = (kind: WatchItem['kind'], coin: string, quote = 'USDT'): WatchItem => ({ coin, quote, position: 0, aliases: [], kind, name: null, exchange: null });
     expect(firstCryptoPair([w('stock', 'AAPL', 'USD'), w('crypto', 'SOL')])).toBe('SOL/USDT');

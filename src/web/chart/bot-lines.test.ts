@@ -42,14 +42,14 @@ describe('onChart', () => {
     expect(onChart(level({ symbol: 'COIN/USDT' }), { base: 'COIN', quote: 'USD', stock: true })).toBe(false);
   });
 
-  it('FD-FXCOMMODITIES: a pair\'s bot (EUR/USD) on its chart, by the accounts\' compact form; held while eToro shows EURUSD', () => {
-    const eur = level({ market: 'stock', symbol: 'EUR/USD', side: 'long' });
-    expect(onChart(eur, { base: 'EURUSD', quote: 'USD', stock: true })).toBe(true);
-    expect(onChart(eur, { base: 'EUR', quote: 'USD', stock: true })).toBe(false);
+  it("FD-NOFX: a share's bot on its chart by its ticker; held while the account shows it", () => {
+    const aapl = level({ market: 'stock', symbol: 'AAPL', side: 'long' });
+    expect(onChart(aapl, { base: 'AAPL', quote: 'USD', stock: true })).toBe(true);
+    expect(onChart(aapl, { base: 'MSFT', quote: 'USD', stock: true })).toBe(false);
     const read = (positions: { symbol: string; side: string }[], balances: { asset: string; total: number }[] = []) => ({ positions, balances });
-    expect(stillHeld(eur, read([{ symbol: 'EURUSD/USD', side: 'long' }]))).toBe(true);
-    expect(stillHeld(eur, read([], [{ asset: 'EURUSD', total: 1000 }]))).toBe(true);
-    expect(stillHeld(eur, read([{ symbol: 'GBPUSD/USD', side: 'long' }]))).toBe(false);
+    expect(stillHeld(aapl, read([{ symbol: 'AAPL/USD', side: 'long' }]))).toBe(true);
+    expect(stillHeld(aapl, read([], [{ asset: 'AAPL', total: 3 }]))).toBe(true);
+    expect(stillHeld(aapl, read([{ symbol: 'MSFT/USD', side: 'long' }]))).toBe(false);
   });
 });
 

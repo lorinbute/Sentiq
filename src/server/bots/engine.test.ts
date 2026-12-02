@@ -3432,13 +3432,10 @@ describe('FD-VWAPBOT: the VWAP bot on a Paper Trading profile', () => {
     expect(d.events.filter((e) => /Doar în direcția zilei/.test(e.message))).toHaveLength(1);
   });
 
-  it('the check: a forex pair has no volume, 1d has no session VWAP; the summary says the rule (no backtest warning, the user’s choice)', async () => {
+  it('the check: 1d has no session VWAP; the summary says the rule (no backtest warning, the user’s choice)', async () => {
     const r1 = await post('/api/bots/check', { strategy: 'vwap', ...common, tf: '1d', vwap: vwapCfg });
     expect(r1.statusCode).toBe(400);
     expect(r1.body).toContain('timeframe de cel mult 4h');
-    const r2 = await post('/api/bots/check', { strategy: 'vwap', ...common, accountId: paperStocks, market: 'stock', symbols: ['EUR/USD'], tf: '1m', vwap: vwapCfg });
-    expect(r2.statusCode).toBe(400);
-    expect(r2.body).toContain('VWAP are nevoie de volum');
     const ok = (await post('/api/bots/check', { strategy: 'vwap', ...common, tf: '1m', vwap: vwapCfg })).json() as BotCheck;
     expect(ok.errors).toEqual([]);
     expect(ok.summary.join(' ')).toContain('semnalele VWAP de pe 1m');

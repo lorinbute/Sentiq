@@ -172,51 +172,24 @@ describe('eToro (FD-TRADING)', () => {
     expect(sent.filter((x) => x.url.includes('/market-data/search'))).toHaveLength(1);
   });
 
-  it('FIX-ETOROSTALE: the order form takes eToro\'s rate only fresh, else the market data\'s (Nasdaq / Twelve Data), else none', async () => {
+  it('FIX-ETOROSTALE: the order form takes eToro\'s rate only fresh, else the market data\'s (Nasdaq), else none', async () => {
     serve([
-      ['GET /market-data/search', (s) => ({ body: { items: s.url.includes('GOLD') ? [{ instrumentId: 18, internalSymbolFull: 'GOLD', internalAssetClassName: 'Commodity', internalExchangeName: 'Commodity' }] : [{ instrumentId: 1, internalSymbolFull: 'EURUSD', internalAssetClassName: 'Forex', internalExchangeName: 'FX' }] } })],
+      ['GET /market-data/search', (s) => ({ body: { items: s.url.includes('GOLD') ? [{ instrumentId: 18, internalSymbolFull: 'GOLD', internalAssetClassName: 'Commodity', internalExchangeName: 'Commodity' }] : [{ instrumentId: 1003, internalSymbolFull: 'ORCL', internalAssetClassName: 'Stocks', internalExchangeName: 'NYSE' }] } })],
       ['GET /trading/info/real/pnl', () => ({ body: { clientPortfolio: { credit: 1000, positions: [] } } })],
-      ['GET /instruments/rates', () => ({ body: { rates: [{ instrumentID: 1, lastExecution: 1.09752, date: new Date(Date.now() - 3 * 3600_000).toISOString() }] } })],
+      ['GET /instruments/rates', () => ({ body: { rates: [{ instrumentID: 1003, lastExecution: 171.2, date: new Date(Date.now() - 3 * 3600_000).toISOString() }] } })],
     ]);
     const asked: string[] = [];
-    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined, async (s) => (asked.push(s), 1.09687));
-    // The chart's pair: eToro's EURUSD; the price the market data's (eToro's was 3 h old).
-    expect(await t.instrument('stock', 'EUR/USD')).toMatchObject({ symbol: 'EURUSD', last: 1.09687 });
-    expect(asked).toEqual(['EURUSD']);
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined, async (s) => (asked.push(s), 172.5));
+    // The chart's share: eToro's ORCL; the price the market data's (eToro's was 3 h old).
+    expect(await t.instrument('stock', 'ORCL/USD')).toMatchObject({ symbol: 'ORCL', last: 172.5 });
+    expect(asked).toEqual(['ORCL']);
     const none = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
-    expect((await none.instrument('stock', 'EUR/USD')).last).toBeNull();
-    // A commodity of the charts is refused (only forex on eToro); eToro's own GOLD is a symbol as any other.
-    await expect(t.instrument('stock', 'XAU/USD')).rejects.toMatchObject({ code: 'INVALID', message: expect.stringMatching(/doar forex/) });
-    await expect(t.instrument('stock', 'HG1')).rejects.toMatchObject({ code: 'INVALID' });
+    expect((await none.instrument('stock', 'ORCL')).last).toBeNull();
 
     // eToro's own gold ("GOLD", from the trades page): not priced from Nasdaq, where GOLD is Barrick: none.
     asked.length = 0;
     expect(await t.instrument('stock', 'GOLD/USD')).toMatchObject({ symbol: 'GOLD', last: null });
     expect(asked).toEqual([]);
-  });
-
-  it('FIX-ETOROFX: JPY/USD goes through USDJPY: the other side, levels 1/x, yen as dollars; its positions read back as JPY/USD', async () => {
-    const sent = serve([
-      ['GET /market-data/search', (s) => ({ body: { items: s.url.includes('USDJPY') ? [{ instrumentId: 5, internalSymbolFull: 'USDJPY', internalAssetClassName: 'Forex', internalExchangeName: 'FX' }] : [] } })],
-      ['GET /trading/info/real/pnl', () => ({ body: { clientPortfolio: { credit: 5000, positions: [{ positionID: 901, instrumentID: 5, units: 1000, isBuy: false, leverage: 1, openRate: 150 }] } } })],
-      ['GET /instruments/rates', () => ({ body: { rates: [{ instrumentId: 5, lastExecution: 150, date: new Date().toISOString() }] } })],
-      ['POST /api/v2/trading/execution/orders', () => ({ body: { orderId: 779 } })],
-      ['GET /api/v2/trading/info/orders:lookup', () => ({ body: { orderId: 779, status: { id: 3 } } })],
-    ]);
-    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
-    // eToro's short of 1 000 dollars at 150 yen is a long of 150 000 yen at 1/150 on JPY/USD.
-    const info = await t.instrument('stock', 'JPY/USD');
-    expect(info.positions).toEqual([expect.objectContaining({ id: '901', isBuy: true, units: 150000, openRate: 1 / 150 })]);
-    expect(info.last).toBeCloseTo(1 / 150, 12);
-    // A long of 150 000 yen with its levels: a short of 1 000 dollars on USDJPY, SL 155, TP 145.
-    const p = await t.normalize(ticket({ symbol: 'JPY/USD', side: 'buy', amount: 150000, amountIn: 'base', stopLoss: 1 / 155, takeProfit: 1 / 145 }));
-    expect(p.errors).toEqual([]);
-    expect(p.warnings[0]).toMatch(/JPY\/USD se tranzacționează ca USD\/JPY: un long pe JPY\/USD e un short pe USD\/JPY, SL 155, TP 145/);
-    await t.place(p);
-    expect(sent.find((s) => s.method === 'POST')?.body).toMatchObject({ transaction: 'sellShort', instrumentId: 5, units: 1000, stopLossRate: 155, takeProfitRate: 145 });
-    // Half of the yen closed: half of the position's dollars.
-    const c = await t.normalize(ticket({ symbol: 'JPY/USD', side: 'sell', amount: 75000, close: { positionIds: ['901'], units: 75000 } }));
-    expect(c.ticket).toMatchObject({ symbol: 'USDJPY', close: { positionIds: ['901'], units: 500 } });
   });
 
   it('lists each position of the instrument with its P/L, to pick the ones to close (FD-ETOROPICK)', async () => {

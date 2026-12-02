@@ -37,6 +37,9 @@ describe('a lower pane’s columns (FIX-PANEFIT)', () => {
     const p = r.histScaleOptions(1, 0).autoscaleInfoProvider!;
     expect(p(() => ({ priceRange: { minValue: 1_000_000, maxValue: 9_000_000 } }))).toEqual({ priceRange: { minValue: 0, maxValue: 9_000_000 } });
     expect(p(() => null)).toBeNull();
+    // FIX-VOLFLAT: every column at its base (no volume): one unit above it, the base on the bottom edge (not in the middle).
+    expect(p(() => ({ priceRange: { minValue: 0, maxValue: 0 } }))).toEqual({ priceRange: { minValue: 0, maxValue: 1 } });
+    expect(p(() => ({ priceRange: { minValue: 500, maxValue: 500 } }))).toEqual({ priceRange: { minValue: 0, maxValue: 500 } });
     expect(r.histScaleOptions(0, 0).autoscaleInfoProvider).toBeUndefined();
   });
 
