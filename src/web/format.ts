@@ -17,6 +17,8 @@ export const fmtDate = (ts: number, tz: string) => dtf(tz, { day: '2-digit', mon
 export const fmtDateTime = (ts: number, tz: string) =>
   dtf(tz, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ts);
 export const fmtWeekday = (ts: number, tz: string) => dtf(tz, { weekday: 'long', day: 'numeric', month: 'long' }).format(ts);
+/** FD-NEWSMAG §5: the whole date of a story („joi, 4 decembrie 2026, 13:40”). */
+export const fmtLongDateTime = (ts: number, tz: string) => `${dtf(tz, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(ts)}, ${fmtTime(ts, tz)}`;
 
 export function fmtAgo(ts: number, now = Date.now()): string {
   const s = Math.round((now - ts) / 1000);

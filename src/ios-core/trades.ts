@@ -10,6 +10,7 @@ import { botLinesOf, onChart, stillHeld, withoutDuplicates } from '../web/chart/
 import { anchorOf, botDraftOf, draftGroups, draftTicket, isDraggable, lineActionOf, lineCloses, liveDrafts, sentLevels, withDrafts, withSent, type AccountLine, type Drafts, type SentLevel } from '../web/chart/trade-drafts.ts';
 import { chartLineOf, labelText, TRADE_COLORS } from '../web/chart/trade-labels.ts';
 import { canReverse } from '../web/chart/reverse.ts';
+import { chartPortfolio, chartQuote, holdsOnChart } from '../web/chart/chart-accounts.ts';
 
 export interface TradesInput {
   /** "BTC/USDT", or a share's ticker. */
@@ -38,13 +39,28 @@ let sentSymbol = '';
 /** The lines of the accounts that can hold this asset (useTradeLines). */
 function linesOf(a: TradesInput): AccountLine[] {
   const [base = '', quote = 'USDT'] = a.stock ? [a.symbol, 'USD'] : a.symbol.split('/');
-  const relevant = a.accounts.filter((x) => (x.kind === 'stocks') === a.stock);
+  // FD-ETOROCRYPTO: on a coin, a broker that trades coins too (eToro), its coins only, in USD.
+  const relevant = a.accounts.filter((x) => holdsOnChart(x, a.stock));
   const several = relevant.length > 1;
   const lines: AccountLine[] = [];
   for (const account of relevant) {
-    const d = a.portfolios[String(account.id)];
-    if (!d || (d.kind === 'stocks') !== a.stock) continue;
-    const r = tradeLinesOf({ base, quote, lastPrice: a.lastPrice, positions: d.positions, balances: d.balances, orders: d.orders, account: several ? account.label : undefined, accountId: account.id, stock: a.stock }, PNL_COLORS);
+    const all = a.portfolios[String(account.id)];
+    if (!all) continue;
+    const d = chartPortfolio(all, a.stock);
+    const r = tradeLinesOf(
+      {
+        base,
+        quote: chartQuote(d, a.stock, quote),
+        lastPrice: a.lastPrice,
+        positions: d.positions,
+        balances: d.balances,
+        orders: d.orders,
+        account: several ? account.label : undefined,
+        accountId: account.id,
+        stock: a.stock,
+      },
+      PNL_COLORS,
+    );
     for (const l of r.lines) if (l.role !== 'pnl') lines.push({ ...l, account });
   }
   // FIX-BOTLEVELGONE: only while the account still holds the bot's position (a close shows at once).

@@ -81,6 +81,8 @@ export interface PlatformTrading {
   };
   /** eToro: leverage and SL / TP on any position, short selling. */
   etoro?: true;
+  /** FD-ETOROCRYPTO: a broker that also trades coins (in USD): its form is offered on a coin's chart too. */
+  coins?: true;
   /** Alpaca: TP / SL as a bracket order (whole shares), extended hours (limit orders). */
   alpaca?: true;
   /** FD-PAPER: Sentiq's Paper Trading: shares long and short at 1×, TP / SL on any position; never real. */
@@ -194,6 +196,7 @@ export const TRADING: Record<ProviderId, PlatformTrading> = {
     amountIn: ['base', 'quote'],
     tif: ['gtc'],
     etoro: true,
+    coins: true,
     tradeSteps: [
       'Pe eToro: Settings → Trading → API Key Management → Create New Key.',
       'Alege mediul (Real sau Demo) și permisiunea „Write”.',
@@ -594,6 +597,11 @@ export interface InstrumentInfo {
    * only); null: the account's own (Bybit).
    */
   marginModes?: MarginMode[] | null;
+  /**
+   * FD-ETOROCRYPTO: a coin at eToro: the leverages eToro allows this account on it, for a long and for a short (an empty
+   * list: that side is not allowed). Absent: eToro's rules could not be read (the usual ones apply).
+   */
+  leverages?: { long: number[]; short: number[] };
 }
 
 /** One way: one position per symbol; hedge: a long and a short side by side (FD-KUCOINHEDGE, FD-HEDGEALL). */
@@ -642,6 +650,28 @@ export interface OrderPreview {
   warnings: string[];
   /** Blocking problems: the order cannot be confirmed. */
   errors: string[];
+  /** FD-ETOROFEES §2: an eToro opening's costs (absent / null: not known, another platform, a close). */
+  costs?: OrderCosts | null;
+}
+
+/** FD-ETOROFEES §2: what an eToro opening costs, in USD. */
+export interface OrderCosts {
+  /** The opening's fee and the closing's at today's price. */
+  open: number;
+  close: number;
+  /** Spread and markup, paid in the price (null: not known, the rule's estimate). */
+  inPrice: number | null;
+  /** Per night and per weekend (null: not said). */
+  overnight: number | null;
+  weekend: number | null;
+  /** The price it opens at; the price that covers the costs, and its move in percent (signed). */
+  entry: number;
+  breakEven: number;
+  breakEvenPct: number;
+  /** The sum taken from the budget. */
+  budget: number;
+  /** eToro's own figures (false: Sentiq's rule, estimated). */
+  quoted: boolean;
 }
 
 export interface OrderFollowUp {
@@ -700,3 +730,14 @@ export const isEtoroLeverage = (n: number): boolean => (ETORO_LEVERAGES as reado
 /** The largest one at most `n` (at least 1×): a remembered leverage eToro does not accept. */
 export const snapEtoroLeverage = (n: number): number => [...ETORO_LEVERAGES].reverse().find((l) => l <= n) ?? 1;
 export const ETORO_LEVERAGE_TEXT = 'La eToro, levierul e 1×, 2× sau 5×.';
+
+/**
+ * FD-ETOROCRYPTO: the leverages an eToro form offers: a coin's, the ones eToro allows on that side (none allowed: 1×,
+ * the order is refused with the reason); else the usual ones.
+ */
+export const etoroLeverageChoices = (ins: Pick<InstrumentInfo, 'leverages'> | undefined, side: OrderSide): number[] => {
+  const list = ins?.leverages?.[side === 'buy' ? 'long' : 'short'];
+  return list ? (list.length ? list : [1]) : [...ETORO_LEVERAGES];
+};
+/** The largest of `choices` at most `n`, else the smallest (a remembered leverage the coin does not take). */
+export const snapLeverageTo = (choices: readonly number[], n: number): number => [...choices].reverse().find((l) => l <= n) ?? choices[0] ?? 1;

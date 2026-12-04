@@ -97,7 +97,19 @@ export function registerJobs(ctx: AppContext): void {
       if (results.some((r) => r.inserted > 0)) {
         scheduler.nudge('sentiment.score', 1000);
         scheduler.nudge('sentiment.ai', 3000);
+        scheduler.nudge('news.images', 5000);
       }
+    },
+  });
+
+  // FD-NEWSMAG §4: the preview picture of the pages of new stories whose feed gives none.
+  scheduler.add({
+    name: 'news.images',
+    everyMs: 2 * MIN,
+    firstDelayMs: 60_000,
+    timeoutMs: 3 * MIN,
+    run: async (signal) => {
+      await ctx.newsMedia.fillImages(signal);
     },
   });
 

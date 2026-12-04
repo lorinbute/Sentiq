@@ -169,7 +169,6 @@ export const SLINGSHOT_GROUPS: GroupDef<SlingshotParams>[] = [
 
 /** FD-VWAPIND: what [DE] VWAP's form says above its fields (its rules in a sentence; it has no TradingView original). */
 export const VWAP_IND_INTRO = 'Strategia VWAP: LONG când o lumânare închide peste VWAP după una sub el (SHORT: invers). TP la bandă, SL la banda opusă, ieșire la închiderea înapoi peste / sub VWAP.';
-const VWAP_ONE_SIDE = 'Cel puțin unul dintre Long Signals și Short Signals rămâne bifat.';
 /** Each state of a side's labels. */
 const vwapLooks = (side: 'long' | 'short'): FieldDef<VwapIndParams>[] => {
   const S = side === 'long' ? 'Long' : 'Short';
@@ -209,8 +208,9 @@ export const VWAP_IND_GROUPS: GroupDef<VwapIndParams>[] = [
   {
     title: 'Signals',
     fields: [
-      { key: 'showLong', label: 'Long Signals', kind: 'bool', tip: VWAP_ONE_SIDE, lockedWhen: (d) => (d.showShort ? null : VWAP_ONE_SIDE) },
-      { key: 'showShort', label: 'Short Signals', kind: 'bool', tip: VWAP_ONE_SIDE, lockedWhen: (d) => (d.showLong ? null : VWAP_ONE_SIDE) },
+      // FIX-VWAPSIDES: both may be off (Slingshot keeps its original's "at least one").
+      { key: 'showLong', label: 'Long Signals', kind: 'bool' },
+      { key: 'showShort', label: 'Short Signals', kind: 'bool' },
       {
         key: 'dayTrend',
         label: 'Only In The Day\'s Direction',

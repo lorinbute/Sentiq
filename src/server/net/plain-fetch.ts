@@ -5,6 +5,8 @@ import http, { type IncomingMessage } from 'node:http';
 import https from 'node:https';
 import { PassThrough, pipeline, Readable, Transform, type TransformCallback } from 'node:stream';
 import zlib from 'node:zlib';
+import { isIP } from 'node:net';
+import { isPrivateIp, PrivateAddressError, publicLookup } from './public-url.ts';
 
 /** A body compressed in a way that is not decoded here (Brotli, zstd). */
 export class BrotliRefused extends Error {
@@ -19,6 +21,8 @@ export interface PlainInit {
   headers?: Record<string, string>;
   body?: string;
   signal?: AbortSignal;
+  /** TD-NEWSMAG §5: connect only to public internet addresses (every hop of a redirect, checked when connecting). */
+  publicOnly?: boolean;
 }
 
 const MAX_REDIRECTS = 20;
@@ -35,7 +39,7 @@ export async function plainFetch(input: string | URL, init: PlainInit = {}): Pro
   for (const [k, v] of Object.entries(init.headers ?? {})) headers[k.toLowerCase()] = v;
   headers['accept-encoding'] ??= 'gzip, deflate';
   for (let hops = 0; ; hops++) {
-    const res = await send(url, method, headers, body, init.signal);
+    const res = await send(url, method, headers, body, init.signal, init.publicOnly ?? false);
     const status = res.statusCode ?? 0;
     const location = res.headers.location;
     if (REDIRECTS.has(status) && location) {
@@ -57,11 +61,15 @@ export async function plainFetch(input: string | URL, init: PlainInit = {}): Pro
   }
 }
 
-function send(url: URL, method: string, headers: Record<string, string>, body: string | undefined, signal?: AbortSignal): Promise<IncomingMessage> {
+function send(url: URL, method: string, headers: Record<string, string>, body: string | undefined, signal: AbortSignal | undefined, publicOnly: boolean): Promise<IncomingMessage> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return Promise.reject(new TypeError(`Protocol nesuportat: ${url.protocol}`));
+  if (publicOnly) {
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    if ((isIP(host) && isPrivateIp(host)) || (url.port && url.port !== '80' && url.port !== '443')) return Promise.reject(new PrivateAddressError(`Adresă internă: ${url.host}`));
+  }
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
-    const req = (url.protocol === 'https:' ? https : http).request(url, { method, headers }, (res) => {
+    const req = (url.protocol === 'https:' ? https : http).request(url, { method, headers, ...(publicOnly ? { lookup: publicLookup as never } : {}) }, (res) => {
       signal?.removeEventListener('abort', onAbort);
       // A timeout while the body is read destroys it with the same reason.
       if (signal) {

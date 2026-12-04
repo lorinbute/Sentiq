@@ -13,9 +13,12 @@ describe('the symbol list prefs', () => {
   });
 
   it('read a stored value, or the default for anything unreadable', () => {
-    expect(parsePrefs(JSON.stringify({ width: 340, hidden: true }))).toEqual({ width: 340, hidden: true });
-    expect(parsePrefs(JSON.stringify({ width: 5000 }))).toEqual({ width: WATCHLIST_MAX, hidden: false });
-    expect(parsePrefs('not json')).toEqual({ width: WATCHLIST_DEFAULT, hidden: false });
-    expect(parsePrefs(null)).toEqual({ width: WATCHLIST_DEFAULT, hidden: false });
+    expect(parsePrefs(JSON.stringify({ width: 340, hidden: true }))).toEqual({ width: 340, hidden: true, panel: 'list' });
+    expect(parsePrefs(JSON.stringify({ width: 5000 }))).toEqual({ width: WATCHLIST_MAX, hidden: false, panel: 'list' });
+    expect(parsePrefs('not json')).toEqual({ width: WATCHLIST_DEFAULT, hidden: false, panel: 'list' });
+    expect(parsePrefs(null)).toEqual({ width: WATCHLIST_DEFAULT, hidden: false, panel: 'list' });
+    // FD-TVLAYOUT §1: the right panel chosen (signals, alerts); anything else is the list.
+    expect(parsePrefs(JSON.stringify({ panel: 'signals' })).panel).toBe('signals');
+    expect(parsePrefs(JSON.stringify({ panel: 'news' })).panel).toBe('list');
   });
 });

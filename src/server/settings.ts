@@ -2,6 +2,7 @@ import { AI_PROVIDERS, type AiProvider } from '../shared/ai.ts';
 import { CHART_SYMBOL_RE, settingsSchema, type AiKeyView, type Settings, type SettingsView } from '../shared/settings.ts';
 import { salvageChartLines } from '../shared/hlines.ts';
 import { salvageChartStyle } from '../shared/chart-style.ts';
+import { salvageChartLayouts } from '../shared/layouts.ts';
 import { isFavoriteId, STUDY_MAX, studyMemoryEntrySchema, studySchema, type FavoriteId, type Study, type StudyMemoryEntry } from '../shared/studies.ts';
 import { salvageOrderTicket } from '../shared/trading.ts';
 import { isValidTimeZone, systemTimeZone } from '../shared/time.ts';
@@ -81,7 +82,30 @@ export function checkAiKeyShape(key: string): void {
 export const isDevMail = (r: { apiKey: string | null; from: string }) => !r.apiKey || /(^|<)onboarding@resend\.dev>?$/i.test(r.from.trim());
 
 /** Settings each user has for themselves (FD-USERS §2); the rest are global and only the admin changes them. */
-export const USER_KEYS = ['timezone', 'market', 'scanner', 'calendar', 'indicator', 'lma', 'vwapInd', 'charts', 'ai', 'studies', 'studyFavorites', 'studyMemory', 'orderTicket', 'stockNews', 'chartLines', 'hlineTemplate', 'chartStyle', 'trades', 'bots'] as const;
+// FD-CHARTOWN (4 Dec 2026): `chartLayouts` too, as TD-TVLAYOUT meant (it was left global: one layout for every account,
+// saved by the admin only; migration 23 moved it to the admin's row).
+export const USER_KEYS = [
+  'timezone',
+  'market',
+  'scanner',
+  'calendar',
+  'indicator',
+  'lma',
+  'vwapInd',
+  'charts',
+  'ai',
+  'studies',
+  'studyFavorites',
+  'studyMemory',
+  'orderTicket',
+  'stockNews',
+  'chartLines',
+  'hlineTemplate',
+  'chartStyle',
+  'chartLayouts',
+  'trades',
+  'bots',
+] as const;
 type UserKey = (typeof USER_KEYS)[number];
 const isUserKey = (k: string): k is UserKey => (USER_KEYS as readonly string[]).includes(k);
 
@@ -217,10 +241,10 @@ export class SettingsService {
       else if (key === 'orderTicket') out.orderTicket = salvageOrderTicket(stored.orderTicket);
       else if (key === 'chartLines') out.chartLines = salvageChartLines(stored.chartLines, CHART_SYMBOL_RE);
       else if (key === 'chartStyle') out.chartStyle = salvageChartStyle(stored.chartStyle);
+      else if (key === 'chartLayouts') out.chartLayouts = salvageChartLayouts(stored.chartLayouts);
     }
     return out as Settings;
   }
-
 
   private validate(merged: unknown): Settings {
     const res = settingsSchema.safeParse(merged);
@@ -395,9 +419,7 @@ export class SettingsService {
       twelveDataKeySet: td !== null,
       twelveDataKeyHint: td ? secretHint(td) : null,
       // The mail settings are the admin's alone (FD-ADMINSET §1).
-      ...(resend
-        ? { resendKeySet: resend.apiKey !== null, resendKeyHint: resend.apiKey ? secretHint(resend.apiKey) : null, resendFrom: resend.from, resendDev: isDevMail(resend) }
-        : {}),
+      ...(resend ? { resendKeySet: resend.apiKey !== null, resendKeyHint: resend.apiKey ? secretHint(resend.apiKey) : null, resendFrom: resend.from, resendDev: isDevMail(resend) } : {}),
     };
   }
 
@@ -474,9 +496,7 @@ export class SettingsService {
 
   /** The enabled users who have a key of this name. */
   async usersWithKey(name: string): Promise<number[]> {
-    return (
-      await this.db.all<{ id: number }>('SELECT u.id FROM users u JOIN user_keys k ON k.user_id = u.id WHERE k.name = ? AND u.disabled_at IS NULL ORDER BY u.id', [name])
-    ).map((r) => r.id);
+    return (await this.db.all<{ id: number }>('SELECT u.id FROM users u JOIN user_keys k ON k.user_id = u.id WHERE k.name = ? AND u.disabled_at IS NULL ORDER BY u.id', [name])).map((r) => r.id);
   }
 
   /** The user's AI keys. */
@@ -517,19 +537,21 @@ export class SettingsService {
     return this.db.tx(async () => {
       const row = await this.db.get<{ value: string }>('SELECT value FROM settings WHERE [key] = ?', [LEGACY_TWELVEDATA_KEY]);
       if (!row) return false;
-      await this.db.run(
-        `IF NOT EXISTS (SELECT 1 FROM user_keys WHERE user_id = @u AND name = @n) INSERT INTO user_keys(user_id, name, secret, updated_at) VALUES (@u, @n, @s, @t)`,
-        { u: adminId, n: TWELVEDATA, s: row.value, t: this.now() },
-      );
+      await this.db.run(`IF NOT EXISTS (SELECT 1 FROM user_keys WHERE user_id = @u AND name = @n) INSERT INTO user_keys(user_id, name, secret, updated_at) VALUES (@u, @n, @s, @t)`, {
+        u: adminId,
+        n: TWELVEDATA,
+        s: row.value,
+        t: this.now(),
+      });
       // The plan read for it and the credits it used today are the admin's now.
       for (const [from, to] of [
         [tdPlanKey(), tdPlanKey(String(adminId))],
         [tdUsageKey(), tdUsageKey(String(adminId))],
       ] as const) {
-        await this.db.run(
-          'IF NOT EXISTS (SELECT 1 FROM market_cache WHERE [key] = @to) UPDATE market_cache SET [key] = @to WHERE [key] = @from; DELETE FROM market_cache WHERE [key] = @from',
-          { from, to },
-        );
+        await this.db.run('IF NOT EXISTS (SELECT 1 FROM market_cache WHERE [key] = @to) UPDATE market_cache SET [key] = @to WHERE [key] = @from; DELETE FROM market_cache WHERE [key] = @from', {
+          from,
+          to,
+        });
       }
       await this.db.run('DELETE FROM settings WHERE [key] = ?', [LEGACY_TWELVEDATA_KEY]);
       return true;

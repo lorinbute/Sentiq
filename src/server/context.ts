@@ -5,10 +5,12 @@ import { AccountsService, defaultClientFactory, type BrokerFactory, type ClientF
 import { TradingService, type TraderFactory } from './exchange/trading/service.ts';
 import { CalendarService } from './calendar/service.ts';
 import { WatchlistService } from './watchlists/service.ts';
+import { DrawingService } from './watchlists/drawings.ts';
 import { RetagQueue } from './news/retag-queue.ts';
 import { retagRecent } from './news/ingest.ts';
 import { SymbolProfiles } from './market/profile.ts';
 import { StockLogos } from './market/stock-logos.ts';
+import { NewsMedia } from './news/news-media.ts';
 import { EconomyService } from './economy/service.ts';
 import { buildDayContext } from './summary/context.ts';
 import { SummaryService } from './summary/service.ts';
@@ -93,10 +95,14 @@ export interface AppContext {
   throttle: Throttle;
   /** FD-WATCHLISTS: each user's lists of symbols. */
   watchlists: WatchlistService;
+  /** FD-TVLAYOUT: the drawings of each chart's symbol. */
+  drawings: DrawingService;
   /** FD-WATCHLISTS §3: a symbol's description and quarterly results. */
   profiles: SymbolProfiles;
   /** FD-STOCKLOGOS: the companies' logos, downloaded once from TradingView and kept for everyone. */
   stockLogos: StockLogos;
+  /** FD-NEWSMAG: the stories' pictures (read from their pages, served through Sentiq) and their articles' text. */
+  newsMedia: NewsMedia;
   /** The last 7 days of news tagged again after the symbols followed change, in the background. */
   retag: RetagQueue;
 }
@@ -258,9 +264,11 @@ export async function createContext(config: AppConfig, log: Logger, overrides: C
   const mailer = new Mailer(() => settings.getResend(), log);
   const throttle = new Throttle();
   const watchlists = new WatchlistService(db);
+  const drawings = new DrawingService(db);
   const profiles = new SymbolProfiles(db, log, stocks.nasdaq);
   // FIX-LOGOBACKUP: a share TradingView has no logo for, from Twelve Data (the asking user's key).
   const stockLogos = new StockLogos(db, log, Date.now, (symbol, userId) => stocks.logoUrl(symbol, userId));
+  const newsMedia = new NewsMedia(db, log);
   const retag = new RetagQueue(async () => retagRecent(db, await coins.get(), Date.now() - 7 * 86_400_000, await coins.classifier()), log);
   return {
     config,
@@ -296,8 +304,10 @@ export async function createContext(config: AppConfig, log: Logger, overrides: C
     mailer,
     throttle,
     watchlists,
+    drawings,
     profiles,
     stockLogos,
+    newsMedia,
     retag,
   };
 }

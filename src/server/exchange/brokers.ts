@@ -7,6 +7,8 @@ import { addDays, DAY_MS, dayKey, zonedTimeToUtc } from '../../shared/time.ts';
 import type { BalanceRow, ErrorCode, FillRow, OrderRow, PositionRow } from './accounts.ts';
 import type { HistoryMarket } from './trade-history.ts';
 import { etoroListedById } from './trading/etoro.ts';
+import { coinOfEtoro } from '../../shared/etoro-coins.ts';
+import { etoroTradeFees, parseOpenCost, type EtoroFeeBasis, type EtoroOpenCost } from './etoro-fees.ts';
 
 export type BrokerId = 'trading212' | 'etoro' | 'ibkr' | 'alpaca';
 export const BROKER_IDS: readonly BrokerId[] = ['trading212', 'etoro', 'ibkr', 'alpaca'];
@@ -40,7 +42,14 @@ export interface BrokerAdapter {
   test(): Promise<void>;
   load(): Promise<BrokerSnapshot>;
   /** FD-BROKERSTATS: the trades closed since `from` (without it, the account has no closed-trade stats). */
-  closedTrades?(from: number): Promise<ClosedTrades>;
+  /** `store`: FD-ETOROFEES, where eToro's opening orders' fees are kept (read once each). */
+  closedTrades?(from: number, store?: OpenCostStore): Promise<ClosedTrades>;
+}
+
+/** FD-ETOROFEES: the opening orders' fees already read, by order id (an order never changes). */
+export interface OpenCostStore {
+  read(): Promise<Map<string, EtoroOpenCost>>;
+  save(orderId: string, cost: EtoroOpenCost): Promise<void>;
 }
 
 /** FD-BROKERSTATS: one closed trade (a closed position, or an order that closed or reduced one). */
@@ -383,12 +392,27 @@ interface EtoroInstrument {
   name: string;
   type: string;
 }
+/**
+ * FD-ETOROCRYPTO: an eToro instrument as Sentiq shows it: a coin by the chart's name (SHIBXM: SHIB, MIOTA: IOTA) with
+ * the coins one eToro unit holds; anything else as it is.
+ */
+export function etoroAsset(info: { symbol: string; type: string }): { symbol: string; scale: number; crypto: boolean } {
+  if (!/crypto/i.test(info.type)) return { symbol: info.symbol, scale: 1, crypto: false };
+  const c = coinOfEtoro(info.symbol);
+  return { symbol: c.coin, scale: c.scale, crypto: true };
+}
+
 /** Instrument id → symbol, shared by the eToro accounts (metadata rarely changes). */
 const etoroInstruments = new Map<number, { info: EtoroInstrument; at: number }>();
 const ETORO_META_TTL = 24 * 3_600_000;
 /** Trade history pages: 100 trades each (the page size eToro allows elsewhere), at most 20 (2 000 trades). */
 const ETORO_PAGE_SIZE = 100;
 const ETORO_HISTORY_PAGES = 20;
+/**
+ * FD-ETOROFEES: opening orders read at one reading of the history, at most. eToro allows 60 lookups a minute, shared
+ * with following the orders sent; the history is read again after 5 minutes, which reads the next ones.
+ */
+export const ETORO_FEE_LOOKUPS = 30;
 
 class Etoro implements BrokerAdapter {
   private readonly headers: Record<string, string>;
@@ -477,18 +501,34 @@ class Etoro implements BrokerAdapter {
     for (const { p, copiedFrom } of all) {
       const id = num(pick(p, 'instrumentID', 'instrumentId'));
       const info = id !== null ? (meta.get(id) as EtoroInstrument) : { symbol: '?', name: '?', type: '' };
-      const units = num(p.units) ?? 0;
-      const openRate = num(p.openRate);
+      // FD-ETOROCRYPTO: a coin by the chart's name, its units and rates the coin's (SHIBxM: 1 000 000 coins a unit).
+      const coin = etoroAsset(info);
+      const per = (v: number | null) => (v === null || coin.scale === 1 ? v : v / coin.scale);
+      const units = (num(p.units) ?? 0) * coin.scale;
+      const openRate = per(num(p.openRate));
       const lev = num(p.leverage) ?? 1;
       const isBuy = p.isBuy !== false;
       const u = obj(p.unrealizedPnL) ?? {};
       const pnl = num(pick(u, 'pnL', 'pnl')) ?? num(p.netProfit);
-      const close = num(u.closeRate) ?? num(p.currentRate);
+      const close = per(num(u.closeRate) ?? num(p.currentRate));
       const posId = str(pick(p, 'positionID', 'positionId')) ?? randomUUID();
       const holding = lev === 1 && isBuy;
-      const symbol = `${info.symbol}/USD`;
+      const symbol = `${coin.symbol}/USD`;
+      const cryptoMark = coin.crypto ? { crypto: true } : {};
       if (holding) {
-        const h = holdings.get(info.symbol) ?? { units: 0, cost: 0, pnl: 0, value: 0, avgSum: 0, price: close, name: info.name, crypto: /crypto/i.test(info.type), notes: new Set<string>(), ids: [], instrumentId: id };
+        const h = holdings.get(coin.symbol) ?? {
+          units: 0,
+          cost: 0,
+          pnl: 0,
+          value: 0,
+          avgSum: 0,
+          price: close,
+          name: info.name,
+          crypto: coin.crypto,
+          notes: new Set<string>(),
+          ids: [],
+          instrumentId: id,
+        };
         // FD-TRADING: a holding is closed position by position (copied ones belong to the copy, not to the user).
         if (!copiedFrom) h.ids.push(posId);
         // `amount` (invested) and the PnL are in USD; rates are in the instrument's currency (EUR for a German share).
@@ -500,7 +540,7 @@ class Etoro implements BrokerAdapter {
         h.value += invested !== null && pnl !== null ? invested + pnl : close !== null ? close * units : 0;
         h.price = close ?? h.price;
         if (copiedFrom) h.notes.add(`copiat de la ${copiedFrom}`);
-        holdings.set(info.symbol, h);
+        holdings.set(coin.symbol, h);
       } else {
         positions.push({
           symbol,
@@ -518,38 +558,75 @@ class Etoro implements BrokerAdapter {
           // FIX-DECIMALS: what it took from the account (eToro's invested amount, in USD), the chart's box.
           margin: num(p.amount),
           ...(copiedFrom || id === null ? {} : { ref: { positionIds: [posId], instrumentId: id } }),
+          ...cryptoMark,
         });
       }
       // The position's stop-loss / take-profit become orders, so the chart can show them with their PnL (FD-PNL).
       const market = holding ? 'spot' : 'futures';
       const closing = isBuy ? 'sell' : 'buy';
-      const sl = num(p.stopLossRate);
-      const tp = num(p.takeProfitRate);
+      const sl = per(num(p.stopLossRate));
+      const tp = per(num(p.takeProfitRate));
       if (sl !== null && sl > 0 && p.isNoStopLoss !== true) {
-        orders.push({ id: `sl-${posId}`, market, symbol, type: 'stop', side: closing, price: null, triggerPrice: sl, amount: units, filled: null, status: 'open', timestamp: null, reduceOnly: true, stop: isBuy ? 'down' : 'up', cancellable: false });
+        orders.push({
+          id: `sl-${posId}`,
+          market,
+          symbol,
+          type: 'stop',
+          side: closing,
+          price: null,
+          triggerPrice: sl,
+          amount: units,
+          filled: null,
+          status: 'open',
+          timestamp: null,
+          reduceOnly: true,
+          stop: isBuy ? 'down' : 'up',
+          cancellable: false,
+          ...cryptoMark,
+        });
       }
       if (tp !== null && tp > 0 && p.isNoTakeProfit !== true) {
-        orders.push({ id: `tp-${posId}`, market, symbol, type: 'limit', side: closing, price: tp, triggerPrice: null, amount: units, filled: null, status: 'open', timestamp: null, reduceOnly: true, stop: null, cancellable: false });
+        orders.push({
+          id: `tp-${posId}`,
+          market,
+          symbol,
+          type: 'limit',
+          side: closing,
+          price: tp,
+          triggerPrice: null,
+          amount: units,
+          filled: null,
+          status: 'open',
+          timestamp: null,
+          reduceOnly: true,
+          stop: null,
+          cancellable: false,
+          ...cryptoMark,
+        });
       }
     }
     for (const o of entry) {
       const id = num(pick(o, 'instrumentID', 'instrumentId'));
       const info = id !== null ? (meta.get(id) as EtoroInstrument) : { symbol: '?', name: '?', type: '' };
+      const coin = etoroAsset(info);
+      const units = num(o.units);
+      const rate = num(pick(o, 'rate', 'openRate'));
       orders.push({
         id: str(pick(o, 'orderID', 'orderId')) ?? randomUUID(),
         market: (num(o.leverage) ?? 1) > 1 ? 'futures' : 'spot',
-        symbol: `${info.symbol}/USD`,
+        symbol: `${coin.symbol}/USD`,
         type: 'limit',
         side: o.isBuy === false ? 'sell' : 'buy',
-        price: num(pick(o, 'rate', 'openRate')),
+        price: rate === null || coin.scale === 1 ? rate : rate / coin.scale,
         triggerPrice: null,
-        amount: num(o.units) ?? num(o.amount),
+        amount: units !== null ? units * coin.scale : num(o.amount),
         filled: null,
         status: 'open',
         timestamp: Date.parse(String(pick(o, 'openDateTime', 'occurred') ?? '')) || null,
         reduceOnly: false,
         stop: null,
         leverage: num(o.leverage) ?? 1,
+        ...(coin.crypto ? { crypto: true } : {}),
       });
     }
     const listed = new Set(orders.map((o) => o.id));
@@ -558,16 +635,19 @@ class Etoro implements BrokerAdapter {
       if (!oid || listed.has(oid)) continue;
       const id = num(pick(o, 'instrumentID', 'instrumentId'));
       const info = id !== null ? (meta.get(id) as EtoroInstrument) : { symbol: '?', name: '?', type: '' };
+      const coin = etoroAsset(info);
+      const per = (v: number | null) => (v === null || coin.scale === 1 ? v : v / coin.scale);
       const lev = num(o.leverage) ?? 1;
       const isBuy = o.isBuy !== false;
-      const units = num(o.amountInUnits);
-      const sl = num(o.stopLossRate);
-      const tp = num(o.takeProfitRate);
+      const inUnits = num(o.amountInUnits);
+      const units = inUnits === null ? null : inUnits * coin.scale;
+      const sl = per(num(o.stopLossRate));
+      const tp = per(num(o.takeProfitRate));
       orders.push({
         id: oid,
         // As its position will be: an unleveraged buy a holding, anything else a position (leverage / short).
         market: lev === 1 && isBuy ? 'spot' : 'futures',
-        symbol: `${info.symbol}/USD`,
+        symbol: `${coin.symbol}/USD`,
         type: 'market',
         side: isBuy ? 'buy' : 'sell',
         price: null,
@@ -581,6 +661,7 @@ class Etoro implements BrokerAdapter {
         leverage: lev,
         stopLoss: sl !== null && sl > 0 && o.isNoStopLoss !== true ? sl : null,
         takeProfit: tp !== null && tp > 0 && o.isNoTakeProfit !== true ? tp : null,
+        ...(coin.crypto ? { crypto: true } : {}),
       });
     }
     const balances: BalanceRow[] = [...holdings.entries()].map(([sym, h]) => ({
@@ -606,15 +687,66 @@ class Etoro implements BrokerAdapter {
   }
 
   /**
-   * FD-BROKERSTATS: the positions closed since `from` (a partial close is one of them), each with its net in USD (eToro's
-   * `netProfit` less its `fees`, FD-TRADEDETAIL). Pages are numbered from 1, as everywhere in eToro's API; the order of the rows is not documented.
+   * FD-ETOROFEES: the order that opened a position (its fees): the cost read; null when eToro has no such order (kept,
+   * not asked again); `undefined` on any other failure (asked again next time). A 429 is thrown: no more this time.
    */
-  async closedTrades(from: number): Promise<ClosedTrades> {
+  private async lookupOrder(orderId: string): Promise<EtoroOpenCost | null | undefined> {
+    const seg = this.env === 'demo' ? 'demo/' : '';
+    let r: HttpResponse;
+    try {
+      r = await httpRequest(`https://public-api.etoro.com/api/v2/trading/info/${seg}orders:lookup?orderId=${encodeURIComponent(orderId)}`, { headers: { ...this.headers, 'x-request-id': randomUUID() } });
+    } catch {
+      return undefined;
+    }
+    if (r.status === 429) throw new BrokerError('RATE_LIMIT', 'eToro: prea multe cereri');
+    if (r.status === 404) return { fee: null, settlement: null, units: null };
+    if (r.status !== 200) return undefined;
+    try {
+      return parseOpenCost(JSON.parse(r.body)) ?? { fee: null, settlement: null, units: null };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** FD-ETOROFEES: the opening orders' fees, those kept and up to `ETORO_FEE_LOOKUPS` read now; a store that fails: none. */
+  private async openCosts(orderIds: string[], store: OpenCostStore | undefined): Promise<Map<string, EtoroOpenCost>> {
+    if (!store) return new Map();
+    let known: Map<string, EtoroOpenCost>;
+    try {
+      known = await store.read();
+    } catch {
+      return new Map();
+    }
+    // Newest first (the rows' order), so the trades of the days the user looks at are exact first.
+    const missing = [...new Set(orderIds)].filter((id) => !known.has(id)).slice(0, ETORO_FEE_LOOKUPS);
+    for (const id of missing) {
+      let cost: EtoroOpenCost | null | undefined;
+      try {
+        cost = await this.lookupOrder(id);
+      } catch {
+        break;
+      }
+      if (cost === undefined) continue;
+      const kept = cost ?? { fee: null, settlement: null, units: null };
+      known.set(id, kept);
+      await store.save(id, kept).catch(() => undefined);
+    }
+    return known;
+  }
+
+  /**
+   * FD-BROKERSTATS: the positions closed since `from` (a partial close is one of them), each with its net in USD.
+   * FD-ETOROFEES: the net is eToro's `netProfit` (the price's result) less the opening's and the closing's fee and the
+   * overnight fees (`fees`). Pages are numbered from 1, as everywhere in eToro's API; the order of the rows is not documented.
+   */
+  async closedTrades(from: number, store?: OpenCostStore): Promise<ClosedTrades> {
     const path = this.env === 'demo' ? '/api/v1/trading/info/trade/demo/history' : '/api/v1/trading/info/trade/history';
     // A date without a zone: a day earlier, so the period's first hours are surely in; the rows are filtered below.
     const minDate = new Date(from - DAY_MS).toISOString().slice(0, 10);
     const byId = new Map<string, ClosedTrade>();
     const instrumentOf = new Map<string, number | null>();
+    // FD-ETOROFEES: what each position's fees are computed from (its opening order, eToro's units and rates).
+    const feeOf = new Map<string, { orderId: string | null; profit: number | null; overnight: number | null; basis: EtoroFeeBasis }>();
     const seen = new Set<string>();
     const times: number[] = [];
     let capped = false;
@@ -636,7 +768,7 @@ class Etoro implements BrokerAdapter {
         if (closedAt < from) continue;
         // FD-TRADEDETAIL (read on the user's real history, 1 Dec 2026, with consent): `netProfit` is the price's result
         // alone ((close − open) × units, to the cent, on every row read); `fees` (overnight fees, 0.19 on a 2× position
-        // held overnight; positive: paid) comes off it apart. The net is what is left after them.
+        // held overnight; positive: paid) comes off it apart. FD-ETOROFEES: the trading fees too (below).
         const profit = num(r.netProfit);
         const fees = num(r.fees);
         const pnl = profit === null ? null : profit - (fees ?? 0);
@@ -648,6 +780,12 @@ class Etoro implements BrokerAdapter {
           return n !== null && n > 0 ? n : null;
         };
         instrumentOf.set(id, num(pick(r, 'instrumentId', 'instrumentID')));
+        feeOf.set(id, {
+          orderId: str(pick(r, 'orderId', 'orderID')),
+          profit,
+          overnight: fees,
+          basis: { units: num(r.units), openRate: num(r.openRate), closeRate: num(r.closeRate), leverage: lev, isBuy, crypto: false },
+        });
         byId.set(id, {
           id,
           closedAt,
@@ -663,7 +801,6 @@ class Etoro implements BrokerAdapter {
           leverage: lev,
           market: lev > 1 || !isBuy ? 'cfd' : 'stock',
           invested: level(pick(r, 'investment', 'initialInvestment')),
-          ...(fees !== null ? { fee: fees } : {}),
         });
       }
       // The end of the history; or a page that repeats the last one (a full page repeated: the paging is not followed).
@@ -682,8 +819,35 @@ class Etoro implements BrokerAdapter {
       const iid = instrumentOf.get(t.id);
       const info = iid !== null && iid !== undefined ? meta.get(iid) : undefined;
       if (!info) continue;
-      t.symbol = info.symbol;
-      if (t.market === 'stock' && /crypto/i.test(info.type)) t.market = 'crypto';
+      // FD-ETOROCRYPTO: a coin by the chart's name, its quantity and prices the coin's.
+      const coin = etoroAsset(info);
+      t.symbol = coin.symbol;
+      if (coin.scale !== 1) {
+        const per = (v: number | null | undefined) => (v == null ? (v ?? null) : v / coin.scale);
+        t.qty = t.qty == null ? t.qty : t.qty * coin.scale;
+        t.entry = per(t.entry);
+        t.exit = per(t.exit);
+        t.sl = per(t.sl);
+        t.tp = per(t.tp);
+      }
+      if (t.market === 'stock' && coin.crypto) t.market = 'crypto';
+      const f = feeOf.get(t.id);
+      if (f && coin.crypto) f.basis.crypto = true;
+    }
+    // FD-ETOROFEES: each position's fees (its order's where read, else the rule; a coin without its order: unknown).
+    const costs = await this.openCosts(
+      [...byId.values()].sort((a, b) => b.closedAt - a.closedAt).flatMap((t) => feeOf.get(t.id)?.orderId ?? []),
+      store,
+    );
+    for (const t of byId.values()) {
+      const f = feeOf.get(t.id);
+      if (!f) continue;
+      const fee = etoroTradeFees(f.basis, f.orderId ? (costs.get(f.orderId) ?? null) : null);
+      const overnight = f.overnight ?? 0;
+      t.fee = fee ? Math.round((fee.open + fee.close) * 100) / 100 : null;
+      t.funding = overnight !== 0 ? -overnight : null;
+      t.pnl = f.profit === null ? null : f.profit - overnight - (fee ? fee.open + fee.close : 0);
+      t.net = t.pnl;
     }
     return { currency: 'USD', trades: [...byId.values()], coveredFrom, asOf: null };
   }

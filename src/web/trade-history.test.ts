@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import type { TradeHistory, TradeHistoryRow } from '../shared/api-types.ts';
-import { feeRateText, FROM_JOURNAL, HistoryCards, HistoryTable, historyNotes, marketText, TradeDetailBody } from './components/TradeHistory.tsx';
+import { feeRateText, FROM_JOURNAL, HistoryCards, HistoryTable, historyDays, historyNotes, marketText, TradeDetailBody } from './components/TradeHistory.tsx';
 
 const T = Date.parse('2026-11-09T10:00:00Z');
 const row = (r: Partial<TradeHistoryRow> & Pick<TradeHistoryRow, 'key'>): TradeHistoryRow => ({
@@ -89,7 +89,13 @@ describe('FD-TRADES: the history panel', () => {
   });
 
   it('shares in cents, without the currency; a CFD with its leverage; an unknown instrument has no chart link', () => {
-    const html = render([row({ key: 'a|9', source: 'account', bot: null, symbol: 'NVDA', market: 'cfd', leverage: 5, side: 'long', entry: 171.2, exit: 175.5, sl: 150, tp: null, currency: 'USD' }), row({ key: 'a|10', source: 'account', bot: null, symbol: '#3003', market: 'stock', leverage: 1 })], 'stocks');
+    const html = render(
+      [
+        row({ key: 'a|9', source: 'account', bot: null, symbol: 'NVDA', market: 'cfd', leverage: 5, side: 'long', entry: 171.2, exit: 175.5, sl: 150, tp: null, currency: 'USD' }),
+        row({ key: 'a|10', source: 'account', bot: null, symbol: '#3003', market: 'stock', leverage: 1 }),
+      ],
+      'stocks',
+    );
     const t = text(html);
     expect(t).toContain('CFD 5×');
     expect(t).toContain('171,20');
@@ -100,7 +106,13 @@ describe('FD-TRADES: the history panel', () => {
   });
 
   it('on a phone, a card per trade with the same values, none off to the side', () => {
-    const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(HistoryCards, { rows: [row({ key: 'b|7' }), row({ key: 'o|1', open: true, exit: null, closedAt: null, reason: null })], account: { kind: 'crypto' }, tz: 'Europe/Bucharest' })));
+    const html = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(HistoryCards, { rows: [row({ key: 'b|7' }), row({ key: 'o|1', open: true, exit: null, closedAt: null, reason: null })], account: { kind: 'crypto' }, tz: 'Europe/Bucharest' }),
+      ),
+    );
     const t = text(html);
     expect(html.match(/<li /g)).toHaveLength(2);
     for (const label of ['Intrare', 'Ieșire', 'SL', 'TP', 'Intrat', 'Ieșit', 'Sumă', 'Făcută de']) expect(html).toContain(`<dt class="text-[11.5px] text-faint">${label}</dt>`);
@@ -138,14 +150,37 @@ describe('FD-TRADES: the history panel', () => {
   });
 
   it('the notes: no platform history, an unreadable one, IBKR, a history too long, too many rows', () => {
-    const h: TradeHistory = { period: '30d', from: T - 30 * 86_400_000, to: T, rows: [], truncated: false, supported: true, error: null, limited: false, asOf: null, fetchedAt: T };
+    const h: TradeHistory = {
+      period: '30d',
+      from: T - 30 * 86_400_000,
+      to: T,
+      rows: [],
+      truncated: false,
+      supported: true,
+      error: null,
+      limited: false,
+      asOf: null,
+      fetchedAt: T,
+      days: [],
+      open: null,
+      sumsCurrency: 'USDT',
+    };
     expect(historyNotes(h, { exchange: 'kucoin', kind: 'crypto' })).toEqual([]);
-    expect(historyNotes({ ...h, supported: false }, { exchange: 'binance', kind: 'crypto' })).toEqual(['Binance nu dă prin API istoricul pozițiilor închise: aici apar doar tranzacțiile boților Sentiq.']);
-    expect(historyNotes({ ...h, error: { code: 'NETWORK', message: 'x' } }, { exchange: 'kucoin', kind: 'crypto' })).toEqual(['Istoricul contului nu s-a putut citi (problemă de rețea): se văd doar tranzacțiile boților.']);
-    expect(historyNotes({ ...h, error: { code: 'AUTH', message: 'Invalid KC-API-KEY' } }, { exchange: 'kucoin', kind: 'crypto' })[0]).toBe('Istoricul contului nu s-a putut citi (cheia API e invalidă sau a expirat: Invalid KC-API-KEY): se văd doar tranzacțiile boților.');
+    expect(historyNotes({ ...h, supported: false }, { exchange: 'binance', kind: 'crypto' })).toEqual([
+      'Binance nu dă prin API istoricul pozițiilor închise: aici apar doar tranzacțiile boților Sentiq.',
+    ]);
+    expect(historyNotes({ ...h, error: { code: 'NETWORK', message: 'x' } }, { exchange: 'kucoin', kind: 'crypto' })).toEqual([
+      'Istoricul contului nu s-a putut citi (problemă de rețea): se văd doar tranzacțiile boților.',
+    ]);
+    expect(historyNotes({ ...h, error: { code: 'AUTH', message: 'Invalid KC-API-KEY' } }, { exchange: 'kucoin', kind: 'crypto' })[0]).toBe(
+      'Istoricul contului nu s-a putut citi (cheia API e invalidă sau a expirat: Invalid KC-API-KEY): se văd doar tranzacțiile boților.',
+    );
     expect(historyNotes({ ...h, asOf: Date.parse('2026-11-06T21:00:00Z') }, { exchange: 'ibkr', kind: 'stocks' })).toEqual(['Datele contului: până la închiderea bursei de vineri, 6 noiembrie.']);
     expect(historyNotes({ ...h, from: T, asOf: T - 86_400_000 }, { exchange: 'ibkr', kind: 'stocks' })[0]).toMatch(/^Interactive Brokers trimite tranzacțiile unei zile după închiderea ei/);
-    expect(historyNotes({ ...h, limited: true, truncated: true }, { exchange: 'etoro', kind: 'stocks' })).toEqual(['Istoricul contului e prea lung: Sentiq a citit doar o parte din el.', 'Sunt mai multe tranzacții decât se pot afișa: se văd cele mai recente.']);
+    expect(historyNotes({ ...h, limited: true, truncated: true }, { exchange: 'etoro', kind: 'stocks' })).toEqual([
+      'Istoricul contului e prea lung: Sentiq a citit doar o parte din el.',
+      'Sunt mai multe tranzacții decât se pot afișa: se văd cele mai recente.',
+    ]);
   });
 
   it('FIX-TRADESWITCH: no two children of the Trades page share a key (they would stay on screen when the account changes)', () => {
@@ -168,7 +203,25 @@ describe('FD-TRADES: the history panel', () => {
 describe('FD-TRADEDETAIL: a row opens its trade', () => {
   const detail = (r: TradeHistoryRow, kind: 'crypto' | 'stocks' = 'crypto') =>
     text(renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TradeDetailBody, { row: r, account: { kind, exchange: 'kucoin', label: 'KuCoin' }, tz: 'Europe/Bucharest' }))));
-  const sol = row({ key: 'a|1', source: 'account', bot: null, symbol: 'SOL/USDT', market: 'futures', side: 'long', leverage: 5, qty: 5.5, entry: 182.42, exit: 189.2, pnl: 35.88, pnlPct: 17.88, fee: 1.23, funding: -0.18, margin: 200.66, currency: 'USDT', reason: 'take profit' });
+  const sol = row({
+    key: 'a|1',
+    source: 'account',
+    bot: null,
+    symbol: 'SOL/USDT',
+    market: 'futures',
+    side: 'long',
+    leverage: 5,
+    qty: 5.5,
+    entry: 182.42,
+    exit: 189.2,
+    pnl: 35.88,
+    pnlPct: 17.88,
+    fee: 1.23,
+    funding: -0.18,
+    margin: 200.66,
+    currency: 'USDT',
+    reason: 'take profit',
+  });
 
   it('the net on top, then the gross, the fee (with its rate), the funding and the net, each with its percent of the sum', () => {
     const t = detail(sol);
@@ -206,5 +259,47 @@ describe('FD-TRADEDETAIL: a row opens its trade', () => {
     expect(render([sol])).not.toContain('tabindex="0"');
     expect(feeRateText(0.0601)).toBe('0,06% din valoarea tranzacționată');
     expect(feeRateText(0.0125)).toBe('0,013% din valoarea tranzacționată');
+  });
+});
+
+describe('FD-TRADEDAYS: the history by day, each day with its heading', () => {
+  const sums = { trades: 2, wins: 1, losses: 1, won: 8.42, lost: -3.1, net: 5.32, used: 520.4, usedUnknown: 0, unknown: 0 };
+  const h = {
+    days: [
+      { day: '2026-11-08', since: null, ...sums, trades: 0, wins: 0, losses: 0, won: 0, lost: 0, net: 0, used: 0 },
+      { day: '2026-11-09', since: null, ...sums },
+    ],
+    open: { ...sums, trades: 1, wins: 1, losses: 0, lost: 0, net: 8.42, won: 8.42, used: 299.61, usedUnknown: 1 },
+    sumsCurrency: 'USDT',
+  };
+  const rows = [row({ key: 'b|1' }), row({ key: 'o|1', open: true, exit: null, closedAt: null, reason: null }), row({ key: 'b|2', pnl: -3.1 })];
+
+  it('the table: a body per group, the open first, then the days; each heading with its sums', () => {
+    const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(HistoryTable, { rows, account: { kind: 'crypto' }, tz: 'Europe/Bucharest', days: historyDays(h) })));
+    expect(html.match(/<tbody/g)).toHaveLength(2);
+    const t = text(html);
+    expect(t.indexOf('Deschise')).toBeLessThan(t.indexOf('Luni, 9 noiembrie'));
+    expect(t).toContain('1 tranzacție');
+    expect(t).toContain('1 fără sumă');
+    expect(t).toContain('Nerealizat');
+    expect(t).toMatch(/Folosit 520,40\s*USD/);
+    expect(t).toContain('Câștigat +8,42');
+    expect(t).toContain('Pierdut −3,10');
+    expect(t).toContain('Total +5,32 USDT');
+    expect(html).toContain('colSpan="11"');
+  });
+
+  it('the phone cards: the same groups, the heading on two lines', () => {
+    const t = text(renderToStaticMarkup(createElement(MemoryRouter, null, createElement(HistoryCards, { rows, account: { kind: 'crypto' }, tz: 'Europe/Bucharest', days: historyDays(h) }))));
+    expect(t.indexOf('Deschise')).toBeLessThan(t.indexOf('Luni, 9 noiembrie'));
+    expect(t).toContain('2 tranzacții · folosit');
+    expect(t).toContain('+8,42 / −3,10');
+  });
+
+  it('a server from before (no days): the rows in one list, no headings', () => {
+    expect(historyDays({ open: null, sumsCurrency: 'USD' } as unknown as Pick<TradeHistory, 'days' | 'open' | 'sumsCurrency'>)).toBeNull();
+    const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(HistoryTable, { rows, account: { kind: 'crypto' }, tz: 'Europe/Bucharest', days: null })));
+    expect(html.match(/<tbody/g)).toHaveLength(1);
+    expect(text(html)).not.toContain('Deschise');
   });
 });

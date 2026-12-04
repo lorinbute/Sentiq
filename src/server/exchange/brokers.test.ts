@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setFetchImpl } from '../net/http.ts';
 import { resetEtoroCaches } from './trading/etoro.ts';
+import type { EtoroOpenCost } from './etoro-fees.ts';
 import { brokerAdapter, brokerCacheSizes, BrokerError, fifoResults, flexDate, resetBrokerCaches, t212Symbol, utcTime, xmlElements, type ClosedTrade, type FifoExec } from './brokers.ts';
 
 type Route = (url: URL, init: RequestInit) => { status?: number; body: unknown; headers?: Record<string, string> } | undefined;
@@ -147,6 +148,42 @@ describe('eToro', () => {
     serve(at('/api/v1/trading/info/real/pnl', btc), (u) => (u.pathname === '/api/v2/market-data/instruments' ? { body: { results: [{ instrumentId: 100000, symbol: 'BTC', displayName: 'Bitcoin', type: 'Crypto' }] } } : undefined));
     const snap = await brokerAdapter('etoro', creds, 'real', noSleep).load();
     expect(snap.balances[0]).toMatchObject({ asset: 'BTC', crypto: true });
+  });
+
+  it('FD-ETOROCRYPTO: a coin „in millions” (SHIBxM) and an aliased one (MIOTA) by the chart’s name, in coins, marked crypto', async () => {
+    const coins = {
+      clientPortfolio: {
+        positions: [
+          // 3 SHIBxM units (3 000 000 SHIB) at 12 a unit; a 2× short of MIOTA; an Apple share.
+          { positionID: 21, instrumentID: 100259, isBuy: true, leverage: 1, units: 3, openRate: 12, amount: 36, stopLossRate: 10, takeProfitRate: 20, unrealizedPnL: { pnL: 1.5, closeRate: 12.5 } },
+          { positionID: 22, instrumentID: 100018, isBuy: false, leverage: 2, units: 400, openRate: 0.25, amount: 50, stopLossRate: 0.3, unrealizedPnL: { pnL: 2, closeRate: 0.24 } },
+          { positionID: 23, instrumentID: 1001, isBuy: true, leverage: 2, units: 1, openRate: 200, amount: 100, unrealizedPnL: { pnL: 5, closeRate: 210 } },
+        ],
+        ordersForOpen: [{ orderId: 31, instrumentId: 100259, isBuy: true, leverage: 1, amount: 20, amountInUnits: 2, stopLossRate: 9, takeProfitRate: 0, isNoTakeProfit: true }],
+      },
+    };
+    const results = [
+      { instrumentId: 100259, symbol: 'SHIBxM', displayName: 'Shiba (in millions)', type: 'Crypto' },
+      { instrumentId: 100018, symbol: 'MIOTA', displayName: 'IOTA', type: 'Crypto' },
+      { instrumentId: 1001, symbol: 'AAPL', displayName: 'Apple', type: 'Stocks' },
+    ];
+    serve(at('/api/v1/trading/info/real/pnl', coins), (u) => (u.pathname === '/api/v2/market-data/instruments' ? { body: { results } } : undefined));
+    const snap = await brokerAdapter('etoro', creds, 'real', noSleep).load();
+    expect(snap.balances).toEqual([
+      expect.objectContaining({ asset: 'SHIB', total: 3_000_000, avgPrice: 0.000012, price: 0.0000125, value: 37.5, crypto: true, ref: { positionIds: ['21'], instrumentId: 100259 } }),
+    ]);
+    expect(snap.positions).toEqual([
+      expect.objectContaining({ symbol: 'IOTA/USD', side: 'short', size: 400, entryPrice: 0.25, markPrice: 0.24, margin: 50, crypto: true }),
+      expect.objectContaining({ symbol: 'AAPL/USD', size: 1 }),
+    ]);
+    expect(snap.positions[1]?.crypto).toBeUndefined();
+    expect(snap.orders.map((o) => [o.id, o.symbol, o.triggerPrice ?? o.price, o.amount, o.crypto ?? false])).toEqual([
+      ['sl-21', 'SHIB/USD', 0.00001, 3_000_000, true],
+      ['tp-21', 'SHIB/USD', 0.00002, 3_000_000, true],
+      ['sl-22', 'IOTA/USD', 0.3, 400, true],
+      ['31', 'SHIB/USD', null, 2_000_000, true],
+    ]);
+    expect(snap.orders.find((o) => o.id === '31')).toMatchObject({ stopLoss: 0.000009, takeProfit: null });
   });
 
   it("FIX-ETOROMETA: an instrument eToro's market data does not know (a new listing) takes its symbol from eToro's own list", async () => {
@@ -402,13 +439,18 @@ describe('closed trades (FD-BROKERSTATS)', () => {
       expect(calls[0]?.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
       expect(h).toMatchObject({ currency: 'USD', coveredFrom: from, asOf: null });
       expect(h.trades).toHaveLength(102);
-      expect(counted(h.trades).find((t) => t.id === '500')).toEqual({ id: '500', closedAt: Date.parse('2026-10-06T08:00:00Z'), pnl: 0, net: 0 });
+      // FD-ETOROFEES: a real share (1×, long, its order not read: no store): 1 USD at the open and 1 at the close.
+      expect(counted(h.trades).find((t) => t.id === '500')).toEqual({ id: '500', closedAt: Date.parse('2026-10-06T08:00:00Z'), pnl: -2, net: -2 });
       expect(h.trades.find((t) => t.id === '502')).toMatchObject({ pnl: null });
       expect(h.trades.find((t) => t.id === '501')).toBeUndefined();
-      expect(h.trades.filter((t) => (t.pnl ?? 0) < 0)).toHaveLength(25);
-      // FD-TRADEDETAIL: eToro's netProfit is before its fees: the net is after them, the fee kept apart.
-      expect(h.trades.find((t) => t.id === '5')).toMatchObject({ pnl: 2.9, net: 2.9, fee: 0.1 });
-      expect(h.trades.find((t) => t.id === '500')?.fee).toBeUndefined();
+      expect(h.trades.filter((t) => (t.pnl ?? 0) < 0)).toHaveLength(26);
+      // FD-TRADEDETAIL: eToro's netProfit is before its fees: the net is after them; the trading fees and the overnight
+      // fees (`fees`, paid: a negative funding) kept apart.
+      const five = h.trades.find((t) => t.id === '5');
+      expect(five).toMatchObject({ fee: 2, funding: -0.1 });
+      expect(five?.pnl).toBeCloseTo(0.9, 9);
+      expect(five?.net).toBe(five?.pnl);
+      expect(h.trades.find((t) => t.id === '500')).toMatchObject({ fee: 2, funding: null });
     });
 
     it('FD-TRADES: each trade with its entry, exit, times, SL / TP, leverage and symbol; a CFD, a coin', async () => {
@@ -418,13 +460,16 @@ describe('closed trades (FD-BROKERSTATS)', () => {
         { positionId: 8, instrumentId: 1001, isBuy: true, leverage: 1, units: 2, openRate: 170, closeRate: 165, openTimestamp: '2026-10-09T13:30:00Z', closeTimestamp: '2026-10-10T15:00:00Z', stopLossRate: 0.0001, takeProfitRate: 190, investment: 340, netProfit: -10 },
         { positionId: 9, instrumentId: 2002, isBuy: true, leverage: 1, units: 0.01, openRate: 60000, closeRate: 61000, openTimestamp: '2026-10-08T10:00:00Z', closeTimestamp: '2026-10-09T10:00:00Z', netProfit: 10 },
         { positionId: 10, instrumentId: 3003, isBuy: false, leverage: 1, units: 3, openRate: 50, closeRate: 48, closeTimestamp: '2026-10-09T11:00:00Z', netProfit: 6 },
+        // FD-ETOROCRYPTO: 2 SHIBxM units, 12 → 13 a unit, SL 10: 2 000 000 SHIB.
+        { positionId: 11, instrumentId: 4004, isBuy: true, leverage: 1, units: 2, openRate: 12, closeRate: 13, stopLossRate: 10, closeTimestamp: '2026-10-09T12:00:00Z', netProfit: 2 },
       ];
       serve(
         (u) => (u.pathname === '/api/v1/trading/info/trade/history' ? { body: u.searchParams.get('page') === '1' ? rows : [] } : undefined),
-        at('/api/v2/market-data/instruments?instrumentsIds=1001&instrumentsIds=2002&instrumentsIds=3003&pageSize=100', {
+        at('/api/v2/market-data/instruments?instrumentsIds=1001&instrumentsIds=2002&instrumentsIds=3003&instrumentsIds=4004&pageSize=100', {
           results: [
             { instrumentId: 1001, symbol: 'nvda', displayName: 'NVIDIA', type: 'Stocks' },
             { instrumentId: 2002, symbol: 'BTC', displayName: 'Bitcoin', type: 'Crypto' },
+            { instrumentId: 4004, symbol: 'SHIBxM', displayName: 'Shiba (in millions)', type: 'Crypto' },
           ],
         }),
       );
@@ -442,12 +487,82 @@ describe('closed trades (FD-BROKERSTATS)', () => {
         leverage: 5,
         market: 'cfd',
         invested: 1990,
-        pnl: 49.9,
+        // FD-ETOROFEES: a CFD (5×): 0,15% of 11,6 × 171,2 at the open (2,98) and of 11,6 × 175,5 at the close (3,05).
+        fee: 6.03,
       });
+      expect(h.trades.find((t) => t.id === '7')?.pnl).toBeCloseTo(43.87, 9);
       expect(h.trades.find((t) => t.id === '8')).toMatchObject({ market: 'stock', sl: 0.0001, tp: 190 });
-      expect(h.trades.find((t) => t.id === '9')).toMatchObject({ symbol: 'BTC', market: 'crypto' });
+      // A coin without its order read: its fee is not known (no rule verified), its result eToro's.
+      expect(h.trades.find((t) => t.id === '9')).toMatchObject({ symbol: 'BTC', market: 'crypto', fee: null, pnl: 10 });
+      // FD-ETOROCRYPTO: a coin „in millions” in coins and at a coin's price.
+      expect(h.trades.find((t) => t.id === '11')).toMatchObject({ symbol: 'SHIB', market: 'crypto', qty: 2_000_000, entry: 0.000012, exit: 0.000013, sl: 0.00001, tp: null, pnl: 2 });
       // Sold short: a CFD; an instrument eToro does not resolve keeps its number; no opening time: unknown.
       expect(h.trades.find((t) => t.id === '10')).toMatchObject({ symbol: '#3003', side: 'short', market: 'cfd', openedAt: null });
+    });
+
+    it("FD-ETOROFEES: each opening order's fee read once (kept), newest first, at most 30 a reading; 404 kept, 429 stops", async () => {
+      const from = Date.parse('2026-10-05T00:00:00Z');
+      // The user's real trades (4 Dec 2026): TSLA CFD 5× and NVDA REAL; a partial close of an order of 4 units; 35 more.
+      const rows = [
+        { positionId: 1, orderId: 101, isBuy: true, leverage: 5, units: 18.398252, openRate: 409.7568, closeRate: 409.86, netProfit: 1.9, fees: 0, closeTimestamp: '2026-10-11T15:00:00Z' },
+        { positionId: 2, orderId: 102, isBuy: true, leverage: 1, units: 2.137993, openRate: 144.14, closeRate: 147.05, netProfit: 6.22, fees: 0, closeTimestamp: '2026-10-11T14:00:00Z' },
+        { positionId: 3, orderId: 103, isBuy: false, leverage: 2, units: 1, openRate: 100, closeRate: 80, netProfit: 20, fees: 0.19, closeTimestamp: '2026-10-11T13:00:00Z' },
+        { positionId: 4, orderId: 104, isBuy: true, leverage: 2, units: 2, openRate: 100, closeRate: 110, netProfit: 20, fees: 0, closeTimestamp: '2026-10-11T12:00:00Z' },
+        ...Array.from({ length: 35 }, (_, i) => ({ positionId: 10 + i, orderId: 200 + i, isBuy: true, leverage: 2, units: 1, openRate: 100, closeRate: 100, netProfit: 0, fees: 0, closeTimestamp: new Date(Date.parse('2026-10-10T12:00:00Z') - i * 60_000).toISOString() })),
+      ];
+      const lookups: string[] = [];
+      let limited = false;
+      const execution = (fees: number, units: number) => [{ openingData: { fees, taxes: 0, units, markup: 0, marketSpread: 1.84 } }];
+      serve((u) => {
+        if (u.pathname === '/api/v1/trading/info/trade/history') return { body: u.searchParams.get('page') === '1' ? rows : [] };
+        if (u.pathname !== '/api/v2/trading/info/orders:lookup') return undefined;
+        const id = u.searchParams.get('orderId') ?? '';
+        lookups.push(id);
+        if (limited) return { status: 429, body: {} };
+        if (id === '101') return { body: { orderId: 101, asset: { settlementType: 'CFD' }, positionExecutions: execution(11.31, 18.398252) } };
+        if (id === '102') return { body: { orderId: 102, totalCosts: 2, asset: { settlementType: 'REAL' }, positionExecutions: execution(1, 2.137993) } };
+        if (id === '103') return { status: 404, body: { errorCode: 'NotFound' } };
+        if (id === '104') return { body: { orderId: 104, asset: { settlementType: 'CFD' }, positionExecutions: execution(1.2, 4) } };
+        return { body: { orderId: Number(id), asset: { settlementType: 'CFD' }, positionExecutions: execution(0.3, 1) } };
+      });
+      const kept = new Map<string, EtoroOpenCost>();
+      const saved: string[] = [];
+      const store = { read: async () => new Map(kept), save: async (id: string, c: EtoroOpenCost) => void (saved.push(id), kept.set(id, c)) };
+      const h = await brokerAdapter('etoro', creds, 'real', noSleep).closedTrades!(from, store);
+      // The newest 30 orders asked (the rows' close, newest first); the rest left to the next reading.
+      expect(lookups).toEqual(['101', '102', '103', '104', ...Array.from({ length: 26 }, (_, i) => String(200 + i))]);
+      expect(saved).toEqual(lookups);
+      const t = (id: string) => h.trades.find((x) => x.id === id);
+      // TSLA: 11,31 at the open (the order's), 11,31 at the close (its rate on the closing value): 1,90 − 22,62.
+      expect(t('1')).toMatchObject({ fee: 22.62, funding: null });
+      expect(t('1')?.pnl).toBeCloseTo(-20.72, 9);
+      // NVDA real: 1 USD each side (not the order's `totalCosts`).
+      expect(t('2')).toMatchObject({ fee: 2 });
+      expect(t('2')?.pnl).toBeCloseTo(4.22, 9);
+      // Not found at eToro: kept as unreadable, the rule's CFD fee (0,15 + 0,12), the overnight fees a funding.
+      expect(kept.get('103')).toEqual({ fee: null, settlement: null, units: null });
+      expect(t('3')).toMatchObject({ fee: 0.27, funding: -0.19 });
+      expect(t('3')?.pnl).toBeCloseTo(19.54, 9);
+      // A partial close: 2 of the order's 4 units: half its opening fee (0,60), the closing's at 110 (0,66).
+      expect(t('4')).toMatchObject({ fee: 1.26 });
+      // Not read yet: the rule (0,15 + 0,15).
+      expect(t('44')).toMatchObject({ fee: 0.3 });
+      // The next reading asks only for the ones not kept; a 429 stops it (nothing kept, asked again later).
+      lookups.length = 0;
+      limited = true;
+      await brokerAdapter('etoro', creds, 'real', noSleep).closedTrades!(from, store);
+      expect(lookups).toEqual(['226']);
+      expect(kept.has('226')).toBe(false);
+      limited = false;
+      lookups.length = 0;
+      await brokerAdapter('etoro', creds, 'real', noSleep).closedTrades!(from, store);
+      expect(lookups).toEqual(['226', '227', '228', '229', '230', '231', '232', '233', '234']);
+      // A store that cannot be read: the rule, the history still read.
+      lookups.length = 0;
+      const broken = { read: async () => Promise.reject(new Error('db down')), save: async () => undefined };
+      const again = await brokerAdapter('etoro', creds, 'real', noSleep).closedTrades!(from, broken);
+      expect(lookups).toEqual([]);
+      expect(again.trades.find((x) => x.id === '1')).toMatchObject({ fee: 22.62 });
     });
 
     it('the demo history; at most 20 pages; a full page repeated is not followed', async () => {

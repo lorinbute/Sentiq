@@ -69,13 +69,47 @@ interface NewsInsert {
   impact: number;
   flags: string;
   cluster_id: string;
+  image_url: string | null;
+  image_checked_at: number | null;
 }
 
 /** Many rows in one statement (TD-AZURE §4): the rows go as one JSON parameter, read back with OPENJSON. */
-const INSERT_NEWS = `INSERT INTO news(id, source_id, guid, url, canonical_url, title, summary, published_at, fetched_at, category, relevance, impact, flags, cluster_id)
-SELECT id, source_id, guid, url, canonical_url, title, summary, published_at, fetched_at, category, relevance, impact, flags, cluster_id
+const INSERT_NEWS = `INSERT INTO news(id, source_id, guid, url, canonical_url, title, summary, published_at, fetched_at, category, relevance, impact, flags, cluster_id, image_url, image_checked_at)
+SELECT id, source_id, guid, url, canonical_url, title, summary, published_at, fetched_at, category, relevance, impact, flags, cluster_id, image_url, image_checked_at
 FROM OPENJSON(?) WITH (id nvarchar(64), source_id nvarchar(200), guid nvarchar(max), url nvarchar(max), canonical_url nvarchar(max), title nvarchar(max),
-  summary nvarchar(max), published_at bigint, fetched_at bigint, category nvarchar(20), relevance float, impact float, flags nvarchar(max), cluster_id nvarchar(64))`;
+  summary nvarchar(max), published_at bigint, fetched_at bigint, category nvarchar(20), relevance float, impact float, flags nvarchar(max), cluster_id nvarchar(64),
+  image_url nvarchar(max), image_checked_at bigint)`;
+
+/** FD-NEWSMAG §4: the same picture on this many stories of one source is the source's generic one, never shown. */
+export const GENERIC_IMAGE_COUNT = 3;
+/** How far back the stories sharing a picture are counted. */
+const GENERIC_WINDOW_MS = 30 * 86_400_000;
+
+/**
+ * The pictures among `urls` that are a source's generic one (FD-NEWSMAG §4): with `extra` more stories about to get each,
+ * at least `GENERIC_IMAGE_COUNT` stories of the source show it. Those already stored with it lose it.
+ */
+export async function genericImages(db: Db, sourceId: string, urls: Map<string, number>, now: number): Promise<Set<string>> {
+  const generic = new Set<string>();
+  if (!urls.size) return generic;
+  const stored = new Map(
+    (
+      await db.all<{ image_url: string; n: number }>(
+        `SELECT image_url, COUNT(*) AS n FROM news
+         WHERE source_id = ? AND published_at >= ? AND image_url IN (SELECT value FROM OPENJSON(?))
+         GROUP BY image_url`,
+        [sourceId, now - GENERIC_WINDOW_MS, JSON.stringify([...urls.keys()])],
+      )
+    ).map((r) => [r.image_url, Number(r.n)]),
+  );
+  for (const [url, extra] of urls) {
+    const had = stored.get(url) ?? 0;
+    if (had + extra < GENERIC_IMAGE_COUNT) continue;
+    generic.add(url);
+    if (had > 0) await db.run('UPDATE news SET image_url = NULL WHERE source_id = ? AND image_url = ?', [sourceId, url]);
+  }
+  return generic;
+}
 
 /** Replaces the coins of the given news (`[{ news_id, coin }]`, unique pairs). */
 export async function writeNewsCoins(db: Db, ids: readonly string[], pairs: readonly { news_id: string; coin: string }[]): Promise<void> {
@@ -162,12 +196,17 @@ export async function ingestItems(
     // `fetched_at` is each import's `now` (its start, as this one's): those that started up to the margin before it.
     const seen = new Set(base.map((c) => c.id));
     const candidates = [...base, ...(await loadCandidates(db, now, now - INGEST_MARGIN_MS)).filter((c) => !seen.has(c.id))];
-    const existing = new Map(
-      (await db.all<{ id: string; title: string }>(`SELECT id, title FROM news WHERE id IN (SELECT value COLLATE ${BIN} FROM OPENJSON(?))`, [JSON.stringify(batch.map((b) => b.id))])).map((r) => [
-        r.id,
-        r.title,
-      ]),
+    const existingRows = await db.all<{ id: string; title: string; image_url: string | null }>(
+      `SELECT id, title, image_url FROM news WHERE id IN (SELECT value COLLATE ${BIN} FROM OPENJSON(?))`,
+      [JSON.stringify(batch.map((b) => b.id))],
     );
+    const existing = new Map(existingRows.map((r) => [r.id, r.title]));
+    const withoutImage = new Set(existingRows.filter((r) => r.image_url === null).map((r) => r.id));
+    // FD-NEWSMAG §4: the pictures this batch would give, less the source's generic ones.
+    const offered = new Map<string, number>();
+    for (const { item, id } of batch) if (item.image && (!existing.has(id) || withoutImage.has(id))) offered.set(item.image, (offered.get(item.image) ?? 0) + 1);
+    const generic = await genericImages(db, source.id, offered, now);
+    const imageOf = (item: ParsedItem): string | null => (item.image && !generic.has(item.image) ? item.image : null);
     // Duplicates across sources: the same canonical address already stored (found through its hash, TD-AZURE §3).
     const wanted = [...new Set(batch.filter((b) => !existing.has(b.id)).map((b) => prepared.get(b.id)!.canonical).filter((c): c is string => !!c))];
     const canonicals = new Set(
@@ -203,6 +242,9 @@ export async function ingestItems(
         } else {
           res.skipped++;
         }
+        // A picture the feed gives later (FD-NEWSMAG §4): kept when the story had none.
+        const image = imageOf(item);
+        if (image && withoutImage.has(id)) await db.run('UPDATE news SET image_url = ?, image_checked_at = ? WHERE id = ? AND image_url IS NULL', [image, now, id]);
         continue;
       }
       if (canonical && canonicals.has(canonical)) {
@@ -233,6 +275,9 @@ export async function ingestItems(
         impact: cls.impact,
         flags: JSON.stringify(cls.flags),
         cluster_id: clusterId,
+        image_url: imageOf(item),
+        // A story with the feed's picture is not looked for on its page.
+        image_checked_at: imageOf(item) ? now : null,
       });
       insertCoins.push(...coinPairs(id, coins));
       if (canonical) canonicals.add(canonical);

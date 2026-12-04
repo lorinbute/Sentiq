@@ -2,6 +2,7 @@
 // answer then puts the exact state in place. Each function gives the lists as the server will most likely make them.
 import type { WatchItem, WatchView } from '../shared/api-types.ts';
 import { indexById } from '../shared/indices.ts';
+import { dropCoins } from './watch-order.ts';
 
 export type AddBody =
   | { kind: 'crypto'; coin: string; quote?: string }
@@ -51,7 +52,7 @@ export function guessAdd(v: WatchView, listId: number, body: AddBody): WatchView
 export function guessRemove(v: WatchView, listId: number, coins: readonly string[]): WatchView {
   const out = new Set(coins);
   return withUnion(
-    v.lists.map((l) => (l.id === listId ? { ...l, coins: l.coins.filter((c) => !out.has(c)) } : l)),
+    v.lists.map((l) => (l.id === listId ? dropCoins(l, out) : l)),
     byCoin(v),
   );
 }
@@ -64,7 +65,7 @@ export function guessCopy(v: WatchView, from: number, to: number, coins: readonl
   return withUnion(
     v.lists.map((l) => {
       if (l.id === to) return { ...l, coins: [...l.coins, ...picked.filter((c) => !l.coins.includes(c))] };
-      if (move && l.id === from) return { ...l, coins: l.coins.filter((c) => !picked.includes(c)) };
+      if (move && l.id === from) return dropCoins(l, new Set(picked));
       return l;
     }),
     byCoin(v),

@@ -1086,6 +1086,7 @@ h1{font-size:26px}h2{font-size:21px;margin-top:28px}h3{font-size:17px;margin-top
 <li><strong>Esc</strong> iese din ecran complet. Dacă e deschis sertarul de setări, primul Esc închide sertarul, al doilea iese din ecran complet. În modul ecran complet al sistemului, browserul poate ieși direct, la primul Esc.</li>
 <li>Dacă browserul nu permite ecranul complet al sistemului, și întotdeauna pe iPhone și iPad (FD-IPADFS2), graficul acoperă toată fereastra aplicației, cu același buton de ieșire și același Esc.</li>
 <li><strong>⌘K</strong> iese întâi din ecran complet, apoi deschide căutarea (altfel căutarea ar rămâne ascunsă sub grafic).</li>
+<li>Ferestrele deschise din ecranul complet apar deasupra graficului, nu în spatele lui. De aceea, aici nu se folosesc dialogurile browserului (<a href="#fix-fsconfirm">FIX-FSCONFIRM</a>).</li>
 <li>Zoom-ul și poziția pe grafic se păstrează la intrare și la ieșire. Ecranul complet nu e o setare și nu se ține minte.</li>
 </ul>
 <h3 id="5-conflicte-cu-funcțiile-existente">5. Conflicte cu funcțiile existente</h3>
@@ -6778,7 +6779,7 @@ Linia apare pe un interval doar dacă unitatea e bifată și numărul e în inte
 <li><strong>„Stilul inițial”:</strong> albastrul de la §2.</li>
 </ul>
 </li>
-<li><strong>Jos:</strong> <strong>Șterge linia</strong>, <strong>Anulează</strong> (pune la loc ce era și închide), <strong>Salvează</strong>.</li>
+<li><strong>Jos:</strong> <strong>Șterge linia</strong> (întreabă întâi, într-o fereastră a site-ului: <a href="#fix-fsconfirm">FIX-FSCONFIRM</a>), <strong>Anulează</strong> (pune la loc ce era și închide), <strong>Salvează</strong>.</li>
 <li><strong>Ce se schimbă se vede pe grafic pe loc</strong> (previzualizare); se păstrează doar la „Salvează”. Esc sau ✕ fac ca „Anulează”.</li>
 </ul>
 <h3 id="5-cazuri-limită-4">5. Cazuri limită</h3>
@@ -19318,7 +19319,7 @@ Fără lumânare nouă, după sfârșitul sesiunii (de exemplu sâmbăta): EXIT 
 <ul>
 <li><strong>Signals:</strong>
 <ul>
-<li>Long Signals și Short Signals (cel puțin unul rămâne bifat; implicit amândouă);</li>
+<li>Long Signals și Short Signals (implicit amândouă; se pot debifa amândouă, <a href="#fix-vwapsides">FIX-VWAPSIDES</a>);</li>
 <li>Only In The Day's Direction;</li>
 <li>pentru fiecare parte, culoarea și mărimea fiecărei stări: Forming, Signal, Failed, Take Profit, Stop Loss, Exit.</li>
 </ul></li>
@@ -19503,4 +19504,813 @@ Fără lumânare nouă, după sfârșitul sesiunii (de exemplu sâmbăta): EXIT 
 <li><strong>Cauza:</strong> când toate coloanele vizibile sunt 0 (after-hours-ul, unde volumul CNBC e 0, FIX-CNBCVOLUME; lumânarea în formare înaintea primei tranzacții), scara panoului primea un interval plat [0, 0], pe care graficul îl deschide în jurul valorii: 0 la mijlocul panoului. La fel pe site și în aplicația iOS.</li>
 <li><strong>Acum:</strong> un interval plat chiar pe baza coloanelor devine [bază, bază + 1]: baza stă pe marginea de jos, ca în FIX-PANEFIT. Un interval cu volum (oricât de mic) rămâne cum era.</li>
 </ul>
+<h2 id="fd-tvlayout">FD-TVLAYOUT — ecranul graficelor ca TradingView: aranjări, desene, lista cu secțiuni (3 dec 2026)</h2>
+<p><strong>Utilizatorul:</strong> „vreau să faci tot ecranul ăla să arate ca TradingView”.</p>
+<ul>
+<li>În stânga, uneltele: linii, trend lines, desen, încercuire, highlight, text, măsurare, ștergerea tuturor desenelor.</li>
+<li>Sus, un singur rând: simbolul, intervalul, indicatorii, tranzacțiile, boții, „și așa mai departe ce avem noi”, apoi butonul de aranjare (până la 9 grafice).</li>
+<li>Clic pe un grafic îl face activ; simbolul lui apare sus și se schimbă de acolo sau din lista din dreapta.</li>
+<li>În listă: clic dreapta (pe iOS, apăsare lungă) pe un simbol → „o secțiune deasupra sau sub”, „exact ca la TradingView”. Lista arată ca la TradingView, pe site și pe iOS.</li>
+<li>Pe site, întâi o variantă locală, pentru OK-ul utilizatorului.</li>
+</ul>
+<p>Răspunsurile la întrebări:</p>
+<ul>
+<li>indicatorii sunt aceiași pe toate graficele (schimbat pe 4 dec.: fiecare grafic cu ai lui, <a href="#fd-chartown">FD-CHARTOWN</a>);</li>
+<li>pe iPhone (și pe telefon) cel mult 4 grafice;</li>
+<li>Semnalele și Alertele trec în panouri în dreapta.</li>
+</ul>
+<p>Referința: capturile TradingView din 3 dec. (<code>docs/tv-layout-handoff.html</code>).</p>
+
+<h3>§1 Ecranul (site, de la 768 px în sus)</h3>
+<p>Ecranul ocupă exact fereastra, fără derulare, în ordinea de mai jos.</p>
+<ul>
+<li><strong>Rândul de sus.</strong> Pe o fereastră îngustă partea lui din stânga derulează în lateral, iar aranjarea, ecranul complet și (pe telefon) butonul panoului rămân fixe în dreapta; niciun buton nu trece pe al doilea rând.
+<ul>
+<li><strong>Simbolul</strong> graficului activ (logo + nume). Clicul deschide căutarea simbolului, ca „Symbol Search” la TradingView: perechi, acțiuni și indici, alegerea cu săgețile și Enter.</li>
+<li><strong>Intervalele:</strong> cele ale graficului activ, ca text. Cele pe care sursa nu le are rămân stinse, cu motivul la trecerea mouse-ului, ca acum.</li>
+<li>Apoi: <strong>Indicatori</strong>, <strong>AI</strong>, <strong>Tranzacționează</strong>, <strong>Pozițiile mele</strong>, <strong>Bot</strong>, <strong>setările graficului</strong> (rotița), <strong>aranjarea</strong> (iconița aranjării alese, cu ˅) și <strong>ecranul complet</strong>.</li>
+<li>Prețul mare, variația și sursa din antetul de acum dispar. Prețul se vede în listă și pe axa graficului; numele, intervalul și sursa în legenda graficului (ANT · 5m · Nasdaq), ca la TradingView.</li>
+</ul></li>
+<li><strong>Bara din stânga</strong> (îngustă): uneltele de desen (§3).</li>
+<li><strong>Grila de grafice</strong> (§2), cu graficul activ încadrat.</li>
+<li><strong>Panoul din dreapta</strong> și, lângă el, bara îngustă cu iconițe: <em>Lista de urmărire</em>, <em>Semnale Slingshot</em>, <em>Alerte</em>.
+<ul>
+<li>Clicul pe o iconiță deschide panoul ei; clicul pe iconița deschisă îl închide (graficele iau locul).</li>
+<li>Panoul se lărgește trăgând de marginea lui, ca acum; lățimea și panoul deschis rămân în browser.</li>
+</ul></li>
+<li><strong>Avertismentele</strong> graficului activ (date vechi, interval lipsă, eroare) stau pe o bandă subțire deasupra grilei, doar când există.</li>
+</ul>
+
+<h3>§2 Aranjările (până la 9 grafice)</h3>
+<ul>
+<li><strong>Butonul de aranjare</strong> deschide un popover cu rândurile 1–9 și aranjările fiecăruia, ca la TradingView (46 în total; lista exactă în TD). Sub ele, „Sincronizare în aranjare”, cu patru comutatoare:
+<ul>
+<li><em>Simbol</em>: schimbarea simbolului schimbă toate graficele;</li>
+<li><em>Interval</em>: la fel pentru interval (oprit implicit din 4 dec., <a href="#fd-chartown">FD-CHARTOWN</a>; înainte era pornit implicit, ca la TradingView);</li>
+<li><em>Cursor</em>: cursorul în cruce stă pe același moment în toate graficele (și pe același preț, la același simbol);</li>
+<li><em>Timp</em>: derularea și zoom-ul pe axa timpului se aplică tuturor.</li>
+</ul>
+„Date range” de la TradingView nu există la noi (nu avem bara 1D / 5D / All de sub grafic), deci lipsește.</li>
+<li><strong>Alegerea unei aranjări:</strong>
+<ul>
+<li>graficele existente rămân, în ordine, pe primele locuri;</li>
+<li>la o aranjare cu mai puține locuri se văd primele grafice, iar celelalte <strong>sunt ținute minte</strong>, fiecare cu simbolul și intervalul lui. O aranjare cu mai multe locuri le aduce înapoi: de la 4 la 2 și înapoi la 4, graficele 3 și 4 revin cum erau. Dacă graficul activ se ascunde, primul devine activ;</li>
+<li>doar locurile folosite niciodată primesc simbolul și intervalul graficului activ și se încarcă imediat. Se țin minte cel mult 9 grafice (pe telefon 4);</li>
+<li>cu <em>Simbolul</em> sau <em>Intervalul</em> sincronizat, schimbarea se aplică și graficelor ascunse: când revin, au simbolul sau intervalul celorlalte;</li>
+<li>FIX-LAYOUTKEEP (3 dec. 2026). Utilizatorul: „fiecare layout change trebuie să țină minte ce simboluri s-au folosit ultima dată … stau să îmi construiesc lista de simboluri de fiecare dată când schimb layoutul?”. Înainte, graficele în plus se pierdeau la o aranjare mai mică, iar locurile noi primeau toate graficul activ. A fost regula mea, nu o cerere.</li>
+</ul></li>
+<li><strong>Graficul activ:</strong>
+<ul>
+<li>un clic oriunde în grafic îl face activ, iar clicul își face și treaba lui obișnuită (o linie trasă, un meniu);</li>
+<li>e încadrat cu un chenar subțire în culoarea de accent; restul au chenarul obișnuit;</li>
+<li>rândul de sus, lista (simbolul marcat), Semnalele, Alertele, Tranzacționează, Bot, AI și Indicatori lucrează pe el;</li>
+<li>alegerea unui simbol (din listă sau din căutare) schimbă simbolul graficului activ, iar cu <em>Simbol</em> sincronizat, al tuturor;</li>
+<li>adresa paginii (<code>/charts/…</code>) e simbolul graficului activ, ca un link să deschidă același simbol.</li>
+</ul></li>
+<li><strong>Ce are fiecare grafic:</strong>
+<ul>
+<li>simbolul și intervalul lui, legenda lui și desenele simbolului lui;</li>
+<li>liniile tranzacțiilor și ale boților pe simbolul lui (trase și confirmate ca acum);</li>
+<li>meniul lui la clic dreapta (care îl face și activ);</li>
+<li>indicatorii și „Pozițiile mele” sunt ai lui, din 4 dec. (<a href="#fd-chartown">FD-CHARTOWN</a>); înainte erau aceiași pe toate graficele.</li>
+</ul></li>
+<li><strong>Salvarea:</strong> aranjarea (tipul, simbolul și intervalul fiecărui grafic, graficul activ, sincronizările) e pe server. Aceeași o au orice browser lat și iPad-ul. Telefonul (site sub 768 px, iPhone) are aranjarea lui, de cel mult 4 grafice; popover-ul arată acolo doar rândurile 1–4.</li>
+<li><strong>Ecranul complet</strong> cuprinde tot ecranul graficelor: rândul de sus, bara din stânga, grila și panoul.</li>
+</ul>
+
+<h3>§3 Uneltele de desen (bara din stânga)</h3>
+<table>
+<tr><th>Unealta</th><th>Cum se folosește</th></tr>
+<tr><td>Cursor</td><td>Modul obișnuit. Clicul pe un desen îl alege.</td></tr>
+<tr><td>Trend line</td><td>Clic în primul punct, clic în al doilea; sau apăsat și tras.</td></tr>
+<tr><td>Linie orizontală</td><td>Clic la prețul dorit. E linia orizontală de acum (FD-HLINE), cu setările ei.</td></tr>
+<tr><td>Pensulă</td><td>Apăsat și tras: o linie liberă.</td></tr>
+<tr><td>Highlight</td><td>Ca pensula, dar groasă și străvezie (marker galben).</td></tr>
+<tr><td>Elipsă (încercuire)</td><td>Apăsat și tras de la un colț la cel opus: o elipsă cu contur și umplere ușoară.</td></tr>
+<tr><td>Text</td><td>Clic în punctul dorit: apare un câmp. Enter sau clic în afară îl salvează; gol, nu se adaugă nimic.</td></tr>
+<tr><td>Măsurare</td><td>Apăsat și tras (sau clic, clic): o casetă cu diferența de preț, procentul, numărul de bare și durata. Nu se salvează: dispare la următorul clic, ca la TradingView.</td></tr>
+<tr><td>Șterge desenele</td><td>Coșul. Șterge toate desenele simbolului graficului activ, inclusiv liniile orizontale; mesajul de jos are <em>Anulează</em>, care le aduce înapoi (ca „Șterge desenele” din meniul graficului). Fără desene, coșul e stins.</td></tr>
+</table>
+<ul>
+<li><strong>După un desen</strong> unealta revine la Cursor, iar desenul nou rămâne ales (ca la TradingView). <kbd>Esc</kbd> renunță la desenul început.</li>
+<li><strong>Un desen ales:</strong>
+<ul>
+<li>are puncte de apucat la capete (la elipsă, la colțuri);</li>
+<li>tras de corp, se mută tot; tras de un punct, se mută doar punctul;</li>
+<li>deasupra lui apare o bară mică: culoarea, grosimea (pentru text, mărimea) și coșul;</li>
+<li><kbd>Delete</kbd> / <kbd>Backspace</kbd> îl șterge; dublu clic pe un text îl editează.</li>
+</ul></li>
+<li><strong>Un desen e al simbolului</strong>, nu al graficului:
+<ul>
+<li>se vede pe toate intervalele și în toate graficele acelui simbol;</li>
+<li>e salvat pe server, deci îl au și alte browsere și aplicația iOS (după faza iOS);</li>
+<li>punctele sunt ținute ca moment și preț, deci pe alt interval stau tot acolo; un punct din viitor (dreapta ultimei lumânări) e permis.</li>
+</ul></li>
+<li><strong>Pe ecranul tactil:</strong> cu o unealtă aleasă, degetul desenează în loc să miște graficul; cu Cursor, atingerea alege un desen.</li>
+<li><strong>Limite:</strong> 200 de desene pe un simbol, 2000 de puncte într-o linie de pensulă, 500 de caractere într-un text. Peste limită apare un mesaj, iar desenul nu se adaugă.</li>
+</ul>
+
+<h3>§4 Lista de urmărire, ca la TradingView</h3>
+<ul>
+<li><strong>Antetul:</strong> numele listei ca buton cu ˅, care deschide alegerea listei (cu „Gestionează listele” la capăt). În dreapta: <strong>+</strong> (adaugă un simbol în listă, aceeași căutare ca în pagina Liste) și <strong>⋯</strong> (Gestionează listele).</li>
+<li><strong>Coloanele:</strong> Simbol, Ultimul, Var, Var%. Pe un panou îngust dispar pe rând Var și Ultimul, ca acum.
+<ul>
+<li><em>Ultimul</em> e prețul actual: la o acțiune, și în afara ședinței (pre-market, after-hours, noaptea). <em>Var / Var%</em> sunt mișcarea lui față de ultima închidere a ședinței, ca înainte de FD-TVLAYOUT.</li>
+<li>FIX-WATCHLAST (3 dec. 2026). Utilizatorul: „prețul din lista de urmărire să fie cel actual … de ce să văd prețul din sesiunea normală când prețul chiar e diferit în pre și post?”. Varianta de la TradingView (la <em>Ultimul / Var / Var%</em> închiderea ședinței, mișcarea din afara ei într-o coloană <em>Ext</em>) a fost o alegere a mea, nu o cerere, și a fost scoasă. La întrebarea „față de ce Var / Var%?”, utilizatorul a ales „față de închidere”, iar coloana <em>Ext</em> a dispărut, pentru că ar fi repetat același procent.</li>
+</ul></li>
+<li><strong>Un rând:</strong>
+<ul>
+<li>logo rotund, simbolul și un punct de stare la acțiuni și indici: verde în ședință, portocaliu în pre-market / after-hours, gri cu piața închisă;</li>
+<li>prețurile cu cifre aliniate, variațiile verzi sau roșii;</li>
+<li>rândurile sunt despărțite de o linie fină; simbolul graficului activ e încadrat (chenar deschis, rotunjit); clicul deschide simbolul în graficul activ.</li>
+</ul></li>
+<li><strong>Secțiunile</strong> sunt titluri care grupează simbolurile de sub ele până la următoarea secțiune (STOCKS, CRYPTO…):
+<ul>
+<li>arată: ˅ și titlul mic, gri, cu majuscule; clicul pe titlu strânge sau desface secțiunea, iar starea rămâne salvată;</li>
+<li>clic dreapta (apăsare lungă pe ecran tactil) pe un simbol → <em>Adaugă o secțiune deasupra</em> / <em>Adaugă o secțiune dedesubt</em>. Secțiunea apare imediat deasupra sau sub simbol, cu titlul gata de scris: Enter sau un clic în afară îl salvează; Esc renunță, iar un titlu gol nu adaugă nimic;</li>
+<li>clic dreapta pe o secțiune → <em>Redenumește</em> / <em>Șterge secțiunea</em>. Simbolurile ei rămân, sub secțiunea de dinainte;</li>
+<li>secțiunile se trag ca simbolurile; un simbol tras sub altă secțiune trece în ea;</li>
+<li>titlul are 1–40 de caractere; cel mult 50 de secțiuni într-o listă.</li>
+</ul></li>
+<li><strong>Căutarea simbolurilor</strong> trece în rândul de sus (clic pe simbol), ca la TradingView.</li>
+</ul>
+
+<h3>§5 Pagina „Liste de urmărire”</h3>
+<p>Aceleași secțiuni, cu același meniu la clic dreapta / apăsare lungă, aceeași pliere și tragere. Copierea, mutarea și ștergerea simbolurilor nu ating secțiunile.</p>
+
+<h3>§6 Semnale și Alerte</h3>
+<p>Tabelele de sub grafic devin panourile <em>Semnale Slingshot</em> și <em>Alerte</em> din dreapta. Conținutul e același, pentru graficul activ, cu titlul „Semnale Slingshot … pe 5m”. Sub grafic nu mai rămâne nimic.</p>
+
+<h3>§7 Pe telefon (site sub 768 px)</h3>
+<ul>
+<li>Rândul de sus derulează în lateral.</li>
+<li>Uneltele de desen se deschid din creionul din rândul de sus, ca un rând deasupra graficelor.</li>
+<li>Panoul din dreapta e cel care glisează din dreapta (ca lista de acum), cu iconițele Listă / Semnale / Alerte în capul lui.</li>
+<li>Aranjările: doar 1–4 grafice.</li>
+</ul>
+
+<h3>§8 iOS (faza a doua, după OK-ul pe site)</h3>
+<ul>
+<li>Același ecran pe iPad.</li>
+<li>Pe iPhone: cel mult 4 grafice, uneltele de desen dintr-un buton, lista ca foaie.</li>
+<li>Peste tot: secțiunile cu meniul la apăsare lungă, în grafic și în Liste.</li>
+</ul>
+<p>Detaliile iOS vin în FD-ul iOS.</p>
+
+<h3>§9 Cazuri limită</h3>
+<ul>
+<li><strong>Simbolul și intervalul fiecărui grafic:</strong>
+<ul>
+<li>un simbol fără date sau necunoscut în aranjare: graficul lui arată eroarea, iar celelalte merg;</li>
+<li>un interval pe care sursa unui grafic nu îl are: graficul arată cel mai apropiat (nota pe banda de avertismente, când e activ);</li>
+<li>o acțiune fără cheia Twelve Data, pe un interval intraday: graficul ei arată 1d, ca acum;</li>
+<li>același simbol în mai multe grafice: desenele, liniile și tranzacțiile apar în fiecare, iar mutarea unui desen se vede în toate;</li>
+<li>un desen al unui simbol scos din liste rămâne (e al simbolului, nu al listei).</li>
+</ul></li>
+<li><strong>Cereri:</strong> fiecare grafic își citește lumânările la 5 s, ca acum. 9 grafice de acțiuni intraday citesc CNBC (fără credite Twelve Data); actualizarea la secundă (FD-YAHOOLIVE) e doar pentru graficul activ. Cu fila ascunsă, nu citește niciunul (ca acum).</li>
+<li><strong>Adresa paginii și aranjarea salvată:</strong>
+<ul>
+<li>o adresă cu alt simbol decât al graficului activ salvat: graficul activ ia simbolul adresei;</li>
+<li>o aranjare salvată de altă versiune, nevalidă: se deschide un singur grafic.</li>
+</ul></li>
+<li><strong>Aceeași listă în două ferestre:</strong> secțiunile se pot schimba din altă fereastră. Ordinea trimisă cu o secțiune care nu mai există e refuzată, iar lista se reîncarcă.</li>
+<li><strong>Clientul iOS de acum</strong> (fără secțiuni): lista lui arată simbolurile fără secțiuni. Când mută un simbol, fiecare simbol rămâne în secțiunea lui (cel mutat urcă sau coboară doar în interiorul ei); secțiunile nu se mișcă.</li>
+<li><strong>Interacțiuni la granițe:</strong>
+<ul>
+<li>o unealtă aleasă și graficul tras: unealta câștigă; Esc o lasă;</li>
+<li>clic dreapta în timpul unui desen: renunță la el;</li>
+<li>un desen în panoul unui indicator (sub prețuri): nu se poate, doar pe panoul prețului.</li>
+</ul></li>
+<li><strong>Ecran îngust și fereastra trecută sub 768 px:</strong> telefonul folosește aranjarea lui, iar aranjarea mare rămâne salvată.</li>
+</ul>
+<h2 id="fix-fsconfirm">FIX-FSCONFIRM — întrebarea de la „Șterge linia” pe ecran complet (3 dec 2026)</h2>
+<p>Utilizatorul: „in full screen (butonul de expand) dialogurile care apar la stergerea unei linii nu apar. si blocheaza interfata.”</p>
+<ul>
+<li><strong>Cauza:</strong> „Șterge linia” (panoul unei linii orizontale, FD-HLINE §4) întreba cu dialogul browserului (<code>confirm()</code>). Pe ecran complet, Safari îl pune pe fereastra din spate, care nu se vede, iar pagina așteaptă răspunsul: nimic nu mai răspunde până la Enter sau Esc.</li>
+<li><strong>Acum:</strong> întrebarea e o fereastră a site-ului, „Șterge linia”, cu același text („Ștergi linia de pe grafic?”) și butoanele <strong>Șterge linia</strong> și <strong>Renunță</strong>. Pe ecran complet apare deasupra graficului și a panoului, iar pe pagină la fel. Pe telefon, butoanele stau unul lângă altul, la lățimi egale.</li>
+<li><strong>Ce rămâne la fel:</strong> linia se șterge doar după „Șterge linia” din fereastră. „Renunță”, ✕, un clic în afara ferestrei și Esc o lasă pe grafic.</li>
+<li><strong>Esc</strong> închide doar fereastra: panoul liniei rămâne deschis și nu se iese din ecran complet (al doilea Esc închide panoul, ca până acum). În modul ecran complet al sistemului, browserul poate ieși singur din ecran complet la Esc (§4 Ecran complet). Fereastra rămâne atunci deschisă, pe pagină.</li>
+<li><strong>Restul ecranului graficelor</strong> nu mai folosește dialogurile browserului: celelalte ferestre (ordinele, setările, căutarea, culorile) erau deja ale site-ului. Dialogurile browserului rămân pe paginile fără ecran complet (Setări, Liste de urmărire, Tranzacții).</li>
+</ul>
+<h2 id="fix-vwapsides">FIX-VWAPSIDES — [DE] VWAP fără semnale (3 dec 2026)</h2>
+<p>Utilizatorul: „in [de] vwap nu pot debifa ambele semnale de long si short in setarile indicatorului. de ce?” Răspunsul: regula „cel puțin unul rămâne bifat” am copiat-o de la Slingshot, unde vine din codul Pine original (se oprește cu eroare fără nicio parte). [DE] VWAP nu are un original, deci regula a fost alegerea mea. Utilizatorul a cerut să fie scoasă („da”).</p>
+<ul>
+<li><strong>Acum:</strong> Long Signals și Short Signals se pot debifa amândouă, pe site și în aplicația iOS. Nicio casetă nu se mai blochează și nu mai apare mesajul „Cel puțin unul …”.</li>
+<li><strong>Cu amândouă debifate</strong>, indicatorul desenează doar VWAP-ul și benzile, cu umplerea dintre ele. Lipsesc semnalele LONG / SHORT (și cele în formare), etichetele TAKE PROFIT / STOP LOSS / EXIT, liniile nivelurilor și rândurile VWAP din tabelul TP/SL.</li>
+<li><strong>Semnalele VWAP din „Azi” / Semnale</strong> folosesc aceleași bife (FD-VWAPIND), ca până acum pentru o parte debifată. Cu amândouă debifate, rândurile VWAP arată tot poziția față de VWAP (peste / sub, σ), dar fără ultimul semnal.</li>
+<li><strong>Neschimbat:</strong> botul VWAP (FD-VWAPBOT) are setările lui și nu ține cont de aceste bife. Slingshot păstrează regula, fiindcă vine din original.</li>
+</ul>
+<h2 id="fd-newsmag">FD-NEWSMAG — Știrile ca o revistă: mozaic cu imagini, scorul în colț, știrea întreagă la deschidere (4 dec 2026)</h2>
+<p>Utilizatorul: „vreau ca secțiunea de știri să fie complet rescrisă … prezentată ca o revistă sau ca un site de știri, în stil editorial, cu imagini și cu panouri de diferite dimensiuni, adică mozaic, în care îmi arăți titlul, imaginea, textul știrii, dar nu în întregime … și apoi un rând de metadate sub titlu, unde intră timpul, originea, aria … iconița tipului de știre sau a simbolului menționat … și scorul … mai vizibil, mai mare, într-un colț dreapta sus … când deschid o știre, vreau să-mi afișezi toată știrea … atât cât ai acces la ea”. Designul pentru site (desktop și telefon), iPad și iPhone e pe canvas-ul „Sentiq — Știri în stil editorial”. Utilizatorul l-a aprobat („Da, e ok”) cu o corectură: <strong>fontul rămâne cel de pe site și din aplicație</strong> (Geist pe site, SF Pro în iOS), fără fontul serif din machete.</p>
+<h3>§1 Lista de știri: mozaicul</h3>
+<ul>
+<li><strong>Zilele</strong> au un antet („AZI · JOI, 4 DECEMBRIE”, „IERI · MIERCURI, 3 DECEMBRIE”, apoi doar data), în fusul orar al utilizatorului.</li>
+<li><strong>Corectura din 4 dec 2026 (după prima livrare).</strong> Utilizatorul: „sunt știri care nu au poze care se afișează ca în trecut, un rând simplu. Afișezi un placeholder frumos, cu design frumos de știri, pentru cele care nu au poze și le afișezi ca element din mozaic, nu rând gol banal”; „de ce afișezi un card mare în mozaic pentru o știre care are doar titlu”; „este prea random acest mozaic. Te rog analizează cum sunt layout-urile pe site-urile de știri și aplică ca acolo … deci refaci layoutul”. Mozaicul pe blocuri (mare, card, lată, text, scurtă, cu locuri „cu imagine” și „fără imagine”) se înlocuiește cu așezarea site-urilor de știri, descrisă mai jos. Vechile casete „text”, „lată” și „scurtă” dispar.</li>
+<li><strong>Casetele</strong> au trei feluri:
+<ul>
+<li><strong>știrea principală</strong>: imaginea (sau coperta, §1.1) mare, titlul mare (cel mult 4 rânduri), rândul de metadate, rezumatul pe 3 rânduri;</li>
+<li><strong>card</strong>: imaginea sau coperta sus (16:9), apoi titlul (cel mult 3 rânduri), rândul de metadate și rezumatul pe 2–3 rânduri;</li>
+<li><strong>titlu</strong>: o imagine mică sau coperta mică în stânga, apoi titlul (cel mult 3 rânduri) pe toată lățimea rămasă și, sub el, rândul de metadate cu scorul la capăt.</li>
+</ul></li>
+<li><strong>Fiecare casetă</strong> are titlul, rândul de metadate (§2), rezumatul (unde caseta îl are) și scorul (§3): în colțul din dreapta sus al imaginii la știrea principală și la card, la capătul rândului de metadate la titlu. O știre fără rezumat arată doar titlul și rândul de metadate. Toată caseta deschide știrea (§5). <strong>Nicio știre nu mai apare ca un rând fără imagine:</strong> fiecare are imaginea ei sau coperta ei.</li>
+<li><strong>Așezarea zilei, ca pe site-urile de știri</strong> (sus, știrea principală a zilei și, lângă ea, cele mai noi; dedesubt, o grilă regulată de carduri egale). În fiecare zi, știrile rămân în ordinea lor, cele mai noi întâi.
+<ul>
+<li><strong>Știrea principală</strong> e cea mai importantă dintre cele mai noi 6 știri ale zilei care au imagine. Contează impactul afișat (FD-IMPACT), iar la egalitate știrea mai nouă. Dacă niciuna dintre cele 6 n-are imagine, e cea mai importantă dintre cele 6 care au rezumat; ea apare cu coperta ei.</li>
+<li><strong>Nu devin niciodată știre principală</strong> o știre cu relevanță scăzută (<code>lowRelevance</code>, titlul ei rămâne estompat, ca până acum) și o știre care are doar titlu (fără imagine și fără rezumat). O zi fără nicio știre potrivită printre cele 6 nu are știre principală și începe direct cu grila.</li>
+<li><strong>Lângă știrea principală</strong> stau următoarele știri, în ordinea lor (fără cea principală).</li>
+<li><strong>Grila:</strong> toate celelalte știri, în ordinea lor, în carduri de aceeași lățime. Ultimul rând poate fi mai scurt, dar cardurile își păstrează lățimea (nu se întind pe toată pagina).</li>
+</ul></li>
+<li><strong>După lățime:</strong>
+<ul>
+<li><strong>Site, de la 1100 px în sus:</strong> știrea principală pe 8 din 12 coloane și, în dreapta, un panou „Cele mai noi” cu următoarele 5 știri, ca titluri cu imagine mică, despărțite de linii subțiri. Grila are 4 carduri pe rând.</li>
+<li><strong>Site între 700 și 1099 px, și iPad:</strong> știrea principală pe 2 din 3 coloane și, alături, următoarele 2 știri ca două carduri unul sub altul (coloana e prea îngustă pentru o listă de titluri). Grila are 3 carduri pe rând.</li>
+<li><strong>Telefon</strong> (site sub 700 px, iPhone, iPad îngust sub 700 pt): știrea principală, apoi toate celelalte ca listă de titluri cu imagine mică, câte una pe rând. Pe iOS, rândurile listei au aceeași înălțime și stau la 4 pt unul de altul (regula listelor din aplicație); pe site au aceeași distanță între ele ca restul paginii.</li>
+<li>Când ziua are prea puține știri pentru deschidere (pe site lat sau pe iPad, nu sunt destule ca să umple locurile de lângă știrea principală), ziua e doar grila.</li>
+</ul>
+Fără depășire orizontală la nicio lățime.</li>
+<li><strong>Casetele de pe același rând au înălțimi egale</strong>; cele două carduri de lângă știrea principală (iPad) împart înălțimea ei, iar titlurile din panoul „Cele mai noi” se întind pe înălțimea ei. Fiecare imagine își are locul rezervat din prima clipă, deci pagina nu sare când se încarcă imaginile.</li>
+<li><strong>Filtrele rămân toate</strong>: intervalul, categoria, sentimentul, sursa, simbolurile, favoritele și căutarea, cu aceleași reguli ca acum.
+<ul>
+<li>Pe site, categoriile sunt file sub titlu, subliniate auriu. Intervalul e un comutator, iar Sentiment, Surse și Simboluri sunt meniuri, urmate de căutare. Pe telefon, filtrele stau pe un rând care se derulează orizontal.</li>
+<li>Pe iOS, filtrele stau în foaia de filtre (butonul are numărul filtrelor active), cu căutarea și intervalul deasupra listei, ca până acum.</li>
+</ul></li>
+<li><strong>Știrile mai vechi</strong> se încarcă ca acum: pe site cu „Încarcă mai multe”, iar pe iOS singure, la capătul listei. Lista se reîmprospătează la 60 s, ca acum.</li>
+</ul>
+<h3>§1.1 Coperta unei știri fără imagine</h3>
+<ul>
+<li><strong>Unde:</strong> în locul imaginii, la orice casetă din listă (știrea principală, card, titlu), pentru o știre fără imagine sau a cărei imagine nu se încarcă. Pe pagina știrii, coperta ține doar locul unei imagini care se încarcă sau nu se încarcă; o știre fără imagine nu are imagine pe pagina ei, ca până acum. <strong>Coperta se vede și cât timp imaginea se încarcă</strong>; imaginea apare peste ea, treptat (0,2 s), când a sosit. Locul imaginii nu e niciodată gol.</li>
+<li><strong>Cum arată:</strong>
+<ul>
+<li>fond închis, cu o strălucire în culoarea categoriei din colțul dreapta sus: crypto chihlimbar, acțiuni albastru, macro turcoaz, geopolitică violet, altele gri-albăstrui;</li>
+<li>un caroiaj fin și trei curbe line, ca un grafic, în culoarea categoriei, cu zona de sub prima curbă umbrită;</li>
+<li>logoul simbolului știrii (prima companie, altfel primul simbol) sau iconița temei, pe un pătrat de sticlă;</li>
+<li>numele categoriei cu majuscule mici, în culoarea ei;</li>
+<li>la știrea principală, simbolul știrii foarte mare și foarte estompat în colțul dreapta jos (cel mult 45% din înălțimea copertei, ca să nu treacă sub iconiță pe telefon).</li>
+</ul></li>
+<li><strong>Așezarea:</strong> la știrea principală, iconița și categoria stau la mijloc. La card, stau în colțul stânga jos (colțul dreapta sus e al scorului). La imaginea mică a unui titlu e doar iconița, la mijloc.</li>
+<li><strong>Aceeași știre are aceeași copertă</strong> pe site și în aplicație: curbele se calculează din identificatorul știrii, după aceeași regulă, nu la întâmplare.</li>
+</ul>
+<h3>§2 Rândul de metadate (sub titlu)</h3>
+<ul>
+<li><strong>Iconița:</strong>
+<ul>
+<li>logoul simbolului dacă știrea are unul: primul dintre acțiunile ei (<code>stocks</code>), altfel primul simbol;</li>
+<li>altfel iconița temei: Acțiuni, Crypto, Macro, Geopolitică, Altele.</li>
+</ul></li>
+<li><strong>Apoi, în ordine:</strong>
+<ul>
+<li>tickerul;</li>
+<li>ora (HH:mm, ziua e în antet);</li>
+<li>sursa;</li>
+<li>aria (categoria);</li>
+<li>„+N surse”, dacă aceeași știre apare și la alte surse;</li>
+<li>„nou”, cu aceeași regulă ca acum;</li>
+<li>semnele existente (speculativ, sponsorizat …).</li>
+</ul></li>
+<li>Pe un singur rând. Ce nu încape se taie cu „…”.</li>
+</ul>
+<h3>§3 Scorul</h3>
+<ul>
+<li><strong>Arată:</strong> numărul mare (+0.64 / −0.48, cu minus adevărat), dedesubt o bară centrată pe zero.</li>
+<li><strong>Culoarea:</strong> verde peste +0.20, roșu sub −0.20, gri între ele, ca până acum. Fără scor: „în analiză”, cu trei puncte.</li>
+<li><strong>Locul:</strong> în colțul din dreapta sus. Peste imagine stă pe un fond închis estompat, cu un contur în culoarea scorului; pe caseta fără imagine stă direct pe ea. Pe caseta mare e cel mai mare.</li>
+<li><strong>Scorul afișat</strong> e cel de până acum: al AI-ului utilizatorului acolo unde a dat unul, altfel cel comun.</li>
+</ul>
+<h3>§4 Imaginea știrii</h3>
+<ul>
+<li><strong>De unde vine:</strong>
+<ul>
+<li>Din fluxul sursei: imaginea atașată știrii sau prima imagine din descriere. La BBC se ia varianta de 976 px, nu miniatura de 240 px.</li>
+<li>Dacă fluxul nu are: Sentiq citește în fundal imaginea de previzualizare a paginii (<code>og:image</code>). Asta se face pentru știrile din ultimele 48 de ore, cu respectarea robots.txt, rar și pe rând.</li>
+</ul>
+Unele site-uri refuză citirea automată (Bloomberg, FT, Investing, SEC); știrile lor rămân fără imagine.</li>
+<li><strong>Nu se folosesc:</strong>
+<ul>
+<li>imaginile mai mici de 300 px (când sursa le declară mărimea);</li>
+<li>pixelii de urmărire;</li>
+<li>imaginile generice: aceeași imagine la cel puțin 3 știri ale aceleiași surse. Așa arată Nasdaq, care pune o imagine „Total Market” din 2019 la toate.</li>
+</ul></li>
+<li><strong>Imaginile se încarcă prin serverul Sentiq,</strong> nu direct de la sursă. Politica de securitate a site-ului nu permite imagini din alte locuri, iar sursa nu vede cine citește. Dacă sursa refuză imaginea, de la încărcarea următoare știrea apare cu coperta ei (§1.1).</li>
+<li><strong>Sub imaginea mare</strong> din știrea deschisă scrie „Imagine: &lt;sursa&gt;”.</li>
+</ul>
+<h3>§5 Știrea deschisă</h3>
+<ul>
+<li><strong>Unde se deschide:</strong> clic sau atingere pe o casetă. Pe site deschide pagina știrii în Sentiq (<code>/news/&lt;id&gt;</code>, cu „← Știri” înapoi). Pe iPhone și iPad, ecranul știrii se împinge peste listă (înapoi cu chevronul).</li>
+<li><strong>Ce conține, în ordine:</strong>
+<ol>
+<li>categoria și sursa, mici, cu iconița;</li>
+<li>titlul;</li>
+<li>introducerea, adică rezumatul din flux;</li>
+<li>rândul de metadate, cu data întreagă, sursa și „&lt;site&gt; ↗”;</li>
+<li>imaginea mare, cu sursa ei;</li>
+<li>textul întreg;</li>
+<li>nota „Textul a fost citit de pe &lt;site&gt; la deschidere. Drepturile aparțin &lt;sursei&gt;.”;</li>
+<li>butonul „Deschide la sursă”.</li>
+</ol></li>
+<li><strong>Pe desktop și iPad</strong>, în coloana din dreapta:
+<ul>
+<li><strong>Sentiment:</strong> scorul mare și bara pe scala −1 … +1; motorul, relevanța și impactul; motivul scorului, unde există; butonul „Analizează” cu AI-ul utilizatorului, ca acum;</li>
+<li><strong>„Aceeași știre în alte N surse”:</strong> titlul, sursa și ora fiecăreia; fiecare se deschide la ea.</li>
+</ul>
+Pe telefon e o singură coloană. Caseta de scor stă sub titlu, cu „De ce acest scor? ⌄”, care se desface.</li>
+<li><strong>Textul întreg</strong> se citește de pe pagina sursei în momentul deschiderii, ca un mod de citire. Sentiq nu îl arhivează: îl ține în memorie cel mult 30 de minute, pentru redeschideri, și nu îl scrie în baza de date. Rămân paragrafele, subtitlurile, citatele și listele articolului. Pleacă reclamele, abonările la newsletter, „Citește și”, legendele și rândurile de drepturi.</li>
+<li><strong>Stările textului:</strong>
+<ul>
+<li><strong>Se încarcă:</strong> titlul, introducerea și imaginea apar imediat. În locul textului stau câteva linii-schelet, deci pagina nu sare.</li>
+<li><strong>Text întreg:</strong> paragrafele.</li>
+<li><strong>Doar rezumat:</strong> sub introducere apare o notă și „Deschide la sursă”. Nota spune de ce:
+<ul>
+<li>„&lt;Sursa&gt; nu oferă textul articolului fără abonament.” (articol cu plată: MarketWatch, Bloomberg, FT, CNBC Pro);</li>
+<li>„&lt;Sursa&gt; nu permite citirea automată a articolului.” (pagina refuză cititorii automați: Investing, SEC, Nasdaq);</li>
+<li>„Textul articolului nu a putut fi citit.” (pagina nu are text recunoscut, nu răspunde sau răspunde cu eroare). Aici apare și „Reîncearcă”.</li>
+</ul></li>
+<li><strong>Știre fără link:</strong> doar rezumatul, fără butonul „Deschide la sursă”.</li>
+</ul></li>
+<li><strong>O știre care nu mai există</strong> (sursă oprită sau ștearsă), deschisă dintr-un link vechi, arată „Știrea nu mai există” și „← Știri”.</li>
+</ul>
+<h3>§6 Ce nu se schimbă</h3>
+<ul>
+<li>sursele, clasificarea, scorurile, gruparea pe aceeași știre (o singură casetă, cu „+N surse”), filtrele și reîmprospătarea;</li>
+<li>„Azi” și celelalte pagini;</li>
+<li>aplicația iOS păstrează regulile ei (titlu în toolbar, butoane glass, fără dividere, alerte clasice, bara laterală pe iPad).</li>
+</ul>
+<h2 id="fd-tradedays">FD-TRADEDAYS — Istoricul pe zile: statisticile fiecărei zile și graficul câștigului zilnic (4 dec 2026)</h2>
+<p><strong>Utilizatorul:</strong> „În pagina de tranzacții sau în aplicația iOS, în view-ul de tranzacții, vreau să grupezi istoricul tranzacțiilor pe zi și să îmi pui în gruparea pe zi, în header-ul zilei, să îmi pui statisticile zilei. Adică … câte tranzacții am avut, câți bani am folosit în tranzacții, cât am câștigat, cât am pierdut și totalul, basically P&amp;L-ul meu. Vreau să văd prin mecanismul ăsta ce zile, câte zile câștigătoare am. Și vreau să văd și un trend. Vreau să văd un grafic de câștig zilnic. Afișez graficul deasupra istoricului tranzacțiilor. Bineînțeles, când dau mouse over sau tap pe un anumit punct din grafic, îmi afișează valoarea PNL acolo.”</p>
+<h3>1. Unde</h3>
+<ul>
+<li><strong>Locurile:</strong> Istoric tranzacții, al unui cont și al lui „Toate”, pe site (pagina Tranzacții) și în aplicația iOS (ecranul Istoric, pe iPhone și pe iPad).</li>
+<li><strong>Perioada</strong> e cea aleasă deja: Azi / 7z / 30z / 90z.</li>
+<li><strong>Ce rămâne la fel:</strong> rândurile tranzacțiilor și detaliul unei tranzacții (FD-TRADEDETAIL).</li>
+</ul>
+<h3>2. Zilele</h3>
+<ul>
+<li><strong>Gruparea:</strong> o tranzacție închisă stă în ziua în care s-a închis, după fusul orar din Setări (același cu al perioadei). Ziua cea mai nouă e sus.</li>
+<li><strong>Titlul zilei:</strong> „Azi”, „Ieri”, apoi ziua săptămânii și data, de exemplu „Miercuri, 2 decembrie”.</li>
+<li><strong>Tranzacțiile încă deschise</strong> (ale boților) nu au o zi de închidere:
+<ul>
+<li>stau sus, în grupul „Deschise”, cu numărul lor, suma folosită și rezultatul nerealizat;</li>
+<li>nu intră în statisticile zilelor și nici în grafic.</li>
+</ul>
+Până acum, pe iOS, ele stăteau în ziua în care s-au deschis.</li>
+<li><strong>Antetul zilei</strong> arată:
+<ul>
+<li><strong>Tranzacții:</strong> câte s-au închis în ziua aceea;</li>
+<li><strong>Folosit:</strong> suma luată din buget, adunată pe toate tranzacțiile zilei. E marja, fără levier; la un broker, suma investită (ca în coloana Sumă, FIX-HISTAMOUNT). Când brokerul nu dă suma, pentru o acțiune, o monedă sau spot cumpărate fără levier se ia cantitatea × prețul de intrare; la futures sau la un CFD fără sumă, suma nu se ghicește;</li>
+<li><strong>Câștigat:</strong> suma rezultatelor pozitive, cu verde;</li>
+<li><strong>Pierdut:</strong> suma rezultatelor negative, cu roșu;</li>
+<li><strong>Total:</strong> câștigat + pierdut, adică P&amp;L-ul zilei. E scris mai mare, în culoarea semnului.</li>
+</ul>
+Rezultatele sunt cele nete de pe rânduri: după comision, acolo unde platforma îl dă.</li>
+<li><strong>Așezarea antetului:</strong>
+<ul>
+<li>pe un ecran lat (site ≥ 640 px, iPad), pe un rând: ziua și numărul tranzacțiilor în stânga; folosit, câștigat, pierdut și totalul în dreapta;</li>
+<li>pe site, când tabelul e mai lat decât panoul și se derulează pe orizontală, antetul zilei rămâne pe lățimea panoului: sumele se văd fără derulare și trec sub zi când nu au loc;</li>
+<li>pe telefon, pe două rânduri: ziua și totalul; dedesubt, numărul, suma folosită, apoi câștigat / pierdut.</li>
+</ul></li>
+<li><strong>Toate tranzacțiile zilei</strong> intră în antet, nu doar cele afișate:
+<ul>
+<li>„Arată încă” (pe site) adaugă rânduri, dar antetul nu se schimbă;</li>
+<li>și când lista e scurtată la cele mai noi 2000 de tranzacții, zilele se numără din toate tranzacțiile citite.</li>
+<li>pe site, rândurile vin câte o pagină („Arată încă”): antetul unei zile are mereu sumele întregii zile, chiar dacă unele rânduri ale ei nu sunt încă afișate.</li>
+</ul></li>
+<li><strong>Cazuri rare</strong> (nicio valoare nu e inventată):
+<ul>
+<li>o tranzacție fără rezultat (platforma nu îl dă) intră în numărul tranzacțiilor, dar nu în câștigat / pierdut. Antetul adaugă „n fără rezultat”;</li>
+<li>o tranzacție fără sumă cunoscută intră în număr, dar nu în „Folosit”. Antetul adaugă „n fără sumă”.</li>
+</ul></li>
+</ul>
+<h3>3. Moneda sumelor</h3>
+<ul>
+<li><strong>O singură monedă:</strong> când toate tranzacțiile sunt în aceeași monedă (de exemplu USDT la KuCoin futures, USD la un broker), sumele sunt în ea.</li>
+<li><strong>Mai multe monede</strong> (de exemplu „Toate”, USDT și USDC în același cont, o acțiune în EUR la un cont în USD): sumele sunt în USD.
+<ul>
+<li>Dolarii și stablecoin-urile intră 1:1. Celelalte se schimbă la cursul de acum, același ca la rezultatele lui „Toate”.</li>
+<li>O sumă fără curs intră în număr, dar nu în sume, și se adaugă la „n fără rezultat” sau „n fără sumă”.</li>
+</ul></li>
+</ul>
+<h3>4. Graficul „Câștig zilnic”</h3>
+<ul>
+<li><strong>Locul:</strong> deasupra istoricului. Pe site e un panou propriu, chiar deasupra panoului Istoric tranzacții; pe iOS, primul card al ecranului Istoric, sub alegerea perioadei.</li>
+<li><strong>Rândul de sus:</strong>
+<ul>
+<li>zilele câștigătoare din zilele cu tranzacții, de exemplu „12 din 20”;</li>
+<li>zilele pierzătoare;</li>
+<li>totalul perioadei, adică suma zilelor.</li>
+</ul>
+O zi cu totalul 0 nu e nici câștigătoare, nici pierzătoare.</li>
+<li><strong>Două grafice una sub alta, pe aceeași axă a zilelor:</strong>
+<ul>
+<li><strong>Trend:</strong> câștigul cumulat de la începutul perioadei, o linie cu zona de sub ea și linia lui 0;</li>
+<li><strong>Pe zi:</strong> o bară pe zi, din linia lui 0. Verde în sus pentru o zi câștigătoare, roșie în jos pentru una pierzătoare. O zi fără tranzacții nu are bară, iar cumulatul rămâne la fel.</li>
+</ul>
+Sunt două grafice, nu unul cu două scări: cumulatul crește mult peste o zi și ar turti barele.</li>
+<li><strong>Zilele graficului:</strong> toate zilele calendaristice ale perioadei, de la prima până azi.
+<ul>
+<li>7z are 8 zile: ultimele 7 × 24 de ore încep în ziua de acum 7 zile, la ora de acum;</li>
+<li>prima zi se numără doar de la ora aceea, iar caseta ei o spune („de la 19:04”).</li>
+</ul></li>
+<li><strong>Valoarea dintr-un punct:</strong> la mouse over (site) sau la tap ori tragere cu degetul (site pe telefon, iOS):
+<ul>
+<li>o linie verticală pe zi, prin ambele grafice, și o casetă cu data, PnL-ul zilei, cumulatul și numărul de tranzacții;</li>
+<li>pe site, cu tastatura: graficul se poate selecta, iar săgețile stânga / dreapta mută ziua;</li>
+<li>VoiceOver citește rezumatul: zilele câștigătoare, totalul, ziua cea mai bună și cea mai slabă.</li>
+</ul></li>
+<li><strong>Scările:</strong> în dreapta, maximul, 0 și minimul fiecărui grafic; dedesubt, prima zi, mijlocul și „azi”.</li>
+<li><strong>Când nu apare graficul:</strong>
+<ul>
+<li>la perioada „Azi”: e o singură zi, iar antetul ei are tot;</li>
+<li>când perioada nu are nicio tranzacție închisă: lista spune deja „Nicio tranzacție închisă…”.</li>
+</ul></li>
+</ul>
+<h3>5. Ce trebuie știut</h3>
+<ul>
+<li><strong>Cât se citește istoricul</strong>, locul graficului e deja ocupat (pe iPhone și iPad, cu forma lui; pe site, un panou gol de aceeași înălțime), ca lista să nu coboare când vine. Dacă perioada nu are nicio tranzacție închisă, locul dispare.</li>
+<li><strong>Cardurile de rezultate ale perioadei</strong> (Câștigătoare / Pierzătoare / Profit net) rămân cum sunt. La un cont crypto, ele numără doar pozițiile futures ale platformei; zilele și graficul numără tot ce e în istoric, inclusiv tranzacțiile boților pe spot. De aceea totalul graficului poate fi diferit de Profitul net al cardurilor.</li>
+<li><strong>O platformă fără istoricul pozițiilor închise</strong> (spot, Binance): zilele au doar tranzacțiile boților, ca lista. Nota de sub listă rămâne.</li>
+<li><strong>IBKR:</strong> tranzacțiile de azi apar după raportul de mâine (nota existentă), deci și ziua lor.</li>
+</ul>
+
+<h2 id="fd-chartown">FD-CHARTOWN — Fiecare grafic al aranjării cu intervalul, indicatorii și pozițiile lui (4 dec 2026)</h2>
+<p><strong>Cererea</strong> (4 dec. 2026): „când mă uit la grafice și am mai mult de un grafic afișat, adică layout cu mai mult de un simbol, vreau să dau click pe graficul unui simbol și butoanele de sus (time frame, indicatori, AI, tranzacționează, pozițiile mele) să fie legate de acel grafic cu acel simbol. Vreau să pot să am un grafic cu ANT pe 1 minut și alt grafic cu ANT pe 5 minute, sau orice time frame vreau. Nu vreau ca toate graficele să își actualizeze time frame-ul în același timp.”</p>
+<p><strong>Răspunsurile la întrebări</strong> (4 dec.):</p>
+<ul>
+<li>indicatorii: „Fiecare grafic ai lui”. Pe 3 dec. răspunsul fusese „aceiași pe toate graficele” (FD-TVLAYOUT), la recomandarea mea;</li>
+<li>inputurile lui Slingshot, LMA și [DE] VWAP: „Rămân comune”, pentru că le folosesc și boții, și semnalele.</li>
+</ul>
+<p>Ce era deja așa: bara de sus e a graficului activ (intervalele, AI, Tranzacționează, Bot lucrau pe el). Ce nu era: comutatorul <em>Interval</em> era pornit implicit, deci un interval nou schimba toate graficele, iar indicatorii și „Pozițiile mele” erau comuni tuturor graficelor.</p>
+
+<h3>§1 Ce e al fiecărui grafic</h3>
+<ul>
+<li><strong>Simbolul și intervalul</strong>, ca până acum.</li>
+<li><strong>Indicatorii</strong>:
+<ul>
+<li>care sunt pe grafic: Slingshot, LMA și [DE] VWAP (pe grafic sau nu, ascunși cu ochiul sau nu) și ceilalți (RSI, MACD etc.);</li>
+<li>inputurile și stilul fiecăruia dintre ceilalți indicatori;</li>
+<li>ordinea panourilor de sub preț (↑ / ↓), înălțimea lor și lista legendei strânsă sau nu.</li>
+</ul></li>
+<li><strong>„Pozițiile mele”</strong>: liniile pozițiilor, ale ordinelor și ale boților pe grafic.</li>
+</ul>
+<p>Rămân comune:</p>
+<ul>
+<li>inputurile lui Slingshot, LMA și [DE] VWAP (le folosesc boții, semnalele din Azi și alertele);</li>
+<li>favoritele din lista Indicatori și ultimele setări ale unui indicator scos (cu ele revine când e adăugat din nou);</li>
+<li>setările graficului (rotița) și scara logaritmică;</li>
+<li>desenele și liniile orizontale: sunt ale simbolului, deci apar în toate graficele lui.</li>
+</ul>
+
+<h3>§2 Bara de sus și legenda</h3>
+<ul>
+<li>Bara de sus lucrează pe graficul activ (cel încadrat): intervalele, Indicatori, AI, Tranzacționează, Pozițiile mele, Bot. O schimbare se vede doar pe el.</li>
+<li>Legenda fiecărui grafic (ochiul, ✕, ↑ / ↓, setările unui indicator, înălțimea unui panou trasă) schimbă doar acel grafic; un clic în grafic îl face și activ, ca până acum.</li>
+<li>„Scoate toți indicatorii” (cu „Anulează”) lucrează pe graficul activ.</li>
+</ul>
+
+<h3>§3 Intervalul</h3>
+<ul>
+<li>Comutatorul <em>Interval</em> din „Sincronizare în aranjare” e <strong>oprit implicit</strong>: un interval ales schimbă doar graficul activ. Se poate avea ANT pe 1m într-un grafic și ANT pe 5m în altul.</li>
+<li>Comutatorul rămâne: pornit, toate graficele iau intervalul ales, ca până acum.</li>
+<li>Cine îl avea pornit îl găsește oprit o dată, la actualizare: era pornit implicit (alegerea mea, nu a cuiva). Graficele își păstrează intervalele de acum.</li>
+</ul>
+
+<h3>§4 Graficele de acum și locurile noi</h3>
+<ul>
+<li>La prima deschidere după actualizare, fiecare grafic salvat primește indicatorii și „Pozițiile mele” de acum. Nimic nu se schimbă la vedere; de acolo, fiecare se schimbă separat.</li>
+<li>Un loc folosit niciodată (o aranjare mai mare) pornește cu simbolul, intervalul, indicatorii și „Pozițiile mele” graficului activ.</li>
+<li>Graficele ascunse de o aranjare mai mică își păstrează și indicatorii (FIX-LAYOUTKEEP).</li>
+<li>Cu <em>Simbol</em> sincronizat, un simbol nou schimbă toate graficele, dar fiecare își păstrează indicatorii.</li>
+<li>Telefonul (site sub 768 px, iPhone) și ecranele late (și iPad-ul) au aranjări separate, deci și graficele lor sunt separate.</li>
+</ul>
+
+<h3>§5 În afara aranjării</h3>
+<ul>
+<li>Pe iPhone și iPad, un grafic deschis peste o pagină (un semnal, o știre, o listă) arată indicatorii graficului activ, adică ultimul ales, pe site sau în aplicație. O schimbare făcută acolo se aplică graficului activ al aranjării acelui dispozitiv.</li>
+<li>Restul aplicației (Azi, boții, semnalele, alertele) nu depinde de indicatorii graficelor și rămâne cum e.</li>
+</ul>
+
+<h3>§6 Cazuri limită</h3>
+<ul>
+<li><strong>Același simbol în două grafice:</strong> fiecare are indicatorii lui (ANT 1m cu RSI, ANT 5m cu MACD). Desenele și liniile orizontale sunt aceleași în ambele, ca până acum.</li>
+<li><strong>Cel mult 20 de indicatori pe grafic</strong>, ca până acum.</li>
+<li><strong>Indicatorii unui grafic nu se mai pot citi</strong> (de exemplu, salvați de o versiune mai nouă): graficul ia indicatorii graficului activ, iar celelalte grafice și aranjarea rămân.</li>
+<li><strong>Un client vechi</strong> (un site încă deschis de dinainte de actualizare sau o aplicație iOS mai veche): arată pe toate graficele indicatorii graficului activ. Dacă salvează aranjarea (un clic pe alt grafic, alt interval), indicatorii proprii ai graficelor se pierd, iar toate graficele pornesc din nou de la ai graficului activ. O reîncărcare a paginii sau aplicația nouă rezolvă asta.</li>
+<li><strong>Site-ul și iPad-ul deschise în același timp:</strong> aranjarea se citește o dată, la deschidere; ultima salvată rămâne, ca până acum pentru interval.</li>
+<li><strong>Mărimea setărilor:</strong> indicatorii fiecărui grafic stau în setări. La 9 grafice cu câte 20 de indicatori cu stiluri schimbate, setările pot trece de limita unei salvări (256 KB). Salvarea e atunci refuzată: schimbarea se vede până la următoarea deschidere a ecranului graficelor, apoi graficul revine la ce era salvat. Cu câțiva indicatori pe grafic, setările rămân de zeci de ori sub limită.</li>
+</ul>
+<h3>§7 Aranjarea fiecărui cont (4 dec.)</h3>
+<p>Găsit pe drum: aranjarea graficelor (FD-TVLAYOUT) se salva în setările globale, una pentru toate conturile. Contul obișnuit o vedea pe a adminului și primea 403 când o schimba. Întrebarea: „Cum repar?”. Răspunsul: <strong>„A fiecărui cont, a ta mutată (Recommended)”</strong>.</p>
+<ul>
+<li>Aranjarea (graficele, intervalele, indicatorii fiecăruia, sincronizarea) e a fiecărui cont, ca indicatorii și stilul graficului.</li>
+<li>La actualizare, aranjarea de acum (4 grafice) trece în setările adminului, cu intervalul oprit.</li>
+<li>Celălalt cont pornește de la un singur grafic, cu indicatorii lui, și își poate salva aranjarea.</li>
+</ul>
+
+<h2 id="fd-etorocrypto">FD-ETOROCRYPTO — Monede pe eToro (4 dec 2026)</h2>
+<p><strong>Cererea</strong> (4 dec. 2026): „observ că eToro mă lasă să tranzacționez și crypto. Te rog să faci research pe treaba asta și, dacă se poate, vreau să implementezi asta. Atenție la cum trimiți ordinele, să potrivești simbolul cum se așteaptă eToro.”</p>
+<p><strong>Răspunsurile la întrebări</strong> (4 dec.):</p>
+<ul>
+<li>ce intră: „Doar manual”, adică formularul, graficul, pozițiile, închiderea și SL/TP, pe site și în iOS. Boții rămân ca acum (pe eToro doar acțiuni), pentru un pas separat;</li>
+<li>verificarea: „Demo + citire Real”, adică o poziție mică deschisă și închisă din Sentiq pe contul eToro Demo și, pe contul Real, doar citirea regulilor eToro, fără ordine.</li>
+</ul>
+
+<h3>§0 Ce am găsit</h3>
+<ul>
+<li><strong>API-ul</strong>: eToro deschide o monedă prin același ordin ca o acțiune (<code>POST /api/v2/trading/execution/orders</code>, cu id-ul instrumentului). Închiderea și schimbarea SL/TP sunt și ele aceleași. Sentiq le folosește deja pentru acțiuni.</li>
+<li><strong>Lista eToro</strong> (publică, 4 dec.) are 710 instrumente crypto:
+<ul>
+<li>296 sunt deschise tuturor, cu prețul eToro;</li>
+<li>restul sunt „Experimental”, monede vechi (<code>.old</code>) sau contracte futures CME (<code>BTC.JAN26</code>).</li>
+</ul>
+Simbolul eToro e de regulă ticker-ul monedei (BTC, ETH, SOL…) și e unic în toată lista: nicio acțiune n-are simbolul unei monede.</li>
+<li><strong>Unde diferă de exchange</strong> (comparat cu toate perechile USDT de pe KuCoin):
+<ul>
+<li>patru monede sunt „în milioane”: SHIBxM, PEPExM, BONKxM și FLOKIxM. O unitate eToro înseamnă 1.000.000 de monede, deci prețul e de 1.000.000 de ori mai mare;</li>
+<li>IOTA e <code>MIOTA</code>, iar LUNA (Terra 2) e <code>LUNA2</code>;</li>
+<li>perechile cotate în altă monedă (BTCEUR, ETHBTC…) sunt instrumente separate.</li>
+</ul></li>
+<li><strong>Regulile</strong> sunt ale eToro, pe monedă și pe cont. Le spune endpoint-ul de eligibilitate (<code>POST /api/v2/trading/info/eligibility</code>):
+<ul>
+<li>dacă se poate deschide o poziție;</li>
+<li>direcțiile (long, short) și levierele fiecăreia;</li>
+<li>felul poziției (moneda reală sau CFD);</li>
+<li>suma minimă;</li>
+<li>dacă primește ordine la un preț țintă.</li>
+</ul>
+În UE, crypto cu levier sau short e CFD, cu cel mult 2× (ESMA); 1× long înseamnă moneda reală. eToro cere stop loss la levier peste 1× și la short, ca la acțiuni.</li>
+<li><strong>Prețul</strong>: graficul unei monede e al exchange-ului tău (BTC/USDT pe KuCoin), iar eToro tranzacționează la prețul lui, în USD. Nivelurile puse pe grafic (SL, TP, prețul țintă) se trimit așa cum sunt; formularul arată și verifică prețul eToro.</li>
+</ul>
+
+<h3>§1 Unde apare</h3>
+<ul>
+<li><strong>Graficul unei monede</strong> (BTC/USDT):
+<ul>
+<li>„Tranzacționează” are și conturile eToro cu tranzacționarea pornită (Real, Demo), lângă exchange-uri. Ultimul cont ales pentru o monedă se ține ca până acum;</li>
+<li>„Pozițiile mele” arată pozițiile eToro pe acea monedă: intrarea, SL/TP (trase și confirmate ca la celelalte), închiderea din linie, sunetul la închidere.</li>
+</ul></li>
+<li><strong>Tranzacții</strong>: pozițiile, deținerile și ordinele crypto ale contului eToro au logo-ul monedei și deschid graficul ei (deținerile o făceau deja).</li>
+<li><strong>iOS</strong> (iPhone și iPad): la fel.</li>
+<li><strong>Boții</strong>: neschimbați.</li>
+</ul>
+
+<h3>§2 Simbolul trimis la eToro</h3>
+<ul>
+<li>Moneda graficului, fără cotare: BTC/USDT, BTC/USDC, BTC/USD și perechea futures BTC/USDT:USDT înseamnă BTC la eToro.</li>
+<li>Altă cotare (ETH/BTC, BTC/EUR) e refuzată, cu motivul: eToro tranzacționează moneda în USD.</li>
+<li>Numele diferite: IOTA înseamnă MIOTA, iar LUNA înseamnă LUNA2.</li>
+<li>Monedele „în milioane” (SHIB, PEPE, BONK, FLOKI): Sentiq lucrează în monede, ca graficul:
+<ul>
+<li>la trimitere, cantitatea se împarte la 1.000.000, iar prețurile (limită, țintă, SL, TP) se înmulțesc cu 1.000.000;</li>
+<li>pozițiile, ordinele și istoricul citite de la eToro se arată în monede și la prețul unei monede.</li>
+</ul></li>
+<li>Se caută doar printre instrumentele crypto eToro. O monedă care nu e acolo: „eToro nu are moneda X”.</li>
+</ul>
+
+<h3>§3 Formularul, pe un cont eToro</h3>
+<ul>
+<li>Suma în USD sau în monede. Tipurile ordinului: la piață, la preț țintă (dacă eToro îl permite pe monedă) și limită imediată.</li>
+<li>Levierul: doar cele permise de eToro pentru moneda și direcția alese. Short doar dacă eToro îl permite pe cont; altfel formularul spune „eToro nu permite short pe BTC pe acest cont”.</li>
+<li>Stop loss cerut la levier peste 1× și la short. Suma minimă e a eToro.</li>
+<li>Levier sau short: confirmarea spune că poziția e CFD (nu deții moneda).</li>
+<li>Prețul arătat e al eToro; când e mai vechi de 60 s, se folosește prețul monedei de pe exchange-ul graficului.</li>
+<li>Regulile unei monede se citesc o dată pe cont și se țin 6 ore (eToro: 20 de citiri pe minut).</li>
+</ul>
+
+<h3>§4 Cazuri</h3>
+<ul>
+<li>Moneda nu e la eToro sau eToro nu permite deschiderea ei: formularul spune de ce și nu trimite.</li>
+<li>Regulile nu se pot citi (eToro nu răspunde): se aplică cele de acum (1×, 2×, 5×; SL la levier și la short), iar eToro refuză ce nu permite, cu motivul lui.</li>
+<li>Închiderea în monede a unei poziții „în milioane” se trimite în unități eToro.</li>
+<li>O poziție deschisă pe eToro (în aplicația lor) pe o monedă care nu e pe exchange: apare în Tranzacții, dar n-are grafic.</li>
+<li>Long și short pe aceeași monedă: ca la acțiuni (fiecare poziție e separată la eToro).</li>
+<li>Pozițiile copiate (copy trading): ca până acum, fără închidere din Sentiq.</li>
+</ul>
+<h3>§5 Verificare (4 dec. 2026)</h3>
+<ul>
+<li>Cheile eToro (Demo și Real) primesc „Ip not allowed” de pe Mac pentru prețuri, reguli și ordine: sunt legate de adresele Azure, ca la KuCoin. Doar citirea portofoliului merge local.</li>
+<li>Deci, local, pe o schemă de test, cu un eToro simulat (răspunsurile lui, cu BTC, SHIB „în milioane” și AAPL), am verificat:
+<ul>
+<li>site-ul (1440 și 390 px): liniile BTC/USDT, formularul pe eToro Demo cu levierele din reguli, previzualizările și Tranzacțiile;</li>
+<li>iOS (iPad): formularul, liniile și Tranzacțiile.</li>
+</ul>
+Nicio scriere nu a plecat spre eToro.</li>
+<li>Rămâne verificarea pe Demo, din Azure, după un deploy aprobat: BTC cu ~50 USD și SHIB deschise din Sentiq, SL/TP mutate, apoi închise; pe Real, doar citirea regulilor.</li>
+</ul>
+<h2 id="fix-found4dec">FIX-FOUND4DEC — șase probleme găsite pe drum, reparate la cerere (4 dec 2026)</h2>
+<p>Găsite la verificarea FD-TRADEDAYS, FD-CHARTOWN și FD-ETOROCRYPTO și raportate cu propuneri. Utilizatorul: „1. da. 2. da. 3. da. 4. nu. 5. da. 6. da. 7. da”. Punctul 4 (butoanele A/L peste eticheta ultimului preț pe iPad) rămâne cum e.</p>
+<h3>§1 FIX-HISTMARGIN — suma unui rând de istoric în iOS, ca pe site</h3>
+<ul>
+<li><strong>Acum:</strong> în iOS, suma unui rând de istoric (și „Suma (din buget)” din detaliu, cu procentele calculate din ea) era <code>|cantitate × intrare| / levier</code>, cu levierul 1 când nu era știut. Site-ul arată marja dată de server (FIX-HISTAMOUNT), iar antetele zilelor adună tot marja serverului.</li>
+<li><strong>După:</strong> iOS arată marja serverului, ca site-ul: pe rând, în detaliu și ca bază pentru procente. Fără marjă (levier necunoscut), rândul arată „—”, ca pe site.</li>
+<li><strong>Neschimbat:</strong> acțiunile de pe un cont de broker arată tot cantitatea; pozițiile deschise și boții își păstrează regula.</li>
+</ul>
+<h3>§2 FIX-ALLSKELROW — scheletul istoricului „Toate” pe iPhone</h3>
+<ul>
+<li><strong>Acum:</strong> la „Toate”, un rând de istoric are și a treia linie, cu logo-ul și numele contului, pe care scheletul n-o are. Lista se lungea când veneau datele.</li>
+<li><strong>După:</strong> pe iPhone, la „Toate”, rândurile-schelet au și linia contului (un logo de 16 pt și un nume), deci au înălțimea rândurilor reale. La un singur cont, scheletul rămâne cum e.</li>
+</ul>
+<h3>§3 FIX-LEGENDROOM — butoanele unei legende într-un grafic îngust (iOS)</h3>
+<ul>
+<li><strong>Acum:</strong> capsula cu butoanele unei legende (sus, jos, ascunde, setări, scoate) are nevoie de până la ~240 pt. Pe iPad, în portret, cu două grafice alăturate (~200 pt fiecare), ieșea din grafic și ultimele butoane nu se vedeau.</li>
+<li><strong>După:</strong>
+<ul>
+<li>capsula stă în zona de desen când încape acolo, ca acum;</li>
+<li>când nu încape, poate trece și peste scala de preț, dar rămâne în grafic, ca bara desenului selectat;</li>
+<li>numele indicatorului se scurtează primul;</li>
+<li>dacă nici butoanele nu încap, se derulează orizontal în capsulă, deci toate rămân la îndemână; atunci capsula arată doar numele (de ex. „RSI”), fără parametri și valori, care s-ar strânge fiecare la o literă;</li>
+<li>atingerea pe nume închide capsula, ca acum.</li>
+</ul></li>
+</ul>
+<h3>§4 FIX-ETOROAVAIL — „Disponibil” la un short eToro (site)</h3>
+<ul>
+<li><strong>Acum:</strong> în previzualizarea unui ordin de vânzare care deschide un short pe eToro, „Disponibil” arăta suma cu tickerul (de ex. „10000 SHIB”, „… AAPL”), deși eToro dă banii disponibili în USD.</li>
+<li><strong>După:</strong> pe eToro, „Disponibil” e în USD și la short. Pe un exchange spot, o vânzare arată tot moneda deținută.</li>
+</ul>
+<h3>§5 FIX-STOCKCHART — graficul unei poziții de broker din lista Tranzacții (iOS)</h3>
+<ul>
+<li><strong>Acum:</strong> „Deschide graficul” pe o poziție eToro pe acțiuni („TSLA/USD”) din lista Tranzacțiilor deschidea un grafic crypto (TSLA/USD), fiindcă orice pereche cu „/” era luată drept monedă. Detaliul poziției deschidea corect graficul acțiunii.</li>
+<li><strong>După:</strong> pe un cont de broker, lista deschide graficul acțiunii (TSLA), ca detaliul și ca site-ul. O monedă eToro deschide graficul monedei în USDT (FD-ETOROCRYPTO). Pe un exchange, ca acum.</li>
+</ul>
+<h3>§6 FIX-ALLEMPTY — „Toate” fără conturi reale nu mai închide aplicația (iOS)</h3>
+<ul>
+<li><strong>Acum:</strong> când toate conturile sunt virtuale și nu sunt incluse în „Toate”, ecranul gol („Niciun cont cu bani reali”) stătea într-o listă și își schimba înălțimea la fiecare trecere de așezare. iOS oprea aplicația (crash pe iPad, 4 dec 2026).</li>
+<li><strong>După:</strong> ecranul gol stă într-o pagină care se derulează, ca „Niciun cont încă”, centrat pe înălțimea ecranului, cu „Deschide setările”. Sub el rămâne legătura „Istoric tranzacții”. Tragerea în jos reîncarcă, ca până acum.</li>
+</ul>
+<h2 id="fd-etorofees">FD-ETOROFEES — Comisioanele eToro în istoric și costul înainte de trimitere (4 dec 2026)</h2>
+<p><strong>Cererea</strong> (4 dec. 2026), după cercetarea diferenței de cash: „da, implementează 1 și 2”. Punctul 1: comisioanele eToro în istoric, în detaliul tranzacției și în rezultate. Punctul 2: costul eToro al unui ordin, arătat înainte de trimitere.</p>
+
+<h3>§0 Ce am găsit (cercetarea din 4 dec., citire din Azure, cu acordul utilizatorului)</h3>
+<ul>
+<li>eToro ia un comision la fiecare capăt al unei poziții:
+<ul>
+<li>CFD pe acțiuni (levier peste 1× sau short): 0,15% din valoarea poziției la deschidere și 0,15% din valoarea ei la închidere;</li>
+<li>acțiune reală (1×, long): 1 USD la deschidere și 1 USD la închidere.</li>
+</ul></li>
+<li>Istoricul eToro nu arată comisionul:
+<ul>
+<li><code>netProfit</code> e doar rezultatul prețului;</li>
+<li><code>fees</code> e doar taxa overnight.</li>
+</ul></li>
+<li>Comisionul de deschidere apare doar în ordinul care a deschis poziția (<code>orders:lookup</code>, <code>positionExecutions[].openingData.fees</code>). Comisionul de închidere nu apare în niciun endpoint, ci doar în cash.</li>
+<li>Modelul de mai sus se potrivește la cent cu cash-ul de la sfârșitul fiecărei zile (<code>/api/v1/balances/history</code>). Pe 84 de tranzacții (20 nov. – 4 dec.):
+<ul>
+<li>rezultatul brut e +356,57 USD;</li>
+<li>comisioanele sunt 574,72 USD (286,81 la deschidere, 287,45 la închidere și 0,46 overnight);</li>
+<li>netul real e −218,15 USD, în timp ce Sentiq arăta +356,11.</li>
+</ul>
+Rămân neexplicate două zile: +1,00 USD pe 25 nov. și −0,27 USD pe 2 dec. Amândouă sunt explicate în §3: modelul corect dă 573,66 USD, exact „Total taxe” din eToro.</li>
+</ul>
+
+<h3>§1 Istoricul, detaliul și rezultatele</h3>
+<ul>
+<li><strong>Acum:</strong> o tranzacție eToro închisă are ca rezultat <code>netProfit − overnight</code>. „Comision” arată de fapt taxa overnight, iar comisioanele eToro lipsesc.</li>
+<li><strong>După:</strong>
+<ul>
+<li><strong>Comisionul</strong> e deschiderea plus închiderea. În detaliu are și rata lui („0,15% din valoarea tranzacționată” la un CFD).</li>
+<li><strong>Finanțarea (overnight)</strong> stă separat, cu semn: minus dacă e plătită.</li>
+<li><strong>Netul</strong> e <code>netProfit − deschidere − închidere − overnight</code>. Profitul brut rămâne <code>netProfit</code>.</li>
+<li><strong>Totalurile perioadei</strong> din pagina Tranzacții (rezultate, câștigătoare / pierzătoare, zilele) folosesc netul nou, pe site și în iOS. Aplicația iOS primește aceleași rânduri de la server.</li>
+</ul></li>
+<li><strong>Deschiderea</strong> e exactă: comisionul din ordinul care a deschis poziția. Sentiq îl citește o singură dată pe ordin și îl păstrează în baza de date, pentru că un ordin trecut nu se mai schimbă.
+<ul>
+<li>Limita eToro e de 60 de citiri pe minut, împărțită cu urmărirea ordinelor trimise. De aceea, la o citire a istoricului se citesc cel mult 30 de ordine noi, iar restul la următoarele citiri (istoricul se citește din nou după 5 minute).</li>
+<li>Din ordin se ia comisionul plus taxele (<code>fees</code> + <code>taxes</code>). Markup-ul și spread-ul sunt deja în prețul de deschidere, deci și în <code>netProfit</code>.</li>
+<li>Până când un ordin e citit, comisionul lui de deschidere se estimează după regula din §0:
+<ul>
+<li>CFD, dacă levierul e peste 1× sau poziția e short;</li>
+<li>acțiune reală, la 1× long.</li>
+</ul>
+O monedă nu primește estimare: comisionul eToro la monede n-a putut fi verificat pe cash, pentru că utilizatorul n-are tranzacții cu monede. Ea primește doar ce spune ordinul ei.</li>
+</ul></li>
+<li><strong>Închiderea</strong> se calculează, pentru că eToro n-o spune nicăieri (§3):
+<ul>
+<li>la un CFD pe acțiuni al cărui ordin a luat 0,15%: <code>0,15% × unități × preț de închidere</code>, rotunjit la cent, ca la eToro;</li>
+<li>la o monedă (sau alt tarif): tariful deschiderii, pe valoarea de la închidere;</li>
+<li>la o acțiune reală: aceeași sumă fixă (1 USD), la fiecare închidere.</li>
+</ul></li>
+<li><strong>O închidere parțială</strong> primește partea ei din comisionul de deschidere, după unități. Închiderea ei se calculează pe unitățile ei; la o acțiune reală, fiecare închidere plătește 1 USD întreg. eToro arată poziția închisă în bucăți ca mai multe execuții ale aceluiași ordin, fiecare repetând deschiderea; deschiderea se numără o singură dată.</li>
+<li><strong>Un ordin care nu poate fi citit</strong> (șters la eToro, eroare): rămâne estimarea după regulă.</li>
+<li><strong>Nu se schimbă:</strong>
+<ul>
+<li>pozițiile deschise: rezultatul lor nerealizat rămâne cel al prețului, ca la eToro;</li>
+<li>istoricul celorlalte platforme;</li>
+<li>boții.</li>
+</ul></li>
+</ul>
+
+<h3>§2 Costul eToro înainte de trimitere</h3>
+<ul>
+<li>La un ordin eToro care deschide o poziție, verificarea din formular (FD-ONECLICK §1) arată și costul, sub câmpuri:
+<ul>
+<li><strong>Comision:</strong> deschiderea plus închiderea estimată la prețul de acum, adică totalul dus-întors.</li>
+<li><strong>Spread-ul și markup-ul</strong> intră în preț: se arată separat, „în preț”, și se adună doar la pragul de rentabilitate.</li>
+<li><strong>Pragul de rentabilitate:</strong> prețul la care poziția acoperă comisioanele și spread-ul (de exemplu „TSLA trebuie să urce la 411,05 (+0,30%)”). La un short, prețul trebuie să coboare.</li>
+<li><strong>Comisionul dus-întors ca procent din suma din buget</strong> (procentul e al comisionului afișat lângă el; spread-ul se vede separat).</li>
+<li><strong>Overnight:</strong> taxa pe noapte și cea de weekend, când eToro le dă.</li>
+</ul></li>
+<li><strong>Sursa</strong> e costul spus de eToro pentru ordinul acesta (<code>POST /api/v2/trading/info/costs</code>, limită proprie de 20 pe minut): „în preț” e <code>marketSpread</code> + <code>markup</code>, overnight-ul e <code>overnightFee</code> și <code>overWeekendFee</code>, iar taxa de timbru <code>sdrt</code> intră doar în deschidere (se plătește la cumpărare). Comisionul unei acțiuni e cel după regula din §0 (0,15% din valoarea poziției la CFD, 1 USD la o acțiune reală), pentru că <code>transactionFee</code> din răspuns e mai mic decât ce încasează eToro (§3). La o monedă, comisionul e <code>transactionFee</code>. Închiderea estimată e comisionul deschiderii, la prețul de acum.</li>
+<li><strong>Fără răspuns de la eToro</strong> (limită atinsă, eroare): costul se calculează după regula din §0 și e marcat „estimat”, fără spread.
+<ul>
+<li>La o monedă nu există regulă, deci nu se arată nimic.</li>
+<li>Răspunsul eToro pentru același ordin (instrument, direcție, levier, sumă) se păstrează 60 de secunde, ca verificarea pe loc să nu consume limita.</li>
+</ul></li>
+<li><strong>Suma:</strong> la eToro, suma în USD a formularului e suma din buget, iar valoarea poziției e suma × levierul. Comisionul se ia din valoarea poziției.</li>
+<li><strong>Când nu se arată:</strong> la o închidere și pe celelalte platforme.</li>
+</ul>
+
+<h3>§3 Corecturile din 5 dec. (verificarea de după deploy, pe contul real)</h3>
+<p>Întrebarea utilizatorului (5 dec.): „ești sigur că calculele din istoricul tranzacțiilor sunt corecte?”, cu capturile istoricului eToro pe 30 de zile: depuneri 1.715,44 (508,16 + 365,43 + 501,27 + 340,58), P/L 356,57, „Total taxe” −573,66, valoarea finală 1.498,35. Codul publicat (deploy 6c7d3e4a) dădea comisioane și overnight 575,70, deci un net cu 2,04 USD sub cel real.</p>
+<ul>
+<li><strong>O poziție închisă în bucăți</strong> (NVDA, ordinul 1654711775, acțiune reală, 4,277993 unități, închisă pe 25 și pe 30 nov.): ordinul o arată ca două execuții, fiecare cu deschiderea întreagă (4,277993 unități, comision 1). Codul le aduna și număra 2 USD la fiecare închidere. Cash-ul arată 1 la deschidere și câte 1 la fiecare închidere, 3 USD în total. Reparat: o deschidere repetată se numără o dată.</li>
+<li><strong>Închiderea unui CFD</strong> se calcula din comisionul de deschidere deja rotunjit la cent, cu 0,04 USD peste eToro pe 84 de tranzacții. Formula eToro (0,15% × unități × preț de închidere, rotunjită o dată) dă exact 573,66 cu overnight-ul.</li>
+<li><strong>Rezultatul:</strong> numerarul reconstituit zi cu zi se potrivește la cent cu soldurile eToro în fiecare zi. Singura excepție e 2 dec., unde overnight-ul de 0,27 al poziției ANT ținute peste noapte a fost plătit noaptea, iar comparația zilnică îl pune la închidere, pe 3 dec. Netul pe perioadă e −217,09 USD, ca la eToro (1.498,35 − 1.715,44).</li>
+<li><strong>Costul înainte de trimitere:</strong> <code>transactionFee</code> din răspunsul eToro e tariful aplicat sumei din care s-a scăzut comisionul: 11,17 la 1.500 USD la 5× și 0,92 la o acțiune reală de 616,63. eToro încasează însă tariful pe toată valoarea, peste sumă (1,87 la 250 USD la 5×, cu 251,87 blocați), și 1 USD la o acțiune reală (pe ordinele de 310,78 și 616,63). Reparat: comisionul unei acțiuni se ia după regulă, iar restul (spread, overnight, taxa de timbru) din răspunsul eToro.</li>
+<li><strong>Comisioanele deja păstrate</strong> de versiunea publicată se citesc din nou de la eToro (forma lor are acum o versiune), pentru că una putea fi dublată.</li>
+</ul>
+
+<h2 id="fd-oneclick">FD-ONECLICK — Ordinul dintr-un click (4 dec 2026)</h2>
+<p><strong>Cererea</strong> (4 dec. 2026): „nu mai vreau confirmarea ordinului. când îl execut vreau să se ducă imediat către eToro. acum îmi ceri să confirm, și când se duce spre eToro îmi arăți încă un ecran cu butonul confirmat. sunt 2 ecrane în plus. practic vreau one click transaction.”</p>
+<p><strong>Răspunsurile</strong> (4 dec.):</p>
+<ul>
+<li>pe ce conturi și unde: „Toate, site și iOS”;</li>
+<li>după trimitere: „Se închide + notificare”;</li>
+<li>verificările: „În formular, pe loc”;</li>
+<li>eToro primul pe graficele de monede: „Da”, fără să devină contul implicit (FIX-ETOROFIRST, mai jos).</li>
+</ul>
+
+<h3>§1 Verificarea pe loc</h3>
+<ul>
+<li>Nu mai există „Verifică ordinul”, nici ecranul de confirmare.</li>
+<li>Formularul se verifică singur, în fundal, la 0,6 s după ultima schimbare. Verificarea e aceeași de pe server ca înainte, cu rotunjirea, regulile platformei și disponibilul. Rezultatul apare sub câmpuri:
+<ul>
+<li>erorile, cu roșu;</li>
+<li>avertismentele, cu galben (de exemplu „Poziția folosește peste jumătate din disponibil”);</li>
+<li>pe eToro, costul (FD-ETOROFEES §2).</li>
+</ul></li>
+<li>Rezultatul unei verificări aparține formularului verificat. Un câmp schimbat ascunde rezultatul vechi până vine cel nou. Spațiul lui rămâne rezervat, ca formularul să nu sară.</li>
+<li>Se verifică doar un formular complet: simbolul cunoscut, suma și prețurile cerute de tipul ordinului.</li>
+</ul>
+
+<h3>§2 Butonul trimite</h3>
+<ul>
+<li>Butonul principal trimite ordinul direct la platformă. Textul lui spune ce face:
+<ul>
+<li>„Cumpără”, „Vinde”, „Long”, „Short”;</li>
+<li>„Închide poziția”, „Închide long” / „Închide short” în modul hedge.</li>
+</ul>
+Pe site e butonul principal (auriu) la cumpărare / long și roșu (contur) la vânzare, short sau închidere, ca fostul „Confirmă și trimite”. Pe iOS rămâne capsula aurie a formularului.</li>
+<li><strong>Butonul e inactiv</strong> cât timp:
+<ul>
+<li>formularul nu e complet;</li>
+<li>verificarea formularului de acum a găsit erori;</li>
+<li>ordinul se trimite.</li>
+</ul>
+O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare ordin la trimitere, cu aceleași reguli, și refuză unul greșit.</li>
+<li><strong>Două apăsări fac un singur ordin</strong>, pentru că se trimite aceeași cheie pentru aceeași versiune a formularului.</li>
+<li><strong>Ordinul primit</strong> (executat, trimis, în așteptare sau în carte): formularul se închide și jos apare o notificare scurtă. Notificarea spune simbolul, direcția, suma luată din buget, levierul și starea, de exemplu „TSLA · Long 5× · 1.500 USD din buget — executat”.</li>
+<li><strong>Ordin primit, dar SL / TP nepus:</strong> formularul se închide, iar notificarea e roșie și stă până la ×, de exemplu „Poziția e deschisă, dar stop loss-ul NU s-a pus: … Pune-l din nou.”</li>
+<li><strong>Ordin refuzat</strong> (de Sentiq sau de platformă): formularul rămâne deschis, cu motivul sub câmpuri.</li>
+<li><strong>Nu se știe dacă ordinul a ajuns</strong> (răspuns pierdut): formularul rămâne deschis, cu avertismentul de acum. Butonul e ascuns pentru acel formular, ca înainte.</li>
+</ul>
+
+<h3>§3 Rândurile pozițiilor eToro (FD-ETOROROWS)</h3>
+<ul>
+<li>„Vinde” / „Închide” de pe un rând trimite direct închiderea acelei poziții, toată sau unitățile scrise pe rând.</li>
+<li>Formularul rămâne pe rânduri, iar lista se citește din nou. Deasupra tabelului apare un rând verde cu ce s-a trimis (de exemplu „Poziția din 20 nov. 2026: închiderea a fost primită de eToro”).</li>
+<li>Când nu mai rămâne nimic de închis, formularul se închide cu notificarea (FIX-CLOSEDONE).</li>
+<li>Un refuz apare deasupra tabelului, cu roșu.</li>
+<li>Textul de sub tabel nu mai spune „Fiecare vânzare are o confirmare”.</li>
+</ul>
+
+<h3>§4 iOS</h3>
+<ul>
+<li>Același flux, în designul iOS:
+<ul>
+<li>fără „Verifică” și fără ecranele de confirmare și de rezultat;</li>
+<li>erorile, avertismentele și costul eToro apar în formular, într-o secțiune sub câmpuri;</li>
+<li>butonul de jos trimite.</li>
+</ul></li>
+<li>După un ordin primit, formularul se închide. Notificarea apare jos, peste ecranul din care a fost deschis (grafic, Tranzacții, Boți), ca notificarea listelor de urmărire.</li>
+<li>În bara de sus rămâne doar × (Anulează).</li>
+</ul>
+
+<h3>§5 Ce rămâne cu confirmare</h3>
+<p>Acțiunile care nu sunt formularul de ordin rămân cu confirmare:</p>
+<ul>
+<li>„Închide tot” (multe poziții deodată);</li>
+<li>anularea unui ordin;</li>
+<li>schimbarea SL / TP;</li>
+<li>mutarea liniilor SL / TP pe grafic (FIX-BOTDRAG).</li>
+</ul>
+<p>Boții nu se schimbă.</p>
+
+<h3>§6 FIX-ETOROFIRST — eToro primul în lista de conturi a unei monede</h3>
+<ul>
+<li><strong>Acum:</strong> pe graficul unei monede, contul eToro apare în lista „Cont” după exchange-uri (KuCoin…).</li>
+<li><strong>După:</strong>
+<ul>
+<li>conturile eToro sunt primele în listă, pe site și în iOS;</li>
+<li>formularul se deschide tot pe contul folosit ultima dată pentru monede;</li>
+<li>fără unul ales înainte, se deschide pe primul exchange, ca acum, nu pe eToro.</li>
+</ul></li>
+</ul>
+
 </body></html>

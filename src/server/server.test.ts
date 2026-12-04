@@ -68,19 +68,34 @@ function fakeClients(): ClientFactory {
       history.calls++;
       if (history.fail) throw new ccxt.NetworkError('kucoin ETIMEDOUT');
       return [
-      { id: 'c1', symbol: 'ETH/USDT:USDT', realizedPnl: 12.5, lastUpdateTimestamp: Date.now() - 3_600_000 },
-      { id: 'c2', symbol: 'XRP/USDT:USDT', realizedPnl: -4, lastUpdateTimestamp: Date.now() - 3_600_000 },
-      { id: 'c3', symbol: 'SOL/USDT:USDT', realizedPnl: 0, lastUpdateTimestamp: Date.now() - 3_600_000 },
-      { id: 'c4', symbol: 'BTC/USD:BTC', realizedPnl: 0.001, lastUpdateTimestamp: Date.now() - 3_600_000 },
+        { id: 'c1', symbol: 'ETH/USDT:USDT', realizedPnl: 12.5, lastUpdateTimestamp: Date.now() - 3_600_000 },
+        { id: 'c2', symbol: 'XRP/USDT:USDT', realizedPnl: -4, lastUpdateTimestamp: Date.now() - 3_600_000 },
+        { id: 'c3', symbol: 'SOL/USDT:USDT', realizedPnl: 0, lastUpdateTimestamp: Date.now() - 3_600_000 },
+        { id: 'c4', symbol: 'BTC/USD:BTC', realizedPnl: 0.001, lastUpdateTimestamp: Date.now() - 3_600_000 },
       ];
     },
     fetchTicker: async (symbol: string) => ({ symbol, last: symbol === 'BTC/USDT' ? 82000 : undefined }),
     fetchPositions: async () => [
-      { symbol: 'ETH/USDT:USDT', side: 'long', contracts: 2, contractSize: 0.01, entryPrice: 2500, markPrice: 2600, unrealizedPnl: 2, percentage: 4, liquidationPrice: 2000, leverage: 5, marginMode: 'isolated', notional: 52 },
+      {
+        symbol: 'ETH/USDT:USDT',
+        side: 'long',
+        contracts: 2,
+        contractSize: 0.01,
+        entryPrice: 2500,
+        markPrice: 2600,
+        unrealizedPnl: 2,
+        percentage: 4,
+        liquidationPrice: 2000,
+        leverage: 5,
+        marginMode: 'isolated',
+        notional: 52,
+      },
       { symbol: 'XRP/USDT:USDT', side: 'long', contracts: 0 },
     ],
     fetchOpenOrders: async (_s?: string, _since?: number, _l?: number, params?: { trigger?: boolean }) =>
-      (history.orderReads++, params?.trigger) ? [{ id: 'o1', symbol: 'BTC/USDT', type: 'limit', side: 'sell', price: 90000, triggerPrice: 89000, amount: 0.1, filled: 0, status: 'open', timestamp: 1 }] : [{ id: 'o1', symbol: 'BTC/USDT', type: 'limit', side: 'sell', price: 90000, amount: 0.1, filled: 0, status: 'open', timestamp: 1 }],
+      (history.orderReads++, params?.trigger)
+        ? [{ id: 'o1', symbol: 'BTC/USDT', type: 'limit', side: 'sell', price: 90000, triggerPrice: 89000, amount: 0.1, filled: 0, status: 'open', timestamp: 1 }]
+        : [{ id: 'o1', symbol: 'BTC/USDT', type: 'limit', side: 'sell', price: 90000, amount: 0.1, filled: 0, status: 'open', timestamp: 1 }],
     fetchMyTrades: async () => [
       { id: 't1', symbol: 'BTC/USDT', side: 'buy', price: 60000, amount: 0.3, cost: 18000, fee: { cost: 18, currency: 'USDT' }, timestamp: Date.now() - 86_400_000 },
       { id: 't2', symbol: 'BTC/USDT', side: 'buy', price: 80000, amount: 0.2, cost: 16000, fee: { cost: 16, currency: 'USDT' }, timestamp: Date.now() - 3_600_000 },
@@ -105,7 +120,8 @@ const aiFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     return json(200, { data: ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-7-nova', 'gpt-4o', 'gpt-6-luna-2026-09-01', 'tts-1'].map((id) => ({ id, object: 'model' })) });
   }
   if (url.hostname === 'generativelanguage.googleapis.com') {
-    if (headers.get('x-goog-api-key')?.includes('refused')) return json(400, { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } });
+    if (headers.get('x-goog-api-key')?.includes('refused'))
+      return json(400, { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } });
     return json(200, { models: [{ name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] }] });
   }
   throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
@@ -223,7 +239,12 @@ describe('the removed AI connector (FD-MCPREMOVE)', () => {
       expect(r.statusCode, url).toBe(404);
       expect(r.json().error.code, url).toBe('NOT_FOUND');
     }
-    const token = await app.inject({ method: 'POST', url: '/oauth/token', headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' }, payload: 'grant_type=refresh_token&refresh_token=x' });
+    const token = await app.inject({
+      method: 'POST',
+      url: '/oauth/token',
+      headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: 'grant_type=refresh_token&refresh_token=x',
+    });
     expect([403, 404]).toContain(token.statusCode);
     expect(JSON.stringify(token.json())).not.toContain('access_token');
     expect((await app.inject({ method: 'GET', url: '/api/mcp/status', headers: H })).statusCode).toBe(404);
@@ -283,7 +304,10 @@ describe('settings API', () => {
     expect((await ctx.settings.getAiKeys(1)).openai).toBe(key);
     // The models the key can use: Sentiq's current ones first, then the others; no audio, old or dated ones.
     expect((await app.inject({ url: '/api/ai/models?provider=openai', headers: H })).json()).toEqual({ models: ['gpt-6.1-sol', 'gpt-6-luna', 'gpt-7-nova'], source: 'key', error: null });
-    expect((await app.inject({ url: '/api/ai/models?provider=gemini', headers: H })).json()).toMatchObject({ source: 'default', models: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-3.5-flash-lite'] });
+    expect((await app.inject({ url: '/api/ai/models?provider=gemini', headers: H })).json()).toMatchObject({
+      source: 'default',
+      models: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-3.5-flash-lite'],
+    });
     // A key the provider refuses is not saved; a malformed one is never sent.
     const bad = await put('gemini', 'AIzaSy-refused-key-0123456789');
     expect(bad.statusCode).toBe(400);
@@ -358,18 +382,50 @@ describe('settings API', () => {
   it('remembers the chart settings and the LMA inputs (FD-CHARTUX)', async () => {
     const s = (await app.inject({ method: 'GET', url: '/api/settings', headers: H })).json();
     // FD-VWAPIND: [DE] VWAP off until added.
-    expect(s.charts).toEqual({ symbol: '', showPositions: true, showLma: true, showSlingshot: true, slingshotHidden: false, lmaHidden: false, showVwap: false, vwapHidden: false, legendCollapsed: false, lmaPane: 0.25, paneOrder: [], logScale: false, listId: null });
+    expect(s.charts).toEqual({
+      symbol: '',
+      showPositions: true,
+      showLma: true,
+      showSlingshot: true,
+      slingshotHidden: false,
+      lmaHidden: false,
+      showVwap: false,
+      vwapHidden: false,
+      legendCollapsed: false,
+      lmaPane: 0.25,
+      paneOrder: [],
+      logScale: false,
+      listId: null,
+    });
     expect(s.lma).toMatchObject({ preset: 'Default', period: 100, steepness: 2.5, maType: 'EMA', smooth: 10, colorBars: true });
     expect(s.vwapInd).toMatchObject({ showLong: true, showShort: true, bandMult: 1, levels: 'VWAP Bands' });
     const r = await app.inject({
       method: 'PUT',
       url: '/api/settings',
       headers: M,
-      payload: { charts: { symbol: 'SOL/USDT', showLma: false, showSlingshot: false, logScale: true, legendCollapsed: true }, market: { defaultTf: '4h' }, lma: { preset: 'Scalping', maType: 'VWMA' } },
+      payload: {
+        charts: { symbol: 'SOL/USDT', showLma: false, showSlingshot: false, logScale: true, legendCollapsed: true },
+        market: { defaultTf: '4h' },
+        lma: { preset: 'Scalping', maType: 'VWMA' },
+      },
     });
     expect(r.statusCode).toBe(200);
     // Both indicators off: a chart with candles only (FD-CHARTFAV §1). The price scale stays logarithmic (FD-CHARTTV §4).
-    expect(r.json().charts).toEqual({ symbol: 'SOL/USDT', showPositions: true, showLma: false, showSlingshot: false, slingshotHidden: false, lmaHidden: false, showVwap: false, vwapHidden: false, legendCollapsed: true, lmaPane: 0.25, paneOrder: [], logScale: true, listId: null });
+    expect(r.json().charts).toEqual({
+      symbol: 'SOL/USDT',
+      showPositions: true,
+      showLma: false,
+      showSlingshot: false,
+      slingshotHidden: false,
+      lmaHidden: false,
+      showVwap: false,
+      vwapHidden: false,
+      legendCollapsed: true,
+      lmaPane: 0.25,
+      paneOrder: [],
+      logScale: true,
+      listId: null,
+    });
     expect(r.json().market.defaultTf).toBe('4h');
     expect(r.json().lma).toMatchObject({ preset: 'Scalping', maType: 'VWMA', period: 100 });
     for (const bad of [
@@ -428,7 +484,7 @@ describe('watchlist & sources API', () => {
     expect((await add({ kind: 'stock', coin: 'BTC' })).statusCode).toBe(409);
     expect((await add({ kind: 'stock', coin: '1ABC' })).statusCode).toBe(400);
     expect((await add({ kind: 'bond', coin: 'X' })).statusCode).toBe(400);
-    const feeds = await ctx.db.all<{ id: string; auto: string }>("SELECT id, auto FROM sources WHERE auto IS NOT NULL");
+    const feeds = await ctx.db.all<{ id: string; auto: string }>('SELECT id, auto FROM sources WHERE auto IS NOT NULL');
     expect(feeds).toEqual([{ id: 'nasdaq-brk-b', auto: 'nasdaq:BRK.B' }]);
     // Dotted tickers work in the addresses of the other routes too.
     expect((await app.inject({ method: 'PUT', url: '/api/watchlist/BRK.B', headers: M, payload: { aliases: ['Buffett'] } })).json().at(-1).aliases).toEqual(['Buffett']);
@@ -464,7 +520,12 @@ describe('watchlist & sources API', () => {
     const quote = await app.inject({ method: 'PUT', url: '/api/watchlist/%5ESPX', headers: M, payload: { quote: 'EUR' } });
     expect(quote.json().error.message).toBe('Indicii sunt cotați în USD');
     const ordered = await app.inject({ method: 'PUT', url: '/api/watchlist/order', headers: M, payload: { coins: ['^SPX', 'SPX', 'BTC', 'ETH', 'SOL'] } });
-    expect(ordered.json().map((w: { coin: string; kind: string }) => `${w.kind}:${w.coin}`).slice(0, 2)).toEqual(['index:^SPX', 'crypto:SPX']);
+    expect(
+      ordered
+        .json()
+        .map((w: { coin: string; kind: string }) => `${w.kind}:${w.coin}`)
+        .slice(0, 2),
+    ).toEqual(['index:^SPX', 'crypto:SPX']);
     expect((await app.inject({ method: 'DELETE', url: '/api/watchlist/%5ESPX', headers: M })).statusCode).toBe(200);
     expect((await app.inject({ method: 'DELETE', url: '/api/watchlist/%5ESPX', headers: M })).statusCode).toBe(404);
     expect((await app.inject({ method: 'DELETE', url: '/api/watchlist/SPX', headers: M })).statusCode).toBe(200);
@@ -506,7 +567,12 @@ describe('watchlist & sources API', () => {
     expect(none.statusCode).toBe(400);
     expect(none.json().error.message).toMatch(/Alege cel puțin o categorie/);
     expect((await app.inject({ method: 'POST', url: '/api/sources', headers: M, payload: { name: 'None', url: 'https://none.example/feed' } })).statusCode).toBe(400);
-    const added = await app.inject({ method: 'POST', url: '/api/sources', headers: M, payload: { name: 'Benzinga', url: 'https://benzinga.example/feed', categories: ['geopolitics', 'macro', 'stocks', 'crypto'] } });
+    const added = await app.inject({
+      method: 'POST',
+      url: '/api/sources',
+      headers: M,
+      payload: { name: 'Benzinga', url: 'https://benzinga.example/feed', categories: ['geopolitics', 'macro', 'stocks', 'crypto'] },
+    });
     expect(added.json()).toMatchObject({ category: 'crypto', categories: 'crypto,stocks,macro,geopolitics' });
     const id = added.json().id as string;
     const at = Date.now() - 60_000;
@@ -535,9 +601,7 @@ describe('news & sentiment API', () => {
     const rss = (items: string[]) =>
       `<rss><channel>${items.map((t, i) => `<item><title>${t}</title><link>https://n.example/${encodeURIComponent(t)}-${i}</link><pubDate>${new Date(now - (i + 1) * 60_000).toUTCString()}</pubDate></item>`).join('')}</channel></rss>`;
     setFetchImpl(async (url) =>
-      String(url).includes('coindesk')
-        ? new Response(rss(['Bitcoin surges to a record', 'Solana exchange hacked, funds stolen']), { status: 200 })
-        : new Response(rss([]), { status: 200 }),
+      String(url).includes('coindesk') ? new Response(rss(['Bitcoin surges to a record', 'Solana exchange hacked, funds stolen']), { status: 200 }) : new Response(rss([]), { status: 200 }),
     );
     const { fetchDueSources } = await import('./news/fetcher.ts');
     await fetchDueSources(ctx.db, ctx.coins, silentLogger);
@@ -578,10 +642,13 @@ describe('news & sentiment API', () => {
     const now = Date.now();
     await ctx.db.tx(async () => {
       for (let i = 0; i < 7; i++) {
-        await ctx.db.run(
-          `INSERT INTO news(id, source_id, title, published_at, fetched_at, category, relevance, impact, cluster_id) VALUES (?, 'coindesk', ?, ?, ?, 'crypto', 1, 1, ?)`,
-          [`${String(i).padStart(40, '0')}`, `Story ${i}`, now - i * 1000, now, `c${i}`],
-        );
+        await ctx.db.run(`INSERT INTO news(id, source_id, title, published_at, fetched_at, category, relevance, impact, cluster_id) VALUES (?, 'coindesk', ?, ?, ?, 'crypto', 1, 1, ?)`, [
+          `${String(i).padStart(40, '0')}`,
+          `Story ${i}`,
+          now - i * 1000,
+          now,
+          `c${i}`,
+        ]);
       }
     });
     const p1 = (await app.inject({ method: 'GET', url: '/api/news?limit=3', headers: H })).json();
@@ -599,14 +666,16 @@ describe('daily snapshots', () => {
     const yesterday = addDays(dayKey(now, tz), -1);
     const { start, end } = dayBounds(yesterday, tz);
     // Collection started yesterday; the feeds' backlog also carried one item from the day before.
-    await ctx.db.run(
-      `INSERT INTO news(id, source_id, title, published_at, fetched_at, category, relevance, impact, cluster_id) VALUES (?, 'coindesk', 'Bitcoin surges', ?, ?, 'crypto', 1, 1, 'c1')`,
-      ['a'.repeat(40), start + 3_600_000, start + 3_600_000],
-    );
-    await ctx.db.run(
-      `INSERT INTO news(id, source_id, title, published_at, fetched_at, category, relevance, impact, cluster_id) VALUES (?, 'coindesk', 'Solana rallies', ?, ?, 'crypto', 1, 1, 'c2')`,
-      ['b'.repeat(40), start - 5 * 3_600_000, start + 3_600_000],
-    );
+    await ctx.db.run(`INSERT INTO news(id, source_id, title, published_at, fetched_at, category, relevance, impact, cluster_id) VALUES (?, 'coindesk', 'Bitcoin surges', ?, ?, 'crypto', 1, 1, 'c1')`, [
+      'a'.repeat(40),
+      start + 3_600_000,
+      start + 3_600_000,
+    ]);
+    await ctx.db.run(`INSERT INTO news(id, source_id, title, published_at, fetched_at, category, relevance, impact, cluster_id) VALUES (?, 'coindesk', 'Solana rallies', ?, ?, 'crypto', 1, 1, 'c2')`, [
+      'b'.repeat(40),
+      start - 5 * 3_600_000,
+      start + 3_600_000,
+    ]);
     const final = async () => (await ctx.db.get<{ final: number }>('SELECT final FROM daily_sentiment WHERE day = ? AND tz = ?', [yesterday, tz]))?.final;
     const backlogDay = () => ctx.db.get('SELECT day FROM daily_sentiment WHERE day = ? AND tz = ?', [addDays(yesterday, -1), tz]);
     await ctx.daily.refresh(end + 3 * 3_600_000);
@@ -636,7 +705,9 @@ describe('calendar API', () => {
 
 describe('accounts & portfolio', () => {
   it('after a trading action: a read started before it is not kept; the orders taken off stay hidden (FIX-SLTPDUP)', async () => {
-    const acc = (await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } })).json();
+    const acc = (
+      await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } })
+    ).json();
     expect((await ctx.accounts.portfolio(acc.id)).orders.map((o) => o.id)).toEqual(['o1']);
     // A read on its way when the order changes: its answer may be the old one, so the next read goes to the platform.
     const before = ctx.accounts.portfolio(acc.id, true);
@@ -651,11 +722,15 @@ describe('accounts & portfolio', () => {
     expect((await ctx.accounts.portfolio(acc.id, true)).orders).toEqual([]);
   });
 
-
   it('stores keys encrypted, warns on extra permissions and builds the portfolio', async () => {
     const bad = await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789' } });
     expect(bad.statusCode).toBe(400); // passphrase required
-    const r = await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } });
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/accounts',
+      headers: M,
+      payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' },
+    });
     expect(r.statusCode).toBe(200);
     const acc = r.json();
     expect(acc).toMatchObject({ label: 'Main', keyHint: 'key-…6789', permissions: 'General,Spot', permissionWarning: true });
@@ -715,7 +790,7 @@ describe('accounts & portfolio', () => {
     expect((await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM cost_basis'))?.n).toBe(0);
   });
 
-  it('FD-TRADESALL: „Toate”: the real accounts summed in USD, the virtual ones on request, the accounts in the user\'s order', async () => {
+  it("FD-TRADESALL: „Toate”: the real accounts summed in USD, the virtual ones on request, the accounts in the user's order", async () => {
     const add = async (payload: object, url = '/api/accounts') => {
       const r = await app.inject({ method: 'POST', url, headers: M, payload });
       expect(r.statusCode, r.body).toBe(200);
@@ -742,6 +817,20 @@ describe('accounts & portfolio', () => {
     expect(h.rows.length).toBe(each[0] + each[1]);
     expect(h.rows.every((r: { accountId: number }) => [ku.id, kr.id].includes(r.accountId))).toBe(true);
     expect(new Set(h.rows.map((r: { key: string }) => r.key)).size).toBe(h.rows.length);
+    // FD-TRADEDAYS: the period's 8 calendar days (7 × 24 h from now), each closed trade once on its day, the open apart.
+    type Days = { rows: { open: boolean; pnl: number | null }[]; days: { day: string; trades: number; net: number }[]; open: { trades: number } | null };
+    const kuH = (await get(`/api/portfolio/${ku.id}/history?period=7d`)) as Days;
+    const closed = (x: Days) => x.rows.filter((r) => !r.open);
+    const counted = (x: Days) => x.days.reduce((s, d) => s + d.trades, 0);
+    for (const x of [kuH, h as Days]) {
+      expect(x.days).toHaveLength(8);
+      expect(counted(x)).toBe(closed(x).length);
+      expect(x.open?.trades ?? 0).toBe(x.rows.length - closed(x).length);
+    }
+    expect(h.days.reduce((s: number, d: { net: number }) => s + d.net, 0)).toBeCloseTo(
+      closed(h as Days).reduce((s, r) => s + (r.pnl ?? 0), 0),
+      6,
+    );
     // The virtual accounts in, and the user's order: the menu's and „Toate”'s (those not named after).
     const put = await app.inject({ method: 'PUT', url: '/api/settings', headers: M, payload: { trades: { allVirtual: true, accountOrder: [paper.id, kr.id] } } });
     expect(put.statusCode, put.body).toBe(200);
@@ -759,7 +848,12 @@ describe('accounts & portfolio', () => {
   });
 
   it('keeps the last good section data (marked stale) when a refresh of that section fails', async () => {
-    const r = await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } });
+    const r = await app.inject({
+      method: 'POST',
+      url: '/api/accounts',
+      headers: M,
+      payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' },
+    });
     const id = r.json().id as number;
     const first = (await app.inject({ method: 'GET', url: `/api/portfolio/${id}?force=1`, headers: H })).json();
     expect(first.positions).toHaveLength(1);
@@ -809,8 +903,8 @@ describe('accounts & portfolio', () => {
   });
 });
 
-describe('a position\'s amount (FIX-POSAMOUNT)', () => {
-  it('the platform\'s initial margin (KuCoin\'s posInit); else the value at entry / the leverage; else unknown', () => {
+describe("a position's amount (FIX-POSAMOUNT)", () => {
+  it("the platform's initial margin (KuCoin's posInit); else the value at entry / the leverage; else unknown", () => {
     expect(positionMargin({ initialMargin: 3.35148, contracts: 2, contractSize: 0.01, entryPrice: 4189.35, leverage: 25 })).toBe(3.35148);
     expect(positionMargin({ contracts: -3, contractSize: 0.001, entryPrice: 100_000, leverage: 5 })).toBeCloseTo(60, 9);
     expect(positionMargin({ initialMargin: '0', contracts: 2, entryPrice: 50, leverage: 2 })).toBe(50);
@@ -830,7 +924,10 @@ describe('Paper Trading profiles (FD-PAPER)', () => {
     const candle = (p: number) => ({ t: Math.floor(Date.now() / 60_000) * 60_000, o: p, h: p, l: p, c: p, v: 1 });
     ctx.paper.setQuotes({
       source: ctx.marketSource,
-      market: { candles: async (_e: string, sym: string) => ({ candles: [candle(px[sym] as number)], fetchedAt: Date.now(), lastClosedIndex: 0 }), lastPrice: async (_e: string, sym: string) => px[sym] ?? null } as never,
+      market: {
+        candles: async (_e: string, sym: string) => ({ candles: [candle(px[sym] as number)], fetchedAt: Date.now(), lastClosedIndex: 0 }),
+        lastPrice: async (_e: string, sym: string) => px[sym] ?? null,
+      } as never,
       stocks: { confirmedStatus: async () => ({ state: 'open' }), quote: async () => ({ last: 200 }) } as never,
     });
     const r = await app.inject({ method: 'POST', url: '/api/accounts/paper', headers: M, payload: { label: 'Paper 1', kind: 'crypto', budget: 5000, commissionType: 'fixed', commissionValue: 1 } });
@@ -843,7 +940,9 @@ describe('Paper Trading profiles (FD-PAPER)', () => {
     // Not through the route of the platforms' accounts; no key to test; trading always on.
     expect((await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'paper', label: 'X', credentials: {} } })).statusCode).toBe(400);
     expect((await app.inject({ method: 'POST', url: `/api/accounts/${a.id}/test`, headers: M })).json()).toMatchObject({ id: a.id, lastError: null });
-    expect((await app.inject({ method: 'POST', url: `/api/accounts/${a.id}/trading`, headers: M, payload: { enabled: false } })).json().error.message).toBe('Tranzacționarea unui profil Paper Trading e mereu pornită.');
+    expect((await app.inject({ method: 'POST', url: `/api/accounts/${a.id}/trading`, headers: M, payload: { enabled: false } })).json().error.message).toBe(
+      'Tranzacționarea unui profil Paper Trading e mereu pornită.',
+    );
     const s = await app.inject({ method: 'PUT', url: `/api/accounts/${a.id}/paper`, headers: M, payload: { label: 'Paper 2', commissionType: 'percent', commissionValue: 0.05 } });
     expect(s.statusCode, s.body).toBe(200);
     expect(s.json()).toMatchObject({ label: 'Paper 2', paper: { commissionType: 'percent', commissionValue: 0.05 } });
@@ -897,7 +996,9 @@ describe('Paper Trading profiles (FD-PAPER)', () => {
     const theirs = await ctx.paper.create(other, { label: 'Theirs', kind: 'crypto', budget: 1000, commissionType: 'percent', commissionValue: 0.1 }, 20);
     expect((await app.inject({ method: 'PUT', url: `/api/accounts/${theirs}/paper`, headers: M, payload: { label: 'Mine', commissionType: 'percent', commissionValue: 0 } })).statusCode).toBe(404);
     expect((await app.inject({ method: 'POST', url: `/api/accounts/${theirs}/paper/reset`, headers: M, payload: { budget: 1000 } })).statusCode).toBe(404);
-    const kucoin = (await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } })).json();
+    const kucoin = (
+      await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label: 'Main', apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } })
+    ).json();
     expect((await app.inject({ method: 'POST', url: `/api/accounts/${kucoin.id}/paper/reset`, headers: M, payload: { budget: 1000 } })).statusCode).toBe(404);
 
     expect((await app.inject({ method: 'DELETE', url: `/api/accounts/${a.id}`, headers: M })).json()).toEqual({ ok: true });
@@ -915,7 +1016,8 @@ describe('exchange rate limits (TD-RATELIMIT)', () => {
     publicGetMarketOrderbookLevel1?: (p: { symbol: string }) => Promise<unknown>;
   };
   const addAccount = async (label = 'Main'): Promise<number> =>
-    (await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label, apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } })).json().id as number;
+    (await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange: 'kucoin', label, apiKey: 'key-123456789', secret: 'secret-123456789', password: 'pass' } })).json()
+      .id as number;
   const spotOf = (id: number) => (ctx.accounts as unknown as { clients: Map<number, { clients: { spot: FakeSpot } }> }).clients.get(id)!.clients.spot;
   const snapshots = () => (ctx.accounts as unknown as { snapshots: Map<string, { at: number }> }).snapshots;
   const load = async (id: number) => (await app.inject({ method: 'GET', url: `/api/portfolio/${id}?force=1`, headers: H })).json();
@@ -1232,7 +1334,18 @@ describe('accounts through the wizard (FD-SENTIQ §2)', () => {
 
     route((u) => {
       if (u.pathname.endsWith('/account/summary')) return { body: { currency: 'EUR', cash: { availableToTrade: 50 } } };
-      if (u.pathname.endsWith('/equity/positions')) return { body: [{ instrument: { ticker: 'AAPL_US_EQ', currency: 'USD', name: 'Apple' }, quantity: 2, averagePricePaid: 100, currentPrice: 120, walletImpact: { currency: 'EUR', currentValue: 220, totalCost: 185, unrealizedProfitLoss: 35 } }] };
+      if (u.pathname.endsWith('/equity/positions'))
+        return {
+          body: [
+            {
+              instrument: { ticker: 'AAPL_US_EQ', currency: 'USD', name: 'Apple' },
+              quantity: 2,
+              averagePricePaid: 100,
+              currentPrice: 120,
+              walletImpact: { currency: 'EUR', currentValue: 220, totalCost: 185, unrealizedProfitLoss: 35 },
+            },
+          ],
+        };
       if (u.pathname.endsWith('/equity/orders')) return { body: [] };
       if (u.pathname.endsWith('/history/orders')) return { body: { items: [] } };
       return undefined;
@@ -1257,7 +1370,10 @@ describe('accounts through the wizard (FD-SENTIQ §2)', () => {
     const HOUR = 3_600_000;
     const DAY = 24 * HOUR;
     const now = Date.now();
-    const sold = (id: number, ago: number, pnl: number) => ({ order: { id, ticker: 'AAPL_US_EQ', side: 'SELL' }, fill: { id: id * 10, type: 'TRADE', filledAt: new Date(now - ago).toISOString(), quantity: -1, price: 100, walletImpact: { currency: 'EUR', realisedProfitLoss: pnl } } });
+    const sold = (id: number, ago: number, pnl: number) => ({
+      order: { id, ticker: 'AAPL_US_EQ', side: 'SELL' },
+      fill: { id: id * 10, type: 'TRADE', filledAt: new Date(now - ago).toISOString(), quantity: -1, price: 100, walletImpact: { currency: 'EUR', realisedProfitLoss: pnl } },
+    });
     let history = 0;
     route((u) => {
       if (u.pathname.endsWith('/account/summary')) return { body: { currency: 'EUR', cash: { availableToTrade: 50 } } };
@@ -1271,7 +1387,21 @@ describe('accounts through the wizard (FD-SENTIQ §2)', () => {
     const acc = (await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: t212 })).json();
     const stats = async (q: string) => (await app.inject({ method: 'GET', url: `/api/portfolio/${acc.id}/stats?${q}`, headers: H })).json();
     const before = history;
-    expect(await stats('period=7d')).toMatchObject({ period: '7d', supported: true, wins: 1, losses: 1, breakeven: 1, successRate: 50, net: 9, netPartial: false, currency: 'EUR', limited: false, unknownResults: 0, asOf: null, error: null });
+    expect(await stats('period=7d')).toMatchObject({
+      period: '7d',
+      supported: true,
+      wins: 1,
+      losses: 1,
+      breakeven: 1,
+      successRate: 50,
+      net: 9,
+      netPartial: false,
+      currency: 'EUR',
+      limited: false,
+      unknownResults: 0,
+      asOf: null,
+      error: null,
+    });
     expect(await stats('period=30d')).toMatchObject({ wins: 2, losses: 1, breakeven: 1, net: 49, currency: 'EUR' });
     // One read of the history for both periods; "Reîmprospătează" reads it again.
     expect(history - before).toBe(1);
@@ -1281,8 +1411,22 @@ describe('accounts through the wizard (FD-SENTIQ §2)', () => {
     // A broker whose report ends before the period (IBKR, „Azi”): no numbers, with the day the data ends.
     const brokers = (ctx.accounts as unknown as { brokers: Map<number, { adapter: unknown; at: number }> }).brokers;
     const asOf = now - 2 * DAY;
-    const fake = (extra: object) => brokers.set(acc.id, { adapter: { test: async () => {}, load: async () => ({ currency: 'USD', balances: [], positions: [], orders: [], fills: [], cash: null, errors: {} }), ...extra }, at: Date.now() });
-    fake({ closedTrades: async () => ({ currency: 'USD', trades: [{ id: 'x', closedAt: now - 3 * DAY, pnl: 5, net: 5 }, { id: 'y', closedAt: now - 3 * DAY, pnl: null, net: null }], coveredFrom: now - 4 * DAY, asOf }) });
+    const fake = (extra: object) =>
+      brokers.set(acc.id, {
+        adapter: { test: async () => {}, load: async () => ({ currency: 'USD', balances: [], positions: [], orders: [], fills: [], cash: null, errors: {} }), ...extra },
+        at: Date.now(),
+      });
+    fake({
+      closedTrades: async () => ({
+        currency: 'USD',
+        trades: [
+          { id: 'x', closedAt: now - 3 * DAY, pnl: 5, net: 5 },
+          { id: 'y', closedAt: now - 3 * DAY, pnl: null, net: null },
+        ],
+        coveredFrom: now - 4 * DAY,
+        asOf,
+      }),
+    });
     expect(await stats('period=today&force=1')).toMatchObject({ supported: true, wins: null, net: null, asOf, error: null });
     // Counted where the report reaches; a period longer than the history read is marked.
     expect(await stats('period=7d&force=1')).toMatchObject({ wins: 1, net: 5, currency: 'USD', asOf, limited: true, unknownResults: 1 });
@@ -1376,7 +1520,9 @@ describe('open orders of the other exchanges (FD-TRADING §4)', () => {
 
   it('FD-ORDEREDIT: OKX and Bitget TP / SL orders read in their own listings, with their levels', async () => {
     const withPass = async (exchange: string) =>
-      (await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange, label: exchange, credentials: { apiKey: 'k1234567', secret: 's1234567', password: 'p1234567' } } })).json().id as number;
+      (
+        await app.inject({ method: 'POST', url: '/api/accounts', headers: M, payload: { exchange, label: exchange, credentials: { apiKey: 'k1234567', secret: 's1234567', password: 'p1234567' } } })
+      ).json().id as number;
     const ok = await withPass('okx');
     const asked: Params[] = [];
     spotOf(ok).fetchOpenOrders = async (_s?: string, _since?: number, _l?: number, params?: Params) => {
@@ -1415,8 +1561,16 @@ describe('open orders of the other exchanges (FD-TRADING §4)', () => {
     };
     const p = await portfolio(by);
     expect(orders).toHaveLength(2);
-    expect(orders).toEqual(expect.arrayContaining([{ limit: 50, type: 'spot' }, { limit: 50, type: 'swap', subType: 'linear', settleCoin: 'USDT' }]));
-    expect(fills).toEqual([{ limit: 100, type: 'spot' }, { limit: 100, type: 'swap', subType: 'linear' }]);
+    expect(orders).toEqual(
+      expect.arrayContaining([
+        { limit: 50, type: 'spot' },
+        { limit: 50, type: 'swap', subType: 'linear', settleCoin: 'USDT' },
+      ]),
+    );
+    expect(fills).toEqual([
+      { limit: 100, type: 'spot' },
+      { limit: 100, type: 'swap', subType: 'linear' },
+    ]);
     expect(p.orders.map((o: { market: string; id: string }) => `${o.market}:${o.id}`).sort()).toEqual(['futures:f1', 'spot:s1']);
     // A perpetual's fill is never a spot one (it does not count toward a spot cost).
     expect(p.fills.map((f: { market: string; symbol: string }) => `${f.market}:${f.symbol}`).sort()).toEqual(['futures:BTC/USDT:USDT', 'spot:BTC/USDT']);
@@ -1682,7 +1836,7 @@ describe('the jobs on one instance (TD-AZURE §6)', () => {
     expect(a.leaderInfo()).toEqual({ host: 'mac', self: true });
     expect(b.leaderInfo()).toEqual({ host: 'mac', self: false });
     const waitFor = async (cond: () => boolean) => {
-      for (const end = performance.now() + 15_000; !cond(); ) {
+      for (const end = performance.now() + 15_000; !cond();) {
         if (performance.now() > end) throw new Error('timed out');
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -1703,16 +1857,40 @@ describe('stocks API (FD-SENTIQ §4)', () => {
   const nasdaq = (u: URL) => {
     if (u.hostname !== 'api.nasdaq.com') return null;
     if (u.pathname === '/api/market-info') return { data: { marketIndicator: 'Market Open', marketOpeningTime: 'Oct 13, 2026 09:30 AM ET', marketClosingTime: 'Oct 13, 2026 04:00 PM ET' } };
-    if (u.pathname === '/api/quote/AAPL/info') return { data: { companyName: 'Apple Inc. Common Stock', marketStatus: 'Open', primaryData: { lastSalePrice: '$340.97', netChange: '+4.33', percentageChange: '+1.29%' } } };
+    if (u.pathname === '/api/quote/AAPL/info')
+      return { data: { companyName: 'Apple Inc. Common Stock', marketStatus: 'Open', primaryData: { lastSalePrice: '$340.97', netChange: '+4.33', percentageChange: '+1.29%' } } };
     if (u.pathname.endsWith('/info')) return { data: null };
     if (u.pathname === '/api/quote/AAPL/historical')
-      return { data: { tradesTable: { rows: Array.from({ length: 120 }, (_, i) => ({ date: new Date(Date.UTC(2026, 4, 1) + i * 86_400_000).toISOString().replace(/^(\d{4})-(\d{2})-(\d{2}).*/, '$2/$3/$1'), open: '$1.00', high: '$2.00', low: '$0.50', close: '$1.50', volume: '1,000' })) } } };
+      return {
+        data: {
+          tradesTable: {
+            rows: Array.from({ length: 120 }, (_, i) => ({
+              date: new Date(Date.UTC(2026, 4, 1) + i * 86_400_000).toISOString().replace(/^(\d{4})-(\d{2})-(\d{2}).*/, '$2/$3/$1'),
+              open: '$1.00',
+              high: '$2.00',
+              low: '$0.50',
+              close: '$1.50',
+              volume: '1,000',
+            })),
+          },
+        },
+      };
     if (u.pathname === '/api/quote/AAPL/chart') return { data: { chart: [] } };
-    if (u.pathname.startsWith('/api/autocomplete')) return { data: [{ symbol: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ-GS', asset: 'STOCKS' }, { symbol: 'AAPL.XX', name: 'odd', asset: 'FUTURES' }] };
+    if (u.pathname.startsWith('/api/autocomplete'))
+      return {
+        data: [
+          { symbol: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ-GS', asset: 'STOCKS' },
+          { symbol: 'AAPL.XX', name: 'odd', asset: 'FUTURES' },
+        ],
+      };
     return { data: null };
   };
   const td = (ok: boolean) => (u: URL) =>
-    u.hostname === 'api.twelvedata.com' ? (ok ? { values: [{ datetime: '2026-10-12', open: '1', high: '2', low: '0.5', close: '1.5', volume: '10' }], status: 'ok' } : { code: 401, message: 'invalid api key', status: 'error' }) : null;
+    u.hostname === 'api.twelvedata.com'
+      ? ok
+        ? { values: [{ datetime: '2026-10-12', open: '1', high: '2', low: '0.5', close: '1.5', volume: '10' }], status: 'ok' }
+        : { code: 401, message: 'invalid api key', status: 'error' }
+      : null;
   const serveJson = (...routes: ((u: URL) => unknown)[]) =>
     setFetchImpl((async (input: string | URL | Request) => {
       const u = new URL(String(input));
@@ -1743,7 +1921,9 @@ describe('stocks API (FD-SENTIQ §4)', () => {
     expect(r).toHaveLength(2);
     expect(r[0]).toMatchObject({ symbol: 'AAPL', last: 340.97, changePct: 1.29 });
     expect(r[1]).toMatchObject({ symbol: 'ZZZZ', last: null, error: 'ZZZZ nu e listat la Nasdaq / NYSE' });
-    expect((await app.inject({ method: 'GET', url: '/api/stocks/search?q=apple', headers: H })).json()).toEqual([{ symbol: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ-GS', type: 'Acțiune' }]);
+    expect((await app.inject({ method: 'GET', url: '/api/stocks/search?q=apple', headers: H })).json()).toEqual([
+      { symbol: 'AAPL', name: 'Apple Inc. Common Stock', exchange: 'NASDAQ-GS', type: 'Acțiune' },
+    ]);
   });
 
   it('checks the Twelve Data key before saving it', async () => {
@@ -1786,7 +1966,16 @@ describe('stocks API (FD-SENTIQ §4)', () => {
     const cboe = (u: URL) => {
       if (u.hostname !== 'cdn-api.cboe.com') return null;
       if (u.pathname === '/api/global/delayed_quotes/charts/historical/_SPX.json')
-        return { data: Array.from({ length: 120 }, (_, i) => ({ date: new Date(Date.UTC(2026, 4, 1) + i * 86_400_000).toISOString().slice(0, 10), open: '7000', high: '7100', low: '6900', close: '7050', volume: '0.0' })) };
+        return {
+          data: Array.from({ length: 120 }, (_, i) => ({
+            date: new Date(Date.UTC(2026, 4, 1) + i * 86_400_000).toISOString().slice(0, 10),
+            open: '7000',
+            high: '7100',
+            low: '6900',
+            close: '7050',
+            volume: '0.0',
+          })),
+        };
       if (u.pathname === '/api/global/delayed_quotes/quotes/_SPX.json')
         return { data: { current_price: 7752.88, price_change: -52.57, price_change_percent: -0.67, open: 7774.18, high: 7789.15, low: 7747.46, last_trade_time: '2026-10-14T10:48:27' } };
       return null;
@@ -1815,13 +2004,36 @@ describe('stocks API (FD-SENTIQ §4)', () => {
   it('serves an index on 1h from CNBC, with its real-time quote (FD-INDEXINTRA)', async () => {
     const cnbc = (u: URL) => {
       if (u.hostname === 'quote.cnbc.com')
-        return { FormattedQuoteResult: { FormattedQuote: [{ symbol: '.NDX', last: '29,919.56', change: '-649.92', change_pct: '-2.13%', open: '30,316.03', high: '30,436.60', low: '29,900.10', last_time: '2026-10-14T14:00:00.000-0400', realTime: 'true' }] } };
+        return {
+          FormattedQuoteResult: {
+            FormattedQuote: [
+              {
+                symbol: '.NDX',
+                last: '29,919.56',
+                change: '-649.92',
+                change_pct: '-2.13%',
+                open: '30,316.03',
+                high: '30,436.60',
+                low: '29,900.10',
+                last_time: '2026-10-14T14:00:00.000-0400',
+                realTime: 'true',
+              },
+            ],
+          },
+        };
       if (u.hostname === 'ts-api.cnbc.com' && u.pathname.startsWith('/harmony/app/bars/.NDX/1H/')) {
         const priceBars = [];
         for (let d = 0; d < 20; d++)
           for (const h of [9, 10, 11, 12, 13, 14, 15, 16]) {
             const day = new Date(Date.UTC(2026, 8, 14 + d)).toISOString().slice(0, 10);
-            priceBars.push({ open: '30000', high: '30100', low: '29900', close: '30050', tradeTime: `${day.replace(/-/g, '')}${String(h).padStart(2, '0')}0000`, tradeTimeinMills: Date.parse(`${day}T${String(h + 4).padStart(2, '0')}:00:00Z`) });
+            priceBars.push({
+              open: '30000',
+              high: '30100',
+              low: '29900',
+              close: '30050',
+              tradeTime: `${day.replace(/-/g, '')}${String(h).padStart(2, '0')}0000`,
+              tradeTimeinMills: Date.parse(`${day}T${String(h + 4).padStart(2, '0')}:00:00Z`),
+            });
           }
         return { barData: { priceBars } };
       }
@@ -1847,7 +2059,6 @@ describe('stocks API (FD-SENTIQ §4)', () => {
   });
 });
 
-
 describe('watch lists API (FD-WATCHLISTS)', () => {
   const view = async () => (await app.inject({ url: '/api/watchlists', headers: H })).json() as { lists: { id: number; name: string; coins: string[] }[] };
   const union = async () => ((await app.inject({ url: '/api/watchlist', headers: H })).json() as { coin: string }[]).map((w) => w.coin);
@@ -1856,7 +2067,7 @@ describe('watch lists API (FD-WATCHLISTS)', () => {
 
   it('the favourites are the list "Favorite"; lists made, filled, copied, moved, emptied; the rest of the app follows them all together', async () => {
     const v0 = await view();
-    expect(v0.lists).toEqual([{ id: expect.any(Number), name: 'Favorite', coins: ['BTC', 'ETH', 'SOL'] }]);
+    expect(v0.lists).toEqual([{ id: expect.any(Number), name: 'Favorite', coins: ['BTC', 'ETH', 'SOL'], sections: [] }]);
     const fav = v0.lists[0]?.id as number;
     const made = await post('/api/watchlists', { name: '  Tech   AI ' });
     expect(made.statusCode).toBe(200);
@@ -1880,8 +2091,8 @@ describe('watch lists API (FD-WATCHLISTS)', () => {
     const moved = (await post(`/api/watchlists/${fav}/items/move`, { coins: ['SOL'], to: tech })).json();
     expect(moved).toMatchObject({ done: 1, already: 0 });
     expect(moved.lists).toEqual([
-      { id: fav, name: 'Favorite', coins: ['BTC', 'ETH'] },
-      { id: tech, name: 'Tech AI', coins: ['AAPL', 'BTC', 'ETH', 'SOL'] },
+      { id: fav, name: 'Favorite', coins: ['BTC', 'ETH'], sections: [] },
+      { id: tech, name: 'Tech AI', coins: ['AAPL', 'BTC', 'ETH', 'SOL'], sections: [] },
     ]);
     expect((await post(`/api/watchlists/${fav}/items/move`, { coins: ['BTC'], to: fav })).statusCode).toBe(400);
     // The order of the lists makes the common order.
@@ -1935,10 +2146,37 @@ describe('watch lists API (FD-WATCHLISTS)', () => {
       const url = String(input);
       asked.push(url);
       const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
-      if (url.includes('company-profile')) return json({ data: { CompanyName: { value: 'Tesla, Inc. ' }, CompanyDescription: { value: 'Tesla makes electric cars.' }, Sector: { value: 'Industrials' }, Industry: { value: 'Auto Manufacturing' } } });
+      if (url.includes('company-profile'))
+        return json({
+          data: { CompanyName: { value: 'Tesla, Inc. ' }, CompanyDescription: { value: 'Tesla makes electric cars.' }, Sector: { value: 'Industrials' }, Industry: { value: 'Auto Manufacturing' } },
+        });
       if (url.includes('scanner.tradingview.com')) {
         expect(JSON.parse(String(init?.body)).filter[0].right).toEqual(['TSLA']);
-        return json({ data: [{ s: 'NASDAQ:TSLA', d: ['TSLA', true, 'stock', [28e9, 22e9], [4.7e9, 4.7e9], [3e9, 2e9], [1.1e9, 0.5e9], [0.31, 0.13], [-1e9, 1e9], 1782777600, 1792540800, 12, 1, 0.45, 'Consumer Durables', 'Motor Vehicles'] }] });
+        return json({
+          data: [
+            {
+              s: 'NASDAQ:TSLA',
+              d: [
+                'TSLA',
+                true,
+                'stock',
+                [28e9, 22e9],
+                [4.7e9, 4.7e9],
+                [3e9, 2e9],
+                [1.1e9, 0.5e9],
+                [0.31, 0.13],
+                [-1e9, 1e9],
+                1782777600,
+                1792540800,
+                12,
+                1,
+                0.45,
+                'Consumer Durables',
+                'Motor Vehicles',
+              ],
+            },
+          ],
+        });
       }
       return new Response('no', { status: 404 });
     }) as typeof fetch);

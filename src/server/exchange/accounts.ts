@@ -11,7 +11,8 @@ import { ValidationError } from '../settings.ts';
 import { costBasis, STABLES, type FillLike } from './cost-basis.ts';
 import { fetchClosedPositions, HISTORY, historyFetch, periodStart, settleCoins, summarizeClosed, summarizeResults, type StatsPeriod } from './trade-stats.ts';
 import { isRateLimitError, isTransientError, withRetry } from './retry.ts';
-import { BROKER_IDS, BrokerError, brokerAdapter, type BrokerAdapter, type BrokerId, type BrokerOptions, type ClosedTrades } from './brokers.ts';
+import { BROKER_IDS, BrokerError, brokerAdapter, type BrokerAdapter, type BrokerId, type BrokerOptions, type ClosedTrades, type OpenCostStore } from './brokers.ts';
+import { openCostValue, readOpenCost, type EtoroOpenCost } from './etoro-fees.ts';
 import { brokerRow, positionRow, type TradeHistory, type TradeHistoryRow } from './trade-history.ts';
 import { TRADING, type TradeMarket } from '../../shared/trading.ts';
 import { tradeRights } from './trading/rights.ts';
@@ -112,6 +113,8 @@ export interface PositionRow {
   margin?: number | null;
   /** FD-TRADING: the platform's own handles for closing it. */
   ref?: TradeRef;
+  /** FD-ETOROCRYPTO: a coin at a broker (eToro): it is drawn on the coin's chart, not a share's. */
+  crypto?: boolean;
 }
 
 /**
@@ -158,6 +161,8 @@ export interface OrderRow {
   takeProfit?: number | null;
   /** Futures: coins per contract (the amount is in contracts), for the PnL of an order with no position yet. */
   contractSize?: number | null;
+  /** FD-ETOROCRYPTO: an order (or a position's SL / TP) on a coin at a broker (eToro). */
+  crypto?: boolean;
   /** FIX-DECIMALS: the leverage it opens with, where the platform tells it (the money it takes: its value over it). */
   leverage?: number | null;
 }
@@ -334,9 +339,11 @@ interface ClosedRead {
 }
 
 /** FD-TRADES: an account's own rows and how they were read; the route adds the bots' (`truncated` is theirs together). */
-export type AccountHistory = Omit<TradeHistory, 'truncated'> & { exchange: string; broker: boolean };
+export type AccountHistory = Omit<TradeHistory, 'truncated' | 'days' | 'open' | 'sumsCurrency'> & { exchange: string; broker: boolean };
 /** FD-BROKERSTATS: a broker's history is read once for the longest period and serves all of them. */
 const BROKER_HISTORY_MS = 90 * 86_400_000;
+/** FD-ETOROFEES: the `market_cache` keys of eToro's opening orders' fees (`etoro-open|<account>|<order>`). */
+const OPEN_COST_KEY = 'etoro-open';
 
 // KuCoin accepts at most 7 days per fills query; stay a minute inside the limit.
 const FILLS_WINDOW_MS = 7 * 86_400_000 - 60_000;
@@ -856,6 +863,8 @@ export class AccountsService {
     this.forgetStats(id);
     this.lastGood.delete(id);
     this.freeMoney.forget(id);
+    // FD-ETOROFEES: its eToro orders' fees go with it.
+    await this.db.run('DELETE FROM market_cache WHERE [key] LIKE ?', [`${OPEN_COST_KEY}|${id}|%`]);
     return (await this.db.run('DELETE FROM exchange_accounts WHERE id = ?', [id])).changes > 0;
   }
 
@@ -1093,13 +1102,40 @@ export class AccountsService {
     }
   }
 
+  /**
+   * FD-ETOROFEES: an account's eToro opening orders' fees, kept in `market_cache` (`etoro-open|<account>|<order>`, the
+   * cost as JSON, with its form's version): an order never changes, so each is read from eToro once.
+   */
+  private openCostStore(id: number): OpenCostStore {
+    const prefix = `${OPEN_COST_KEY}|${id}|`;
+    return {
+      read: async () => {
+        const rows = await this.db.all<{ key: string; value: string }>('SELECT [key], value FROM market_cache WHERE [key] LIKE ?', [`${prefix}%`]);
+        const out = new Map<string, EtoroOpenCost>();
+        for (const r of rows) {
+          // A row of another form, or one that cannot be read, is asked for again.
+          const cost = readOpenCost(r.value);
+          if (cost) out.set(r.key.slice(prefix.length), cost);
+        }
+        return out;
+      },
+      save: async (orderId, cost) => {
+        await this.db.run(`UPDATE market_cache SET value = @v, fetched_at = @t WHERE [key] = @k; IF @@ROWCOUNT = 0 INSERT INTO market_cache([key], value, fetched_at) VALUES (@k, @v, @t)`, {
+          k: `${prefix}${orderId}`,
+          v: openCostValue(cost),
+          t: Date.now(),
+        });
+      },
+    };
+  }
+
   /** `now`: the stats' own clock, so a history read for them covers their 90 days exactly. */
-  private brokerClosed(id: number, read: (from: number) => Promise<ClosedTrades>, now: number, force: boolean): Promise<ClosedTrades> {
+  private brokerClosed(id: number, read: (from: number, store?: OpenCostStore) => Promise<ClosedTrades>, now: number, force: boolean): Promise<ClosedTrades> {
     const cached = this.brokerHistory.get(id);
     if (!force && cached && Date.now() - cached.at < STATS_TTL_MS) return Promise.resolve(cached.data);
     const pending = this.brokerHistoryInflight.get(id);
     if (pending) return pending;
-    const p = read(now - BROKER_HISTORY_MS)
+    const p = read(now - BROKER_HISTORY_MS, this.openCostStore(id))
       .then((data) => {
         this.brokerHistory.set(id, { data, at: Date.now() });
         return data;

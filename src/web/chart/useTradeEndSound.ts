@@ -11,6 +11,7 @@ import type { AccountView, Portfolio } from '../../shared/api-types.ts';
 import { api } from '../api.ts';
 import { playTradeSound, readyTradeSound } from '../trade-sound.ts';
 import { endedTrades, tradeKeys, type TradeSnapshot } from './trade-ends.ts';
+import { chartPortfolio, holdsOnChart } from './chart-accounts.ts';
 
 /** How often the portfolios are read while watching (the server keeps each one 20 s). */
 export const WATCH_MS = 20_000;
@@ -18,8 +19,9 @@ export const WATCH_MS = 20_000;
 /** `base`: the chart's asset ("SOL" of SOL/USDT, a share's ticker); `stock`: a share (brokers) or a coin (exchanges). */
 export function useTradeEndSound(enabled: boolean, base: string, stock: boolean): void {
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api.get<AccountView[]>('/api/accounts'), staleTime: 60_000, enabled });
-  // The accounts that can hold the chart's asset, as for its lines: brokers for a share, exchanges for a coin.
-  const relevant = (accounts.data ?? []).filter((a) => (a.kind === 'stocks') === stock);
+  // The accounts that can hold the chart's asset, as for its lines: brokers for a share, exchanges for a coin (and a
+  // broker that trades coins too, FD-ETOROCRYPTO).
+  const relevant = (accounts.data ?? []).filter((a) => holdsOnChart(a, stock));
   const portfolios = useQueries({
     queries: (enabled ? relevant : []).map((a) => ({
       queryKey: ['portfolio', a.id],
@@ -68,7 +70,7 @@ export function useTradeEndSound(enabled: boolean, base: string, stock: boolean)
       if (!d) continue;
       const prev = seen.current.get(d.accountId);
       if (prev && prev.at === r.dataUpdatedAt) continue;
-      const next = tradeKeys(d, r.dataUpdatedAt, base);
+      const next = tradeKeys(chartPortfolio(d, stock), r.dataUpdatedAt, base);
       // Compared only with a reading made while watching: one from before (the cache, a hidden page) is the start.
       if (prev && prev.at >= watchFrom.current && endedTrades(prev, next).length > 0) ended = true;
       seen.current.set(d.accountId, next);

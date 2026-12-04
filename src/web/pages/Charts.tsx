@@ -1,10 +1,11 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { IndicatorResult } from 'oakscriptjs';
 import { clsx } from 'clsx';
 import type { ZodType } from 'zod';
-import { ArrowDownUp, ArrowRightLeft, Bell, Bot, ListChecks, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, RotateCcw, Settings as Cog, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDownUp, ArrowRightLeft, Bell, Bot, ListChecks, RotateCcw, Settings as Cog, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 import type { AccountView, CandlesResult, Portfolio, StockQuoteRow } from '../../shared/api-types.ts';
 import type { BotLevel } from '../../shared/bot.ts';
 import { DEFAULT_SLINGSHOT_PARAMS, SIGNAL_SIZE_NAMES, SLINGSHOT_SHORT_TITLE, SLINGSHOT_TITLE, SLINGSHOT_VERSION, slingshotParamsSchema, type SlingshotParams } from '../../shared/indicator/params.ts';
@@ -31,16 +32,33 @@ import { api, ApiError, errorMessage, qs } from '../api.ts';
 import { CandleChart, DEFAULT_PANE_FACTOR, type PriceLineSpec, type StudyDraw } from '../chart/CandleChart.tsx';
 import { lmaHlines, lmaScriptLineColors } from '../chart/lma-lines.ts';
 import { arrangePanes, movePane } from '../chart/pane-order.ts';
-import { modalOpen, useFullscreen } from '../chart/fullscreen.ts';
+import { modalOpen } from '../chart/fullscreen.ts';
 import { stockChangeLabel, stockHeaderPrice } from '../chart/stock-quote.ts';
 import { useTradeEndSound } from '../chart/useTradeEndSound.ts';
-import { clampWidth, readPrefs, WATCHLIST_DEFAULT, WATCHLIST_MAX, WATCHLIST_MIN, writePrefs, type WatchlistPrefs } from '../chart/watchlist-prefs.ts';
-import { ListDrawer, Watchlist } from '../components/Watchlist.tsx';
-import { OfflineBanner } from '../components/OfflineBanner.tsx';
-import { useMediaQuery } from '../media.ts';
+import { ChartScreen, type CellCtl } from './ChartScreen.tsx';
+import { keyOf } from '../chart/layout-cells.ts';
+import { useDrawings } from '../chart/useDrawings.ts';
+import type { Drawing } from '../../shared/drawings.ts';
+import { BAR_BTN, BAR_ICON, BAR_ON, BAR_PRIMARY, BAR_SEP, TOOL_BTN } from '../components/chart-bar.ts';
 import { PNL_COLORS, PNL_COLORS_LIGHT, tradeLinesOf } from '../chart/pnl.ts';
 import { botLinesOf, onChart, withoutDuplicates, stillHeld } from '../chart/bot-lines.ts';
-import { anchorOf, botDraftOf, draftGroups, draftTicket, isDraggable, lineActionOf, lineCloses, liveDrafts, sentLevels, withDrafts, withSent, type AccountLine, type Drafts, type SentLevel } from '../chart/trade-drafts.ts';
+import { chartPortfolio, chartQuote, holdsOnChart } from '../chart/chart-accounts.ts';
+import {
+  anchorOf,
+  botDraftOf,
+  draftGroups,
+  draftTicket,
+  isDraggable,
+  lineActionOf,
+  lineCloses,
+  liveDrafts,
+  sentLevels,
+  withDrafts,
+  withSent,
+  type AccountLine,
+  type Drafts,
+  type SentLevel,
+} from '../chart/trade-drafts.ts';
 import { chartLineOf, labelText, lineColor, TRADE_COLORS, TRADE_COLORS_LIGHT } from '../chart/trade-labels.ts';
 import { LineActionDialog, type LineAction } from '../components/LineActionDialog.tsx';
 import { entryBasisOf, stepImpact } from '../components/modify-seeds.ts';
@@ -48,8 +66,22 @@ import { BotDraftBar, BOX, TradeDraftBar } from '../components/TradeDraftBar.tsx
 import { canReverse, ReverseDialog } from '../components/ReverseDialog.tsx';
 import { useTheme } from '../theme.ts';
 import { saveSettingsPatch, type SettingsPatch } from '../chart/prefs.ts';
+import { splitOwn } from '../../shared/chart-own.ts';
 import { premiumPrefs, premiumState } from '../chart/premium.ts';
-import { boxStyle, LMA_GROUPS, lmaLocked, PINE_STYLE, premiumCheck, premiumHostField, rowsOf, SLINGSHOT_GROUPS, VWAP_IND_GROUPS, VWAP_IND_INTRO, type FieldDef, type GroupDef } from '../chart/premium-form.ts';
+import {
+  boxStyle,
+  LMA_GROUPS,
+  lmaLocked,
+  PINE_STYLE,
+  premiumCheck,
+  premiumHostField,
+  rowsOf,
+  SLINGSHOT_GROUPS,
+  VWAP_IND_GROUPS,
+  VWAP_IND_INTRO,
+  type FieldDef,
+  type GroupDef,
+} from '../chart/premium-form.ts';
 import { DEFAULT_VWAP_IND_PARAMS, VWAP_IND_SHORT_TITLE, VWAP_IND_TITLE, vwapIndParamsSchema, type VwapIndParams } from '../../shared/indicator/vwap-params.ts';
 import { runVwapIndicator } from '../../shared/indicator/vwap-indicator.ts';
 import { SHARE_VWAP_ZONE, UTC_ZONE } from '../../shared/indicator/vwap.ts';
@@ -414,8 +446,9 @@ function SettingsDrawer({
     const opener = document.activeElement as HTMLElement | null;
     if (!native) requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>('input, select, button[role="tab"]')?.focus());
     const onKey = (e: KeyboardEvent) => {
-      // An Esc already used by something above the drawer (the ⌘K search) does not close it too.
-      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+      // An Esc already used by something above the drawer (the ⌘K search) does not close it too, nor one meant for a
+      // window opened from it (FIX-FSCONFIRM: „Șterge linia”'s question; its own Esc comes after this one).
+      if (e.key === 'Escape' && !e.defaultPrevented && !modalOpen()) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => {
@@ -468,7 +501,16 @@ function SettingsDrawer({
       ) : target === 'lma' ? (
         <IndicatorForm key="lma" title={title} settingsKey="lma" params={lma} defaults={DEFAULT_LMA_PARAMS} groups={LMA_GROUPS} schema={lmaParamsSchema} locked={lmaLocked} />
       ) : target === 'devwap' ? (
-        <IndicatorForm key="devwap" title={title} settingsKey="vwapInd" params={vwapInd} defaults={DEFAULT_VWAP_IND_PARAMS} groups={VWAP_IND_GROUPS} schema={vwapIndParamsSchema} intro={VWAP_IND_INTRO} />
+        <IndicatorForm
+          key="devwap"
+          title={title}
+          settingsKey="vwapInd"
+          params={vwapInd}
+          defaults={DEFAULT_VWAP_IND_PARAMS}
+          groups={VWAP_IND_GROUPS}
+          schema={vwapIndParamsSchema}
+          intro={VWAP_IND_INTRO}
+        />
       ) : !study || !meta ? (
         <>
           <p className="px-5 py-4 text-[13.5px] text-faint">Indicatorul nu mai e pe grafic.</p>
@@ -496,7 +538,11 @@ function HostFormNote({ target, title, text }: { target: string; title: string; 
  * `shortColor`: the chart's SHORT label colour, so a SHORT row reads like its label (FD-SLINGSHOT34). A LONG uses the
  * theme's green: the indicator's neon one would vanish on the light theme (FD-THEME §1).
  */
-function SignalsTable({
+/**
+ * FD-TVLAYOUT §6: Slingshot's signals in the right panel (they were a table under the chart): the counts, then a row
+ * per signal, newest first, with its side, time, entry, SL, TP and outcome.
+ */
+function SignalsList({
   signals,
   precision,
   tz,
@@ -510,15 +556,15 @@ function SignalsTable({
   /** FD-SS34LIVE: a new signal of that side is forming, so its active one shows as invalidated, as on the chart. */
   forming: Record<SlingshotSignal['side'], boolean>;
 }) {
-  if (!signals.length) return <p className="pb-4 text-[13.5px] text-faint">Niciun semnal în istoricul încărcat.</p>;
+  if (!signals.length) return <p className="text-[13px] text-faint">Niciun semnal în istoricul încărcat.</p>;
   const shown = (s: SlingshotSignal) => (s.outcome === 'active' && forming[s.side] ? 'invalidated' : s.outcome);
   const counts = signals.reduce<Record<string, number>>((a, s) => ((a[shown(s)] = (a[shown(s)] ?? 0) + 1), a), {});
-  const pill = 'inline-flex h-[26px] items-center gap-1.5 rounded-full px-2.5 text-[12.5px]';
+  const pill = 'inline-flex h-[24px] items-center gap-1.5 rounded-full px-2.5 text-[12px]';
   return (
     <>
-      <p className="flex flex-wrap gap-2 pb-3">
+      <p className="flex flex-wrap gap-1.5 pb-2.5">
         <span className={clsx(pill, 'bg-panel-2')}>
-          <span className="num font-[650]">{signals.length}</span> <span className="text-muted">semnale</span>
+          <span className="num font-[650]">{signals.length}</span> <span className="text-muted">{countRo(signals.length, 'semnal', 'semnale').replace(/^\d+ /, '')}</span>
         </span>
         <span className={clsx(pill, 'bg-bull/10 text-bull')}>
           <span className="num font-[650]">{counts.tp ?? 0}</span> TP atins
@@ -537,50 +583,41 @@ function SignalsTable({
           </span>
         )}
       </p>
-      <div className="table-wrap max-h-[380px] overflow-auto">
-        {/* A minimum width keeps rows on one line; on a phone the table scrolls sideways instead. */}
-        <table className="table min-w-[680px]">
-          <thead>
-            <tr>
-              <th>Semnal (V2)</th>
-              <th className="text-right">Intrare</th>
-              <th className="text-right">SL</th>
-              <th className="text-right">TP (ATR)</th>
-              <th>Rezultat</th>
-            </tr>
-          </thead>
-          <tbody>
-            {[...signals].reverse().map((s) => (
-              <tr key={`${s.side}-${s.bar}`}>
-                <td className="num">
-                  <span className={clsx('mr-2 font-semibold', s.side === 'long' && 'text-bull')} style={s.side === 'short' ? { color: shortColor } : undefined}>
-                    {s.side === 'long' ? 'LONG' : 'SHORT'}
+      <ul className="-mx-3 divide-y divide-line-soft text-[13px]">
+        {[...signals].reverse().map((s) => (
+          <li key={`${s.side}-${s.bar}`} className="px-3 py-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="num min-w-0">
+                <span className={clsx('mr-2 font-semibold', s.side === 'long' && 'text-bull')} style={s.side === 'short' ? { color: shortColor } : undefined}>
+                  {s.side === 'long' ? 'LONG' : 'SHORT'}
+                </span>
+                {fmtDateTime(s.time, tz)}
+                {s.provisional && <span className="ml-1 text-[11px] text-warn">neconfirmat</span>}
+              </span>
+              <span className={clsx('inline-flex shrink-0 items-center gap-1 text-[12.5px] font-semibold', shown(s) === 'tp' ? 'text-bull' : shown(s) === 'active' ? 'text-text' : 'text-bear')}>
+                <OutcomeIcon outcome={shown(s)} />
+                {OUTCOME_RO[shown(s)]}
+              </span>
+            </div>
+            <div className="num mt-0.5 flex flex-wrap gap-x-3 text-[12.5px] text-muted">
+              <span title={s.side === 'long' ? 'Minimul V2' : 'Maximul V2'}>Intrare {fmtPrice(s.entry, precision)}</span>
+              <span className="text-bear">SL {fmtPrice(s.sl, precision)}</span>
+              <span className="text-bull">TP {fmtPrice(s.tp, precision)}</span>
+            </div>
+            {(s.outcomeReason || shown(s) !== s.outcome || s.closedTime) && (
+              <div className="mt-0.5 text-[12px] text-faint">
+                {s.outcomeReason ? reasonRo(s) : shown(s) !== s.outcome ? 'semnal nou în formare' : ''}
+                {s.closedTime && (
+                  <span className="num">
+                    {s.outcomeReason || shown(s) !== s.outcome ? ' · ' : ''}
+                    {fmtDateTime(s.closedTime, tz)}
                   </span>
-                  {fmtDateTime(s.time, tz)}
-                  {s.provisional && <span className="ml-1 text-[11px] text-warn">neconfirmat</span>}
-                </td>
-                <td className="num text-right" title={s.side === 'long' ? 'Minimul V2' : 'Maximul V2'}>
-                  {fmtPrice(s.entry, precision)}
-                </td>
-                <td className="num text-right text-bear">{fmtPrice(s.sl, precision)}</td>
-                <td className="num text-right text-bull">{fmtPrice(s.tp, precision)}</td>
-                <td className="whitespace-nowrap">
-                  <span className={clsx('inline-flex items-center gap-1.5 font-semibold', shown(s) === 'tp' ? 'text-bull' : shown(s) === 'active' ? 'text-text' : 'text-bear')}>
-                    <OutcomeIcon outcome={shown(s)} />
-                    {OUTCOME_RO[shown(s)]}
-                  </span>
-                  {s.outcomeReason ? (
-                    <span className="ml-1 text-[12px] text-faint">({reasonRo(s)})</span>
-                  ) : (
-                    shown(s) !== s.outcome && <span className="ml-1 text-[12px] text-faint">(semnal nou în formare)</span>
-                  )}
-                  {s.closedTime && <span className="ml-1 text-[12px] text-faint">{fmtDateTime(s.closedTime, tz)}</span>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                )}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
     </>
   );
 }
@@ -591,8 +628,9 @@ function SignalsTable({
  */
 function useTradeLines(symbol: string, show: boolean, lastPrice: number | null, stock: boolean): { lines: AccountLine[]; portfolios: Map<number, Portfolio> } {
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api.get<AccountView[]>('/api/accounts'), staleTime: 60_000, enabled: show });
-  // Only the accounts that can hold this chart's asset: brokers for a share, exchanges for a coin (their APIs have limits).
-  const relevant = (accounts.data ?? []).filter((a) => (a.kind === 'stocks') === stock);
+  // Only the accounts that can hold this chart's asset: brokers for a share, exchanges for a coin (their APIs have limits);
+  // FD-ETOROCRYPTO: on a coin, a broker that trades coins too (eToro).
+  const relevant = (accounts.data ?? []).filter((a) => holdsOnChart(a, stock));
   const portfolios = useQueries({
     queries: (show ? relevant : []).map((a) => ({
       queryKey: ['portfolio', a.id],
@@ -621,13 +659,27 @@ function useTradeLines(symbol: string, show: boolean, lastPrice: number | null, 
     const lines: AccountLine[] = [];
     const several = relevant.length > 1;
     for (const p of portfolios) {
-      const d = p.data;
+      const all = p.data;
       // Stocks come from brokers, coins from exchanges: a ticker can be both (COIN), the account kind decides.
-      if (!d || (d.kind === 'stocks') !== stock) continue;
-      const account = accounts.data?.find((a) => a.id === d.accountId);
-      if (!account) continue;
+      // FD-ETOROCRYPTO: a broker's coins (eToro) on a coin's chart only, in USD.
+      const account = all ? accounts.data?.find((a) => a.id === all.accountId) : undefined;
+      if (!all || !account || !holdsOnChart(account, stock)) continue;
+      const d = chartPortfolio(all, stock);
       byAccount.set(account.id, d);
-      const r = tradeLinesOf({ base, quote, lastPrice, positions: d.positions, balances: d.balances, orders: d.orders, account: several ? account.label : undefined, accountId: account.id, stock }, colors);
+      const r = tradeLinesOf(
+        {
+          base,
+          quote: chartQuote(d, stock, quote),
+          lastPrice,
+          positions: d.positions,
+          balances: d.balances,
+          orders: d.orders,
+          account: several ? account.label : undefined,
+          accountId: account.id,
+          stock,
+        },
+        colors,
+      );
       // FD-TRADEUI: the PnL now is in the entry's box (no line of its own).
       for (const l of r.lines) if (l.role !== 'pnl') lines.push({ ...l, account });
     }
@@ -649,6 +701,7 @@ function useTradeLines(symbol: string, show: boolean, lastPrice: number | null, 
 const CHART_REFRESH_MS = 5_000;
 
 export default function ChartsPage() {
+  const embedded = useEmbedded();
   const params = useParams();
   const navigate = useNavigate();
   const settings = useSettings();
@@ -669,17 +722,38 @@ export default function ChartsPage() {
     return settings.isError ? <ErrorNote error={settings.error} onRetry={() => settings.refetch()} /> : <Loading label="Se deschide ultimul grafic…" />;
   }
   if (index === null) return <ErrorNote error={new Error(`Indice necunoscut: ${params.index}. Indicii disponibili: ${INDICES.map((i) => i.symbol).join(', ')}.`)} />;
-  if (index) return <ChartView stock index symbol={index} />;
-  return stock ? <ChartView stock symbol={stock} /> : <ChartView stock={false} symbol={`${params.base?.toUpperCase()}/${params.quote?.toUpperCase()}`} />;
+  const target = index
+    ? { symbol: index, stock: true, index: true }
+    : stock
+      ? { symbol: stock, stock: true, index: false }
+      : { symbol: `${params.base?.toUpperCase()}/${params.quote?.toUpperCase()}`, stock: false, index: false };
+  // FD-IOSCHART: inside the iOS app the page is one chart, as before (the app draws its own screen).
+  if (embedded) return <ChartView stock={target.stock} index={target.index} symbol={target.symbol} />;
+  // FD-TVLAYOUT: the screen of charts as TradingView's; each chart of its grid is a ChartView.
+  return <ChartScreen urlKey={keyOf(target)} renderCell={(t, ctl) => <ChartView stock={t.stock} index={t.index} symbol={t.symbol} cell={ctl} />} />;
 }
 
-const DEFAULT_CHART_PREFS: Settings['charts'] = { symbol: '', showPositions: true, showLma: true, showSlingshot: true, slingshotHidden: false, lmaHidden: false, showVwap: false, vwapHidden: false, legendCollapsed: false, lmaPane: 0.25, paneOrder: [], logScale: false, listId: null };
+const DEFAULT_CHART_PREFS: Settings['charts'] = {
+  symbol: '',
+  showPositions: true,
+  showLma: true,
+  showSlingshot: true,
+  slingshotHidden: false,
+  lmaHidden: false,
+  showVwap: false,
+  vwapHidden: false,
+  legendCollapsed: false,
+  lmaPane: 0.25,
+  paneOrder: [],
+  logScale: false,
+  listId: null,
+};
 
 /**
  * `symbol`: "BTC/USDT", the ticker ("AAPL") of a stock or the id ("^SPX") of an index. `stock`: a share or an index, both
  * served by the stock data; `index`: an index (FD-INDICES: 1d and 1w only, no positions).
  */
-function ChartView({ symbol, stock, index = false }: { symbol: string; stock: boolean; index?: boolean }) {
+function ChartView({ symbol, stock, index = false, cell }: { symbol: string; stock: boolean; index?: boolean; cell?: CellCtl }) {
   // FD-IOSCHART: inside the iOS app the page is only the chart; the app draws the bar, the list and the tables.
   const embedded = useEmbedded();
   // The Twelve Data key is each user's own (FD-TDKEYS).
@@ -702,15 +776,22 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   const chartTz = chartTimeZone(look, tz);
   // FD-TRADESOUND: the coin sound when a trade ends, while this chart is open and seen.
   // FIX-COINSOUND2: the trades of this chart only (an index has none).
-  useTradeEndSound(savedLook.alerts.tradeSound && !index, stock ? symbol : (symbol.split('/')[0] ?? symbol), stock);
-  // Defaults fill in what an older server does not send yet.
-  const prefs: Settings['charts'] = { ...DEFAULT_CHART_PREFS, ...s?.charts };
+  // FD-TVLAYOUT: in a grid, the first chart of the symbol alone (two charts of it would ring twice).
+  useTradeEndSound(savedLook.alerts.tradeSound && !index && (cell?.soundOwner ?? true), stock ? symbol : (symbol.split('/')[0] ?? symbol), stock);
+  // FD-CHARTOWN: a chart of the grid reads (and saves) its own indicators and „Pozițiile mele” through the screen.
+  const cellRef = useRef(cell);
+  cellRef.current = cell;
+  // Defaults fill in what an older server does not send yet; FD-CHARTOWN: a chart of the grid has its own keys over them.
+  const prefs: Settings['charts'] = { ...DEFAULT_CHART_PREFS, ...s?.charts, ...cell?.own?.charts };
   // FD-PREMIUMHIDE: Slingshot and LMA off the chart, drawn, or on it but hidden with the legend's eye.
   const prem = premiumState(prefs);
   const slingshotDrawn = prem.slingshot === 'shown';
   const lmaDrawn = prem.lma === 'shown';
   const vwapDrawn = prem.devwap === 'shown';
-  const savedTf: Timeframe = s?.market.defaultTf ?? '1h';
+  // FD-TVLAYOUT §2: a chart of the grid has its own timeframe (the active one's is also `market.defaultTf`).
+  const savedTf: Timeframe = cell ? cell.tf : (s?.market.defaultTf ?? '1h');
+  const activeRef = useRef(cell?.active ?? true);
+  activeRef.current = cell?.active ?? true;
   // A stock source has fewer timeframes (FD-SENTIQ §4.3): the closest one is shown, the saved one is kept for coins.
   const info = useStocksInfo(stock);
   // Without an answer from the server, the stock chart still opens on the timeframes that need no key.
@@ -725,6 +806,7 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   const activeTf: Timeframe = tfs ? nearestTimeframe(savedTf, tfs) : savedTf;
   // FD-MOBILESYM §1: the chosen timeframe in view in the phone's scrolling row.
   const tfRow = useRef<HTMLDivElement>(null);
+  // FD-TVLAYOUT §1: in the screen's top row the symbol stays first in view on a phone (the legend names the timeframe).
   useRevealInRow(tfRow, activeTf);
   const p = s?.indicator ?? DEFAULT_SLINGSHOT_PARAMS;
   const lmaParams = useMemo(() => ({ ...DEFAULT_LMA_PARAMS, ...s?.lma }), [s?.lma]);
@@ -747,49 +829,20 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   const closePicker = useCallback(() => setPicker(false), []);
   /** Sentiq.iOS FD-V3-S19: the candle the chart was asked to show (a signal tapped in the app's list). */
   const [focusAt, setFocusAt] = useState<{ time: number; tick: number } | null>(null);
-  const frame = useRef<HTMLDivElement>(null);
-  // FD-WATCHDRAWER: on a phone (under 768 px, Tailwind's `md`) the symbol list is a panel sliding in from the right,
-  // closed whenever the page opens and never remembered; wider, the side panel of FD-CHARTTV.
-  const wide = useMediaQuery('(min-width: 768px)');
-  const [listOpen, setListOpen] = useState(false);
-  const closeListDrawer = useCallback(() => setListOpen(false), []);
-  useEffect(() => {
-    if (wide) setListOpen(false);
-  }, [wide]);
-  const fs = useFullscreen(frame, { blockEsc: drawer !== null || picker || listOpen });
-  // FD-CHARTTV §3: the symbol list's width and visibility, kept in this browser.
-  const [list, setList] = useState(readPrefs);
-  const listShown = wide ? !list.hidden : listOpen;
-  const setListPrefs = useCallback((next: WatchlistPrefs) => {
-    setList(next);
-    writePrefs(next);
-  }, []);
-  const chartRow = useRef<HTMLDivElement>(null);
-  // Dragging the list's left edge: its width is from the pointer to the row's right side.
-  const onListEdgeDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.preventDefault();
-    const edge = e.currentTarget;
-    edge.setPointerCapture(e.pointerId);
-    let width = list.width;
-    const move = (ev: PointerEvent) => {
-      const row = chartRow.current?.getBoundingClientRect();
-      if (!row) return;
-      width = clampWidth(row.right - ev.clientX - 6, row.width);
-      setList((l) => ({ ...l, width }));
-    };
-    const up = () => {
-      edge.removeEventListener('pointermove', move);
-      edge.removeEventListener('pointerup', up);
-      edge.removeEventListener('pointercancel', up);
-      setListPrefs({ ...list, width });
-    };
-    edge.addEventListener('pointermove', move);
-    edge.addEventListener('pointerup', up);
-    edge.addEventListener('pointercancel', up);
-  };
-  /** Chart toggles are saved at once (optimistic) and kept on the server. */
-  const remember = useCallback((patch: SettingsPatch) => void saveSettingsPatch(qc, patch).catch(() => undefined), [qc]);
+  /**
+   * Chart toggles are saved at once (optimistic) and kept on the server. FD-CHARTOWN: in the grid, the chart's own part
+   * (its indicators, „Pozițiile mele”) goes to its place in the layout, the rest to the common settings.
+   */
+  const remember = useCallback(
+    (patch: SettingsPatch) => {
+      const c = cellRef.current;
+      if (!c) return void saveSettingsPatch(qc, patch).catch(() => undefined);
+      const { own, rest } = splitOwn(patch);
+      if (own) void c.onOwn(own).catch(() => undefined);
+      if (rest) void saveSettingsPatch(qc, rest).catch(() => undefined);
+    },
+    [qc],
+  );
 
   // Stocks: the server keeps candles a minute at least (Twelve Data's free plan has 8 requests a minute).
   // The coin's exchange named explicitly: the timeframes and the name shown are that exchange's.
@@ -814,7 +867,8 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   });
   // FD-YAHOOLIVE (the user: „implementează yahoo cu actualizare la secundă”): a share's intraday chart asks every second
   // for its last candles (the one forming moves with Yahoo's price stream), over the full read of every 5 s.
-  const liveOn = stock && !index && chartSec < 86_400 && inUse && Boolean(candles.data);
+  // FD-TVLAYOUT §9: in a grid, only the active chart's.
+  const liveOn = stock && !index && chartSec < 86_400 && inUse && Boolean(candles.data) && (cell?.active ?? true);
   const liveQ = useQuery({
     queryKey: ['candles-live', symbol, activeTf],
     queryFn: () => api.get<CandlesResult>(`/api/market/live${qs({ symbol, tf: activeTf })}`),
@@ -837,9 +891,9 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   const loadedSymbol = chartData?.symbol;
   const savedSymbol = index ? `index:${plainSymbol(symbol)}` : stock ? `stock:${symbol}` : symbol;
   useEffect(() => {
-    if (!s || loadedSymbol !== symbol || s.charts?.symbol === savedSymbol || !CHART_SYMBOL_RE.test(savedSymbol)) return;
+    if (!s || loadedSymbol !== symbol || s.charts?.symbol === savedSymbol || !CHART_SYMBOL_RE.test(savedSymbol) || !activeRef.current) return;
     remember({ charts: { symbol: savedSymbol } });
-  }, [s, loadedSymbol, symbol, savedSymbol, remember]);
+  }, [s, loadedSymbol, symbol, savedSymbol, remember, cell?.active]);
 
   const result = useMemo(() => {
     if (!chartData) return null;
@@ -855,13 +909,17 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   const lma = useMemo(() => (lmaDrawn && chartData ? runLma(chartData.candles, lmaParams) : null), [lmaDrawn, chartData, lmaParams]);
   // FD-VWAPIND: [DE] VWAP, drawn only (a share's day from the pre-market, 04:00 New York, FD-VWAPPRE; the rest from 00:00 UTC).
   const vwapRes = useMemo(
-    () => (vwapDrawn && chartData ? runVwapIndicator({ candles: chartData.candles, zone: stock && !index ? SHARE_VWAP_ZONE : UTC_ZONE, params: vwapParams, tfMs: chartSec * 1000, nowMs: Date.now() }) : null),
+    () =>
+      vwapDrawn && chartData
+        ? runVwapIndicator({ candles: chartData.candles, zone: stock && !index ? SHARE_VWAP_ZONE : UTC_ZONE, params: vwapParams, tfMs: chartSec * 1000, nowMs: Date.now() })
+        : null,
     [vwapDrawn, chartData, stock, index, vwapParams, chartSec],
   );
 
-  // FD-INDICATORS: the other indicators, saved for every chart of the user.
+  // FD-INDICATORS: the other indicators; FD-CHARTOWN: in the grid, this chart's own.
   // FD-COLORUNIFY: in the linked form everywhere (drawing, legend, settings); written so at the next save of its settings.
-  const studies = useMemo(() => (s?.studies ?? []).map(linkStyle), [s?.studies]);
+  const ownStudies = cell?.own?.studies;
+  const studies = useMemo(() => (ownStudies ?? s?.studies ?? []).map(linkStyle), [ownStudies, s?.studies]);
   // FD-CHARTAUDIT §3: how many times each indicator is on the chart (the picker says "Pe grafic").
   const studiesOn = useMemo(() => {
     const n: Record<string, number> = {};
@@ -892,11 +950,15 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
    * the cache, so two quick clicks both count, in one patch, so neither is saved without the other.
    */
   const saveStudies = useCallback(
-    (change: (list: Study[], memory: readonly StudyMemoryEntry[]) => { studies: Study[]; memory?: StudyMemoryEntry[] }, optimistic = true) => {
+    (change: (list: Study[], memory: readonly StudyMemoryEntry[]) => { studies: Study[]; memory?: StudyMemoryEntry[] }, optimistic = true): Promise<unknown> => {
       const now = qc.getQueryData<SettingsView>(['settings']);
-      const next = change([...(now?.studies ?? [])], now?.studyMemory ?? []);
+      // FD-CHARTOWN: in the grid, this chart's list (the memory stays common, saved in the same request).
+      const c = cellRef.current;
+      const next = change([...(c ? c.ownNow().studies : (now?.studies ?? []))], now?.studyMemory ?? []);
       setStudyError(null);
-      return saveSettingsPatch(qc, { studies: next.studies, ...(next.memory ? { studyMemory: next.memory } : {}) }, { optimistic }).catch((err: unknown) => {
+      const memory = next.memory ? { studyMemory: next.memory } : {};
+      const saved: Promise<unknown> = c ? c.onOwn({ studies: next.studies }, { optimistic, extra: memory }) : saveSettingsPatch(qc, { studies: next.studies, ...memory }, { optimistic });
+      return saved.catch((err: unknown) => {
         setStudyError(err);
         throw err;
       });
@@ -905,8 +967,7 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   );
   // Added with its last settings, if it has any.
   const addStudy = useCallback(
-    (id: StudyId) =>
-      void saveStudies((list, memory) => ({ studies: list.length >= STUDY_MAX ? list : [...list, fromMemory(id, memory, newStudyUid())] })).catch(() => undefined),
+    (id: StudyId) => void saveStudies((list, memory) => ({ studies: list.length >= STUDY_MAX ? list : [...list, fromMemory(id, memory, newStudyUid())] })).catch(() => undefined),
     [saveStudies],
   );
   const patchStudy = useCallback(
@@ -970,6 +1031,15 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
     if (hlineTarget && s && !hlinesSaved.some((l) => l.id === hlineTarget)) closeDrawer();
   }, [hlineTarget, hlinesSaved, s, closeDrawer]);
   const hlineBlocked = hlinesSaved.length >= HLINE_MAX ? `Ai deja ${HLINE_MAX} de linii pe acest simbol: șterge una ca să adaugi alta.` : null;
+  // FD-TVLAYOUT §3: the symbol's drawings (the grid's charts; the iOS app's chart has none until its own phase).
+  const drawNote = useCallback((text: string) => setTradeNote({ text, bad: true, at: Date.now() }), []);
+  const drawingsQ = useDrawings(savedSymbol, drawNote, Boolean(cell));
+  const drawingsShown = drawingsQ.drawings;
+  // FD-TVLAYOUT §2: the cursor and the time shared with the grid's other charts.
+  const syncProps = useMemo(
+    () => (cell ? { bus: cell.bus, id: cell.place, key: savedSymbol, crosshair: cell.syncCrosshair, time: cell.syncTime } : undefined),
+    [cell?.bus, cell?.place, savedSymbol, cell?.syncCrosshair, cell?.syncTime],
+  );
 
   const saveStudy = useCallback(
     (next: Study) => {
@@ -1019,9 +1089,9 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
       const { lma: fl, ...rest } = changed;
       if (fl !== undefined) remember({ charts: { lmaPane: Math.round(Math.min(0.7, Math.max(0.1, fl / (1 + fl))) * 1000) / 1000 } });
       if (Object.keys(rest).length) {
-        void saveStudies((list) => ({ studies: list.map((x) => (rest[x.uid] !== undefined ? { ...x, height: Math.round(Math.min(3, Math.max(0.05, rest[x.uid] as number)) * 1000) / 1000 } : x)) })).catch(
-          () => undefined,
-        );
+        void saveStudies((list) => ({
+          studies: list.map((x) => (rest[x.uid] !== undefined ? { ...x, height: Math.round(Math.min(3, Math.max(0.05, rest[x.uid] as number)) * 1000) / 1000 } : x)),
+        })).catch(() => undefined);
       }
     },
     [remember, saveStudies],
@@ -1145,18 +1215,19 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
     if (!anchor) return [];
     const account = anchor.account;
     const pos = anchor.role === 'entry' ? anchor.position : undefined;
-    const reverse = pos && reversible.includes(anchor) ? (
-      <button
-        type="button"
-        className={clsx(BOX, 'w-[26px] bg-chart px-0 pointer-coarse:w-8')}
-        style={{ borderColor: lineColor(anchor, tradePalette), color: lineColor(anchor, tradePalette) }}
-        onClick={() => setReverseOf({ account, symbol: pos.symbol, side: pos.side })}
-        aria-label={`Întoarce poziția ${pos.side} ${pos.symbol.split(':')[0]}`}
-        title="Întoarce poziția (închide-o și deschide-o în sens opus)"
-      >
-        <ArrowDownUp size={13} aria-hidden />
-      </button>
-    ) : null;
+    const reverse =
+      pos && reversible.includes(anchor) ? (
+        <button
+          type="button"
+          className={clsx(BOX, 'w-[26px] bg-chart px-0 pointer-coarse:w-8')}
+          style={{ borderColor: lineColor(anchor, tradePalette), color: lineColor(anchor, tradePalette) }}
+          onClick={() => setReverseOf({ account, symbol: pos.symbol, side: pos.side })}
+          aria-label={`Întoarce poziția ${pos.side} ${pos.symbol.split(':')[0]}`}
+          title="Întoarce poziția (închide-o și deschide-o în sens opus)"
+        >
+          <ArrowDownUp size={13} aria-hidden />
+        </button>
+      ) : null;
     // FIX-BOTDRAG: a bot's levels go to the bot (no order at the platform).
     if (botDraft) {
       const discardBot = () =>
@@ -1246,7 +1317,7 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   const resetView = useCallback(() => setResetTick((t) => t + 1), []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code !== 'KeyR' || e.defaultPrevented) return;
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code !== 'KeyR' || e.defaultPrevented || !activeRef.current) return;
       // Not while typing, nor under an open window.
       if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]') || modalOpen()) return;
       e.preventDefault();
@@ -1262,16 +1333,25 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   }, [symbol, closeLook, closeMenu]);
   const saveLook = useCallback((next: ChartStyle) => saveSettingsPatch(qc, { chartStyle: next }), [qc]);
   const indicatorCount = studies.length + (prem.slingshot !== 'off' ? 1 : 0) + (prem.lma !== 'off' ? 1 : 0) + (prem.devwap !== 'off' ? 1 : 0);
+  // FD-TVLAYOUT §3: the horizontal lines and the drawings of the symbol together (the menu's item, the left bar's bin).
+  const drawCount = hlinesSaved.length + drawingsShown.length;
   const removeDrawings = () => {
     const before = linesNow();
-    if (!before.length) return;
+    const drawn: Drawing[] = drawingsShown;
+    const n = before.length + drawn.length;
+    if (!n) return;
     if (drawerRef.current?.startsWith('hline:')) closeDrawer();
-    void saveHlines([]).catch(() => undefined);
-    const text = before.length === 1 ? 'Desenul a fost șters.' : `${countRo(before.length, 'desen', 'desene')} au fost șterse.`;
+    if (before.length) void saveHlines([]).catch(() => undefined);
+    if (drawn.length) drawingsQ.save([]);
+    const text = n === 1 ? 'Desenul a fost șters.' : `${countRo(n, 'desen', 'desene')} au fost șterse.`;
     const undo = () => {
       // Back as they were, with any drawn since.
       const ids = new Set(before.map((l) => l.id));
-      void saveHlines([...before, ...linesNow().filter((l) => !ids.has(l.id))].slice(0, HLINE_MAX)).catch(() => undefined);
+      if (before.length) void saveHlines([...before, ...linesNow().filter((l) => !ids.has(l.id))].slice(0, HLINE_MAX)).catch(() => undefined);
+      if (drawn.length) {
+        const dids = new Set(drawn.map((d) => d.id));
+        drawingsQ.save([...drawn, ...drawingsQ.latest().filter((d) => !dids.has(d.id))]);
+      }
     };
     setTradeNote({ text, at: Date.now(), action: { label: 'Anulează', run: undo } });
   };
@@ -1279,8 +1359,15 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
     const n = indicatorCount;
     if (!n) return;
     const before = {
-      studies: qc.getQueryData<SettingsView>(['settings'])?.studies ?? studies,
-      charts: { showSlingshot: prefs.showSlingshot, slingshotHidden: prefs.slingshotHidden, showLma: prefs.showLma, lmaHidden: prefs.lmaHidden, showVwap: prefs.showVwap, vwapHidden: prefs.vwapHidden },
+      studies: cellRef.current ? cellRef.current.ownNow().studies : (qc.getQueryData<SettingsView>(['settings'])?.studies ?? studies),
+      charts: {
+        showSlingshot: prefs.showSlingshot,
+        slingshotHidden: prefs.slingshotHidden,
+        showLma: prefs.showLma,
+        lmaHidden: prefs.lmaHidden,
+        showVwap: prefs.showVwap,
+        vwapHidden: prefs.vwapHidden,
+      },
     };
     setDrawer((d) => (d && (d === 'slingshot' || d === 'lma' || d === 'devwap' || d.startsWith('study:')) ? null : d));
     // Removed as one by one would: the memory keeps each one's settings. After a form's save on its way, so the list
@@ -1304,8 +1391,8 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   };
   const menuItems: ChartMenuItem[] = [
     { id: 'reset', label: 'Resetează vizualizarea', icon: RotateCcw, shortcut: isMac() ? '⌥R' : 'Alt+R', onSelect: resetView },
-    ...(hlinesSaved.length ? [{ id: 'drawings', label: `Șterge ${countRo(hlinesSaved.length, 'desen', 'desene')}`, icon: Trash2, separated: true, onSelect: removeDrawings }] : []),
-    ...(indicatorCount ? [{ id: 'indicators', label: `Șterge ${countRo(indicatorCount, 'indicator', 'indicatori')}`, icon: Trash2, separated: !hlinesSaved.length, onSelect: removeIndicators }] : []),
+    ...(drawCount ? [{ id: 'drawings', label: `Șterge ${countRo(drawCount, 'desen', 'desene')}`, icon: Trash2, separated: true, onSelect: removeDrawings }] : []),
+    ...(indicatorCount ? [{ id: 'indicators', label: `Șterge ${countRo(indicatorCount, 'indicator', 'indicatori')}`, icon: Trash2, separated: !drawCount, onSelect: removeIndicators }] : []),
     { id: 'settings', label: 'Setări…', icon: Cog, separated: true, onSelect: () => setLookOpen(true) },
   ];
   const last = chartData?.candles.at(-1);
@@ -1334,7 +1421,8 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   const sourceGhost = useLatched(chartData ? sourceText || null : null);
   // FD-TRADING §5: "Tranzacționează" with an account of the chart's kind where trading is on (never for an index).
   const tradingCaps = useTradingCaps(!index);
-  const canTrade = !index && (tradingCaps.data?.accounts ?? []).some((a) => a.enabled && a.markets.length > 0 && (a.kind === 'stocks') === stock);
+  // FD-ETOROCRYPTO: on a coin, a broker that trades coins too (eToro) can trade it.
+  const canTrade = !index && (tradingCaps.data?.accounts ?? []).some((a) => a.enabled && a.markets.length > 0 && holdsOnChart(a, stock));
   const [ticket, setTicket] = useState<TicketSeed | null>(null);
   const closeTicket = useCallback(() => setTicket(null), []);
   // FD-AIADVICE: the AI's view of a trade on this symbol and timeframe (closed when either changes).
@@ -1478,13 +1566,14 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   // FD-CHARTSETTINGS: the status line, first in the price pane: the symbol as shown in the header, its name (a share's
   // company, a coin's own name from the watchlist), where the prices come from, whether the market is open.
   const symbolLabel = base ? `${plainSymbol(base)}${quote ? `/${quote}` : ''}` : symbol;
-  const coinAlias = !stock ? watch.data?.find((w) => w.kind === 'crypto' && w.coin === base)?.aliases.map((a) => a.replace(/^=/, '')).find((a) => a.toUpperCase() !== base?.toUpperCase()) : undefined;
+  const coinAlias = !stock
+    ? watch.data
+        ?.find((w) => w.kind === 'crypto' && w.coin === base)
+        ?.aliases.map((a) => a.replace(/^=/, ''))
+        .find((a) => a.toUpperCase() !== base?.toUpperCase())
+    : undefined;
   const instrumentName = companyName ?? coinAlias ?? null;
-  const statusMarket = stock
-    ? market
-      ? { open: market.state === 'open', text: MARKET_RO[market.state] ?? market.label }
-      : null
-    : { open: true, text: 'piața e deschisă non-stop' };
+  const statusMarket = stock ? (market ? { open: market.state === 'open', text: MARKET_RO[market.state] ?? market.label } : null) : { open: true, text: 'piața e deschisă non-stop' };
   const statusSource = chartData ? (EXCHANGE_NAME[chartData.exchange] ?? chartData.exchange) : '';
   // The change since the day before: for candles shorter than a day (a day's or a week's own change is the candle's).
   const wantDay = look.status.dayChange && chartSec < 86_400;
@@ -1543,9 +1632,7 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
           <LegendRow dim={vwapHidden}>
             <span className={clsx('font-medium text-muted', LEGEND_TITLE)}>{VWAP_IND_SHORT_TITLE}</span>
             <span className={clsx('contents', LEGEND_INPUTS)}>
-              <span className="num hidden text-faint sm:inline">
-                Session hlc3 {vwapParams.bandMult}
-              </span>
+              <span className="num hidden text-faint sm:inline">Session hlc3 {vwapParams.bandMult}</span>
             </span>
             <LegendButtons
               name={VWAP_IND_SHORT_TITLE}
@@ -1657,392 +1744,344 @@ function ChartView({ symbol, stock, index = false }: { symbol: string; stock: bo
   }, [embedded]);
   useHostReport(embedded, 'indicators', { premium: prem, studyCount: studies.length, max: STUDY_MAX, studiesOn, favorites, favoriteError });
 
-  return (
-    <div className="flex flex-col gap-3.5">
-      {/* Everything inside this frame goes full screen: the chart's toolbar, the pair picker and the chart. */}
-      <div ref={frame} className={clsx('flex flex-col gap-3.5', fs.active && 'fixed inset-0 z-[45] overflow-auto overscroll-contain bg-ink p-3 sm:p-4', embedded && 'h-dvh gap-2')}>
-        {/* FD-CHARTAUDIT §7: the page's banner is behind the full screen. */}
-        {fs.active && <OfflineBanner framed />}
-        {/* FD-ORDEREDIT: what came of the lines' changes (in the frame, so it shows in full screen too). */}
-        <Toast message={tradeNote} onDone={quietTrade} autoHide={look.alerts.autoHideToasts} />
-        {menuAt && <ChartMenu at={menuAt} items={menuItems} onClose={closeMenu} />}
-        {lookOpen && <ChartSettingsDialog saved={savedLook} pairPrecision={pairPrecision} accountTz={tz} onPreview={setLookDraft} onSave={saveLook} onClose={closeLook} />}
-        {!embedded && (
-        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-          {/* FD-CHARTSTEADY §1: a fixed basis, so whether the toolbar fits beside it never depends on the symbol's data. */}
-          <div className="flex min-w-0 flex-[1_1_34rem] flex-wrap items-baseline gap-x-4 gap-y-1.5">
-            <h1 className="inline-flex items-center gap-2.5 self-center text-[28px] leading-none font-[650] tracking-[-0.03em]">
-              {base && <CoinLogo coin={base} size={28} badge={stock} square={stock} />}
-              <span>
-                {base && plainSymbol(base)}
-                {quote && <span className="font-medium text-faint">/{quote}</span>}
-              </span>
-            </h1>
-            {companyName && <span className="max-w-[260px] truncate self-center text-[14px] text-muted">{companyName}</span>}
-            {/* FD-CHARTSTEADY §1: the price and the change keep their place, grey, while a new symbol loads. */}
-            {priceText ? (
-              <span className="num text-[28px] leading-none tracking-[-0.03em]" title={index && stockQuote?.delayed ? INDEX_DELAY_NOTE : undefined}>
-                {priceText}
-              </span>
-            ) : (
-              <span className="num text-[28px] leading-none tracking-[-0.03em] text-faint" aria-busy={loadingCandles} title={loadingCandles ? 'Se încarcă…' : undefined}>
-                {loadingCandles ? <Holding ghost={priceGhost} dash="—" start /> : '—'}
-              </span>
-            )}
-            {!stock && chartSec <= 86_400 && (
-              <span
-                className={clsx('num inline-flex h-6 items-center self-center rounded-md px-2 text-[12.5px]', change24h === null ? 'bg-panel-2 text-faint' : change24h >= 0 ? 'bg-bull/12 text-bull' : 'bg-bear/12 text-bear')}
-                title={changeText ? undefined : loadingCandles ? 'Se încarcă…' : 'Nu sunt lumânări de acum 24 de ore'}
-              >
-                {changeText ?? (loadingCandles ? <Holding ghost={changeGhost} dash="— 24h" /> : '— 24h')}
-              </span>
-            )}
-            {stock && (
-              <span
-                className={clsx(
-                  'num inline-flex h-6 items-center self-center rounded-md px-2 text-[12.5px]',
-                  stockQuote?.changePct == null ? 'bg-panel-2 text-faint' : stockQuote.changePct >= 0 ? 'bg-bull/12 text-bull' : 'bg-bear/12 text-bear',
-                )}
-                title={stockChangeText ? (index ? 'Variația ultimei ședințe' : 'Variația ultimei ședințe (Nasdaq)') : quoteQ.isPending ? 'Se încarcă…' : 'Variația nu e disponibilă acum'}
-              >
-                {/* At night, in the pre-market and on weekends it is the previous session's change. */}
-                {stockChangeText ?? (quoteQ.isPending ? <Holding ghost={changeGhost} dash="—" /> : '—')}
-              </span>
-            )}
-            {/* While loading it keeps the previous width; never empty (an empty line would shift the row's baseline).
-                Centred on the row, as the 24h chip beside it (FD-ORDEREDIT §alignment). */}
-            <span className="self-center text-[12.5px] leading-6 text-faint">{loadingCandles && sourceGhost && sourceGhost.length > sourceText.length ? <Holding ghost={sourceGhost} dash={sourceText || '\u00a0'} start /> : sourceText || '\u00a0'}</span>
-          </div>
-          {/* FD-CHARTTV §2: everything on a row as tall as its tallest; the buttons stay together (never split). */}
-          {/* FD-CHARTPOLISH §2: left-aligned; it grows to its row's width (its basis is its content, so it still wraps
-              as before), and only the list's button goes to the right edge, above the list. */}
-          {/* FD-MOBILESYM §1: on a phone a column across the width (a row sized by its content would widen the page). */}
-          <div className="flex flex-[1_1_auto] flex-wrap items-stretch gap-2.5 max-sm:w-full max-sm:min-w-0 max-sm:flex-col">
-            {/* FD-MOBILESYM §1: on a phone one row, scrolling sideways, the chosen one brought into view. */}
-            <div ref={tfRow} className="seg max-sm:row-fill" role="group" aria-label="Timeframe">
-              {TIMEFRAMES.map((t) => {
-                const off = tfs !== null && !tfs.includes(t);
-                const why = !off
-                  ? undefined
-                  : index
-                    ? `Indicii nu au ${t}`
-                    : !stock
-                      ? `${exchangeName} nu are ${t}`
-                      : info.data?.hasKey
-                        ? `Twelve Data nu are ${t}`
-                        : `${t} are nevoie de cheia ta Twelve Data (${keyWhere}; planul gratuit ajunge); fără ea sunt 1d și 1w`;
-                return (
-                  <button key={t} type="button" aria-pressed={t === activeTf} disabled={off} title={why} onClick={() => t !== activeTf && remember({ market: { defaultTf: t } })}>
-                    {t}
-                  </button>
-                );
-              })}
-            </div>
-            {/* FD-WATCHDRAWER: on a phone the buttons wrap (nothing leaves the screen); wider, they stay together.
-                FD-CHARTPOLISH §2: on a phone the group lays nothing out itself (`contents`): its buttons and the list's
-                share the rows, so the list's button sits at the end of the last one, not alone on a row of its own.
-                FD-CHARTAUDIT §8: wider, the list's button is in the group, which grows to its row's width: it goes to
-                the next row only with the others (it was left alone on one at 1180 px, and at 1024 in full screen). */}
-            {/* FD-MOBILESYM §1: on a phone a grid of six columns: „Tranzacționează” first on a row of its own, „Pozițiile
-                mele” and „Bot” half a row each, the last three a third each. */}
-            <div className="contents max-sm:grid max-sm:grid-cols-6 max-sm:gap-2.5 md:flex md:flex-[1_1_auto] md:flex-nowrap md:items-stretch md:gap-2.5">
-              {/* FD-AIADVICE §1: „AI” first, at the left of „Tranzacționează”; on a phone half of their row each (the whole row
-                  without „Tranzacționează”). */}
-              {!index && (
-                <button
-                  className={clsx('btn whitespace-nowrap', canTrade ? 'max-sm:col-span-3' : 'max-sm:col-span-6')}
-                  onClick={() => setAdviceOpen(true)}
-                  aria-label={`Părerea AI despre o tranzacție pe ${stock ? (base ?? symbol) : symbol}`}
-                  title="Părerea AI: long, short sau fără tranzacție"
-                >
-                  <Sparkles size={16} className="text-accent" aria-hidden /> AI
-                </button>
-              )}
-              {/* FIX-MOBILESYM2: „Tranzacționează” first, on every screen (as the user liked it on the phone). */}
-              {canTrade && (
-                <button
-                  className="btn btn-primary max-sm:col-span-3"
-                  onClick={() => setTicket(stock ? { kind: 'stocks', symbol: base ?? symbol, price: last?.c } : { kind: 'crypto', symbol, price: last?.c })}
-                >
-                  <ArrowRightLeft size={16} aria-hidden /> Tranzacționează
-                </button>
-              )}
-              <label
-                className={clsx(
-                  // It looks as „Bot” beside it, its pair (FD-MOBILESYM §1; FIX-MOBILESYM2: on every screen).
-                  'inline-flex items-center gap-2 rounded-[10px] border border-line-strong bg-panel-2 px-3 text-[13px] font-semibold whitespace-nowrap text-text max-sm:min-h-11 max-sm:justify-center',
-                  index ? 'max-sm:col-span-6' : 'max-sm:col-span-3',
-                )}
-              >
-                <input type="checkbox" checked={prefs.showPositions} onChange={(e) => remember({ charts: { showPositions: e.target.checked } })} /> Pozițiile mele
-              </label>
-              {!index && (
-                <button className="btn max-sm:col-span-3" onClick={openBots}>
-                  <Bot size={16} aria-hidden /> Bot
-                </button>
-              )}
-              <button className="btn whitespace-nowrap max-sm:col-span-2" onClick={() => setPicker(true)}>
-                <SlidersHorizontal size={16} aria-hidden /> Indicatori
-              </button>
-              {fs.active ? (
-                <button
-                  className="btn btn-primary w-[38px] px-0 pointer-coarse:w-11 max-sm:col-span-2 max-sm:w-auto max-sm:pointer-coarse:w-auto"
-                  onClick={fs.exit}
-                  aria-label="Ieși din ecran complet (Esc)"
-                  title="Ieși din ecran complet (Esc)"
-                >
-                  <Minimize2 size={16} aria-hidden />
-                </button>
-              ) : (
-                <button className="btn max-sm:col-span-2" onClick={() => void fs.enter()} aria-label="Ecran complet" title="Ecran complet">
-                  <Maximize2 size={16} aria-hidden />
-                  <span className="hidden sm:inline">Ecran complet</span>
-                </button>
-              )}
-              {/* FD-CHARTTV §3, FD-CHARTTOUCH, FD-CHARTPOLISH §2: the symbol list's button at the right edge (its panel
-                  comes from the right), the rest of the row staying on the left. */}
-              <button
-                className="btn ml-auto w-[38px] shrink-0 px-0 pointer-coarse:w-11 max-sm:col-span-2 max-sm:ml-0 max-sm:w-auto max-sm:pointer-coarse:w-auto"
-                aria-pressed={listShown}
-                aria-label={listShown ? 'Ascunde lista de simboluri' : 'Arată lista de simboluri'}
-                title={listShown ? 'Ascunde lista de simboluri' : 'Arată lista de simboluri'}
-                onClick={() => (wide ? setListPrefs({ ...list, hidden: !list.hidden }) : setListOpen((o) => !o))}
-              >
-                {listShown ? <PanelRightClose size={16} aria-hidden /> : <PanelRightOpen size={16} aria-hidden />}
-              </button>
-            </div>
-          </div>
-        </div>
-        )}
-        {ticket && <OrderTicket seed={ticket} onClose={closeTicket} />}
-        {adviceOpen && (
-          <AiAdvice
-            symbol={stock ? (base ?? symbol) : symbol}
-            asset={stock ? 'stock' : 'crypto'}
-            tf={activeTf}
-            onClose={closeAdvice}
-            onExecute={(seed) => {
-              setAdviceOpen(false);
-              setTicket(seed);
-            }}
-          />
-        )}
-        {botSeed && <BotsDialog seed={botSeed} onClose={closeBots} />}
-        {lineAction && <LineActionDialog action={lineAction} onClose={closeLineAction} onDone={(text, bad) => setTradeNote({ text, bad, at: Date.now() })} />}
-        {reverseOf && <ReverseDialog account={reverseOf.account} symbol={reverseOf.symbol} side={reverseOf.side} onClose={closeReverse} onDone={(text, bad) => setTradeNote({ text, bad, at: Date.now() })} />}
-        {!stock && cryptoTfs && activeTf !== savedTf && (
-          <p className="text-[12.5px] text-faint">
-            {exchangeName} nu are {savedTf}; graficul arată {activeTf}.
-          </p>
-        )}
-        {index && activeTf !== savedTf && (
-          <p className="text-[12.5px] text-faint">
-            Indicii nu au {savedTf}; graficul arată {activeTf}.
-          </p>
-        )}
-        {stock && !index && stockTfs && activeTf !== savedTf && (
-          <p className="text-[12.5px] text-faint">
-            {info.data?.hasKey ? `Twelve Data nu are ${savedTf}; graficul arată ${activeTf}.` : `Fără cheia ta Twelve Data, acțiunile au doar 1d și 1w; graficul arată ${activeTf}.`}{' '}
-            {!info.data?.hasKey && <Link to="/settings#stock-data">Adaugă cheia ta gratuită</Link>}
-          </p>
-        )}
-        {/* About lines that are drawn only with Slingshot on and shown (FD-CHARTFAV §1, FD-PREMIUMHIDE). */}
-        {slingshotDrawn && !htfAvailable && p.msTf && msSec > chartSec && (
-          <Warning>
-            {index ? 'Indicii nu au' : stock ? 'Sursa acțiunilor nu are' : `${exchangeName} nu are`} {p.msTf}; liniile Market Structure sunt ascunse.
-          </Warning>
-        )}
-
-        {/* FIX-NOHISTWARN: a short history is plain on the chart (few candles, no signals): no warning about it. */}
-        {slingshotDrawn && result?.warnings.includes('HTF_UNAVAILABLE') && (htf.isError || htf.data) && (
-          <Warning>Nu s-au putut încărca lumânările pe {p.msTf}; liniile Market Structure sunt ascunse.</Warning>
-        )}
-        {chartData?.notice && (
-          <Warning>
-            Se afișează lumânările primite {fmtAgo(chartData.fetchedAt)}, pentru că {chartData.notice}.
-          </Warning>
-        )}
-        {/* Outside the regular session a stock's candles do not change until the open: not stale. */}
-        {chartData && !chartData.notice && Date.now() - chartData.fetchedAt > 5 * 60_000 && !(stock && market && market.state !== 'open') && <Warning>Date vechi de {fmtAgo(chartData.fetchedAt)}.</Warning>}
-
-        {candles.isError && chartData && <Warning>Actualizarea a eșuat ({errorMessage(candles.error)}); graficul arată ultimele date primite.</Warning>}
-        {studyError ? <Warning>Lista indicatorilor nu s-a putut salva ({errorMessage(studyError)}); se arată cea de pe server.</Warning> : null}
-        {studyRuntime.error ? <Warning>Codul indicatorilor nu s-a putut încărca ({errorMessage(studyRuntime.error)}). Reîncarcă pagina.</Warning> : null}
-        {/* FD-CHARTTV §3: the chart, then the symbol list on its right (under it on a narrow screen). */}
-        <div ref={chartRow} className={clsx('flex', (fs.active || embedded) && 'min-h-[320px] flex-1')}>
-          {/* FD-CHARTSETTINGS: on the chart's own background, the loading one included (no flash of the theme's). */}
-          <div className={clsx('panel relative min-w-0 flex-1 overflow-hidden bg-chart', embedded && 'rounded-none border-x-0 border-b-0')} style={look.canvas.background.top ? ({ '--color-chart': look.canvas.background.top } as React.CSSProperties) : undefined}>
-            {/* FD-CHARTAUDIT §6: while another timeframe or symbol loads, the panel keeps the chart's height (the page
-                below does not jump). */}
-            {!chartData && !candles.isError ? (
-              <div className={clsx('grid place-items-center px-6', (fs.active || embedded) && 'h-full')} style={fs.active || embedded ? undefined : { height: chartHeight }}>
-                <Loading label="Se încarcă lumânările…" />
-              </div>
-            ) : !chartData ? (
-              <div className={clsx('p-6', (fs.active || embedded) && 'h-full')} style={fs.active || embedded ? undefined : { height: chartHeight }}>
-                <ErrorNote error={candles.error} onRetry={() => candles.refetch()} />
-              </div>
-            ) : (
-              <CandleChart
-                candles={chartData.candles}
-                result={slingshotDrawn ? result : null}
-                params={p}
-                vwap={vwapRes}
-                vwapParams={vwapParams}
-                precision={pairPrecision}
-                displayPrecision={precision}
-                tz={chartTz}
-                priceLines={priceLines}
-                viewKey={`${exchange}|${symbol}|${activeTf}`}
-                lma={lma}
-                paneOrder={paneOrder}
-                paneFactors={paneFactors}
-                onPaneFactors={onPaneFactors}
-                studies={draws}
-                runtime={runtime}
-                mainOverlay={tpSl}
-                legends={legends}
-                onVisibleRange={readsVisible ? setVisibleRange : undefined}
-                className={fs.active || embedded ? 'h-full' : undefined}
-                style={fs.active || embedded ? undefined : { height: chartHeight }}
-                hlines={shownHlines}
-                selectedHLine={hlineTarget}
-                onAddHLine={addHLine}
-                hlineBlocked={hlineBlocked}
-                onMoveHLine={moveHLine}
-                onOpenHLine={openHLine}
-                tfMs={chartSec * 1000}
-                // A share's candle runs only with the market open, and ends by its close at the latest (a weekly one: not today).
-                countdown={!stock || (market?.state === 'open' && activeTf !== '1w')}
-                closeCap={stock ? (market?.closesAt ?? null) : null}
-                logScale={prefs.logScale}
-                onLogScale={(on) => remember({ charts: { logScale: on } })}
-                onDragLine={onDragLine}
-                dragText={dragText}
-                onLineAction={onLineAction}
-                lineOverlays={lineOverlays}
-                look={look}
-                watermark={[`${symbolLabel}, ${activeTf}`, ...(instrumentName ? [instrumentName] : [])]}
-                resetView={resetTick}
-                focusTime={focusAt}
-                previewing={lookOpen}
-                onSettings={() => setLookOpen(true)}
-                onContextMenu={(at) => setMenuAt({ x: at.x, y: at.y })}
-              />
-            )}
-          </div>
-          {wide && !list.hidden && !embedded && (
-            <>
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Lățimea listei de simboluri"
-                aria-valuemin={WATCHLIST_MIN}
-                aria-valuemax={WATCHLIST_MAX}
-                aria-valuenow={list.width}
-                tabIndex={0}
-                title="Trage ca să schimbi lățimea listei (dublu-click: 300 px)"
-                className="group flex w-3 shrink-0 cursor-col-resize touch-none items-center justify-center"
-                onPointerDown={onListEdgeDown}
-                onDoubleClick={() => setListPrefs({ ...list, width: WATCHLIST_DEFAULT })}
-                onKeyDown={(e) => {
-                  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-                  e.preventDefault();
-                  // The edge is the list's left side: ← widens it, → narrows it.
-                  setListPrefs({ ...list, width: clampWidth(list.width + (e.key === 'ArrowLeft' ? 16 : -16), chartRow.current?.offsetWidth) });
-                }}
-              >
-                <span className="h-12 w-1 rounded-full bg-line-strong transition-colors group-hover:bg-accent group-focus-visible:bg-accent" aria-hidden />
-              </div>
-              {/* No overflow clip: the search's results may spill over the chart. */}
-              <aside className="panel relative flex w-[var(--wl)] max-w-[50%] shrink-0 flex-col" style={{ '--wl': `${list.width}px` } as React.CSSProperties} aria-label="Lista de simboluri">
-                <div className="absolute inset-0 flex flex-col">
-                  <Watchlist current={savedSymbol} onPick={(path) => navigate(path)} contained={fs.active} />
-                </div>
-              </aside>
-            </>
-          )}
-        </div>
-        {!wide && !embedded && (
-          // FD-WATCHDRAWER: in the page's frame, so the system's full screen shows it too.
-          <ListDrawer open={listOpen} onClose={closeListDrawer}>
-            <Watchlist
-              current={savedSymbol}
-              inDrawer
-              onPick={(path) => {
-                setListOpen(false);
-                navigate(path);
-              }}
-            />
-          </ListDrawer>
-        )}
-        {drawer && (
-          <SettingsDrawer
-            target={drawer}
-            slingshot={p}
-            lma={lmaParams}
-            vwapInd={vwapParams}
-            studies={studies}
-            runtime={runtime}
-            onSaveStudy={saveStudy}
-            resultOf={(uid) => studyStates.get(uid)?.result ?? null}
-            hline={hlinePanel}
-            onClose={closeDrawer}
-          />
-        )}
-        {picker && (
-          <IndicatorPicker
-            premium={PREMIUM}
-            premiumOn={prem}
-            studyCount={studies.length}
-            studiesOn={studiesOn}
-            favorites={favorites}
-            favoriteError={favoriteError}
-            onToggleFavorite={toggleFavorite}
-            onAddPremium={(key: PremiumKey) => remember({ charts: premiumPrefs(key, { on: true }) })}
-            onAddStudy={addStudy}
-            onClose={closePicker}
-          />
-        )}
+  // FD-TVLAYOUT §1: the timeframe of this chart (in a grid, its own; the active one's is also the saved one).
+  const setTf = (t: Timeframe) => {
+    if (t === activeTf) return;
+    if (cell) cell.onTf(t);
+    else remember({ market: { defaultTf: t } });
+  };
+  const tfWhy = (t: Timeframe, off: boolean) =>
+    !off
+      ? undefined
+      : index
+        ? `Indicii nu au ${t}`
+        : !stock
+          ? `${exchangeName} nu are ${t}`
+          : info.data?.hasKey
+            ? `Twelve Data nu are ${t}`
+            : `${t} are nevoie de cheia ta Twelve Data (${keyWhere}; planul gratuit ajunge); fără ea sunt 1d și 1w`;
+  // FD-TVLAYOUT §1: the active chart's buttons in the screen's top row, after the symbol: the timeframes, Indicatori,
+  // AI, Tranzacționează, Pozițiile mele, Bot and the chart's settings.
+  const toolbar = (
+    <>
+      <div ref={tfRow} className="flex shrink-0 items-center" role="group" aria-label="Interval">
+        {TIMEFRAMES.map((t) => {
+          const off = tfs !== null && !tfs.includes(t);
+          return (
+            <button
+              key={t}
+              type="button"
+              aria-pressed={t === activeTf}
+              disabled={off}
+              title={tfWhy(t, off)}
+              onClick={() => setTf(t)}
+              className={clsx(BAR_BTN, 'num min-w-[30px] px-1.5', t === activeTf && BAR_ON)}
+            >
+              {t}
+            </button>
+          );
+        })}
       </div>
-
-      {!embedded && (
-      <div className="grid gap-3.5 xl:grid-cols-[2fr_1fr]">
-        <Panel title={`Semnale Slingshot ${SLINGSHOT_VERSION} pe ${activeTf}`} icon={ListChecks} flush>
-          {result ? (
-            <SignalsTable signals={result.signals} precision={precision} tz={chartTz} shortColor={p.shortColor} forming={{ long: result.last?.liveSignal ?? false, short: result.last?.liveShortSignal ?? false }} />
-          ) : candles.isError ? (
-            <p className="pb-4 text-[13.5px] text-faint">Fără semnale: lumânările nu s-au putut încărca.</p>
-          ) : (
-            <Loading />
-          )}
-        </Panel>
-        <Panel title="Alerte" icon={Bell}>
-          {alerts.length === 0 ? (
-            <p className="text-[13.5px] text-faint">Nicio alertă în istoricul încărcat.</p>
-          ) : (
-            <ul className="rows -mx-5 max-h-[380px] divide-y divide-line-soft overflow-auto text-[13.5px]">
-              {alerts.map((a) => (
-                <li key={`${a.bar}-${a.type}`} className="flex items-center justify-between gap-3 px-5 py-2.5">
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-                    {/* The icon stays with its name, on the name's first line, however a narrow screen wraps them. */}
-                    <span className="flex min-w-0 items-start gap-2">
-                      <span className="flex h-[1lh] shrink-0 items-center">
-                        <AlertIcon type={a.type} />
-                      </span>
-                      <span>{ALERT_RO[a.type]}</span>
-                    </span>
-                    {a.count > 1 && <span className="text-faint">× {a.count} bare</span>}
-                    {a.provisional && <span className="text-[12px] text-warn">neconfirmat</span>}
-                  </span>
-                  <span className="num shrink-0 text-faint">{fmtDateTime(a.time, chartTz)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Panel>
-      </div>
+      <span className={BAR_SEP} aria-hidden />
+      <button type="button" className={BAR_BTN} onClick={() => setPicker(true)} title="Indicatori">
+        <SlidersHorizontal size={16} aria-hidden /> Indicatori
+      </button>
+      {!index && (
+        <button
+          type="button"
+          className={BAR_BTN}
+          onClick={() => setAdviceOpen(true)}
+          aria-label={`Părerea AI despre o tranzacție pe ${stock ? (base ?? symbol) : symbol}`}
+          title="Părerea AI: long, short sau fără tranzacție"
+        >
+          <Sparkles size={16} className="text-accent" aria-hidden /> AI
+        </button>
       )}
+      {canTrade && (
+        <button
+          type="button"
+          className={clsx(BAR_PRIMARY, 'mx-1')}
+          onClick={() => setTicket(stock ? { kind: 'stocks', symbol: base ?? symbol, price: last?.c } : { kind: 'crypto', symbol, price: last?.c })}
+        >
+          <ArrowRightLeft size={15} aria-hidden /> Tranzacționează
+        </button>
+      )}
+      <label className={clsx(BAR_BTN, 'cursor-pointer')}>
+        <input type="checkbox" checked={prefs.showPositions} onChange={(e) => remember({ charts: { showPositions: e.target.checked } })} /> Pozițiile mele
+      </label>
+      {!index && (
+        <button type="button" className={BAR_BTN} onClick={openBots}>
+          <Bot size={16} aria-hidden /> Bot
+        </button>
+      )}
+      <span className={BAR_SEP} aria-hidden />
+      <button type="button" className={clsx(BAR_BTN, BAR_ICON)} onClick={() => setLookOpen(true)} aria-label="Setările graficului" title="Setările graficului">
+        <Cog size={16} aria-hidden />
+      </button>
+    </>
+  );
+  // The chart's warnings: on the screen's band above the grid (the active chart's), or above the iOS app's chart.
+  const warnings = (
+    <>
+      {!stock && cryptoTfs && activeTf !== savedTf && (
+        <p className="text-[12.5px] text-faint">
+          {exchangeName} nu are {savedTf}; graficul arată {activeTf}.
+        </p>
+      )}
+      {index && activeTf !== savedTf && (
+        <p className="text-[12.5px] text-faint">
+          Indicii nu au {savedTf}; graficul arată {activeTf}.
+        </p>
+      )}
+      {stock && !index && stockTfs && activeTf !== savedTf && (
+        <p className="text-[12.5px] text-faint">
+          {info.data?.hasKey ? `Twelve Data nu are ${savedTf}; graficul arată ${activeTf}.` : `Fără cheia ta Twelve Data, acțiunile au doar 1d și 1w; graficul arată ${activeTf}.`}{' '}
+          {!info.data?.hasKey && <Link to="/settings#stock-data">Adaugă cheia ta gratuită</Link>}
+        </p>
+      )}
+      {/* About lines that are drawn only with Slingshot on and shown (FD-CHARTFAV §1, FD-PREMIUMHIDE). */}
+      {slingshotDrawn && !htfAvailable && p.msTf && msSec > chartSec && (
+        <Warning>
+          {index ? 'Indicii nu au' : stock ? 'Sursa acțiunilor nu are' : `${exchangeName} nu are`} {p.msTf}; liniile Market Structure sunt ascunse.
+        </Warning>
+      )}
+      {/* FIX-NOHISTWARN: a short history is plain on the chart (few candles, no signals): no warning about it. */}
+      {slingshotDrawn && result?.warnings.includes('HTF_UNAVAILABLE') && (htf.isError || htf.data) && (
+        <Warning>Nu s-au putut încărca lumânările pe {p.msTf}; liniile Market Structure sunt ascunse.</Warning>
+      )}
+      {chartData?.notice && (
+        <Warning>
+          Se afișează lumânările primite {fmtAgo(chartData.fetchedAt)}, pentru că {chartData.notice}.
+        </Warning>
+      )}
+      {/* Outside the regular session a stock's candles do not change until the open: not stale. */}
+      {chartData && !chartData.notice && Date.now() - chartData.fetchedAt > 5 * 60_000 && !(stock && market && market.state !== 'open') && (
+        <Warning>Date vechi de {fmtAgo(chartData.fetchedAt)}.</Warning>
+      )}
+      {candles.isError && chartData && <Warning>Actualizarea a eșuat ({errorMessage(candles.error)}); graficul arată ultimele date primite.</Warning>}
+      {studyError ? <Warning>Lista indicatorilor nu s-a putut salva ({errorMessage(studyError)}); se arată cea de pe server.</Warning> : null}
+      {studyRuntime.error ? <Warning>Codul indicatorilor nu s-a putut încărca ({errorMessage(studyRuntime.error)}). Reîncarcă pagina.</Warning> : null}
+    </>
+  );
+  // The windows this chart opens (in its own place, so the active chart's are the ones shown).
+  const dialogs = (
+    <>
+      {/* FD-ORDEREDIT: what came of the lines' changes. */}
+      <Toast message={tradeNote} onDone={quietTrade} autoHide={look.alerts.autoHideToasts} />
+      {menuAt && <ChartMenu at={menuAt} items={menuItems} onClose={closeMenu} />}
+      {lookOpen && <ChartSettingsDialog saved={savedLook} pairPrecision={pairPrecision} accountTz={tz} onPreview={setLookDraft} onSave={saveLook} onClose={closeLook} />}
+      {ticket && <OrderTicket seed={ticket} onClose={closeTicket} />}
+      {adviceOpen && (
+        <AiAdvice
+          symbol={stock ? (base ?? symbol) : symbol}
+          asset={stock ? 'stock' : 'crypto'}
+          tf={activeTf}
+          onClose={closeAdvice}
+          onExecute={(seed) => {
+            setAdviceOpen(false);
+            setTicket(seed);
+          }}
+        />
+      )}
+      {botSeed && <BotsDialog seed={botSeed} onClose={closeBots} />}
+      {lineAction && <LineActionDialog action={lineAction} onClose={closeLineAction} onDone={(text, bad) => setTradeNote({ text, bad, at: Date.now() })} />}
+      {reverseOf && (
+        <ReverseDialog account={reverseOf.account} symbol={reverseOf.symbol} side={reverseOf.side} onClose={closeReverse} onDone={(text, bad) => setTradeNote({ text, bad, at: Date.now() })} />
+      )}
+      {drawer && (
+        <SettingsDrawer
+          target={drawer}
+          slingshot={p}
+          lma={lmaParams}
+          vwapInd={vwapParams}
+          studies={studies}
+          runtime={runtime}
+          onSaveStudy={saveStudy}
+          resultOf={(uid) => studyStates.get(uid)?.result ?? null}
+          hline={hlinePanel}
+          onClose={closeDrawer}
+        />
+      )}
+      {picker && (
+        <IndicatorPicker
+          premium={PREMIUM}
+          premiumOn={prem}
+          studyCount={studies.length}
+          studiesOn={studiesOn}
+          favorites={favorites}
+          favoriteError={favoriteError}
+          onToggleFavorite={toggleFavorite}
+          onAddPremium={(key: PremiumKey) => remember({ charts: premiumPrefs(key, { on: true }) })}
+          onAddStudy={addStudy}
+          onClose={closePicker}
+        />
+      )}
+    </>
+  );
+  const chartBody =
+    !chartData && !candles.isError ? (
+      // FD-CHARTSETTINGS: on the chart's own background while loading (no flash of the theme's).
+      <div className="grid h-full place-items-center px-6">
+        <Loading label="Se încarcă lumânările…" />
+      </div>
+    ) : !chartData ? (
+      <div className="h-full overflow-auto p-6">
+        <ErrorNote error={candles.error} onRetry={() => candles.refetch()} />
+      </div>
+    ) : (
+      <CandleChart
+        candles={chartData.candles}
+        result={slingshotDrawn ? result : null}
+        params={p}
+        vwap={vwapRes}
+        vwapParams={vwapParams}
+        precision={pairPrecision}
+        displayPrecision={precision}
+        tz={chartTz}
+        priceLines={priceLines}
+        viewKey={`${exchange}|${symbol}|${activeTf}`}
+        lma={lma}
+        paneOrder={paneOrder}
+        paneFactors={paneFactors}
+        onPaneFactors={onPaneFactors}
+        studies={draws}
+        runtime={runtime}
+        mainOverlay={tpSl}
+        legends={legends}
+        onVisibleRange={readsVisible ? setVisibleRange : undefined}
+        className="h-full"
+        hlines={shownHlines}
+        selectedHLine={hlineTarget}
+        onAddHLine={addHLine}
+        hlineBlocked={hlineBlocked}
+        onMoveHLine={moveHLine}
+        onOpenHLine={openHLine}
+        tfMs={chartSec * 1000}
+        // A share's candle runs only with the market open, and ends by its close at the latest (a weekly one: not today).
+        countdown={!stock || (market?.state === 'open' && activeTf !== '1w')}
+        closeCap={stock ? (market?.closesAt ?? null) : null}
+        logScale={prefs.logScale}
+        onLogScale={(on) => remember({ charts: { logScale: on } })}
+        onDragLine={onDragLine}
+        dragText={dragText}
+        onLineAction={onLineAction}
+        lineOverlays={lineOverlays}
+        look={look}
+        watermark={[`${symbolLabel}, ${activeTf}`, ...(instrumentName ? [instrumentName] : [])]}
+        resetView={resetTick}
+        focusTime={focusAt}
+        previewing={lookOpen}
+        onSettings={() => setLookOpen(true)}
+        onContextMenu={(at) => setMenuAt({ x: at.x, y: at.y })}
+        drawTool={cell?.tool}
+        drawings={cell ? drawingsShown : undefined}
+        onDrawings={cell ? drawingsQ.save : undefined}
+        onToolDone={cell?.onToolDone}
+        onDrawNote={drawNote}
+        activeChart={cell?.active ?? true}
+        sync={syncProps}
+      />
+    );
+  const bgStyle = look.canvas.background.top ? ({ '--color-chart': look.canvas.background.top } as React.CSSProperties) : undefined;
+
+  if (cell) {
+    const slots = cell.slots;
+    const panelHead = (title: string, Icon: typeof Bell) => (
+      <div className="flex h-[44px] shrink-0 items-center gap-2 border-b border-line px-3 text-[13px] font-semibold pointer-coarse:h-[52px]">
+        <Icon size={16} className="shrink-0 text-muted" aria-hidden />
+        <span className="min-w-0 truncate">{title}</span>
+      </div>
+    );
+    return (
+      // A press anywhere in the chart makes it the active one (and still does its own thing).
+      <div className="relative h-full min-h-0 min-w-0" onPointerDownCapture={cell.onActivate}>
+        <div className={clsx('relative h-full overflow-hidden rounded-[3px] border bg-chart', cell.framed ? 'border-accent' : 'border-line')} style={bgStyle}>
+          {chartBody}
+        </div>
+        {dialogs}
+        {slots?.toolbar && createPortal(toolbar, slots.toolbar)}
+        {slots?.warnings && createPortal(warnings, slots.warnings)}
+        {slots?.signals &&
+          createPortal(
+            <>
+              {panelHead(`Semnale Slingshot ${SLINGSHOT_VERSION} pe ${activeTf}`, ListChecks)}
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2.5">
+                {result ? (
+                  <SignalsList
+                    signals={result.signals}
+                    precision={precision}
+                    tz={chartTz}
+                    shortColor={p.shortColor}
+                    forming={{ long: result.last?.liveSignal ?? false, short: result.last?.liveShortSignal ?? false }}
+                  />
+                ) : candles.isError ? (
+                  <p className="text-[13px] text-faint">Fără semnale: lumânările nu s-au putut încărca.</p>
+                ) : (
+                  <Loading />
+                )}
+              </div>
+            </>,
+            slots.signals,
+          )}
+        {slots?.alerts &&
+          createPortal(
+            <>
+              {panelHead('Alerte', Bell)}
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {alerts.length === 0 ? (
+                  <p className="px-3 py-3 text-[13px] text-faint">Nicio alertă în istoricul încărcat.</p>
+                ) : (
+                  <ul className="divide-y divide-line-soft text-[13px]">
+                    {alerts.map((a) => (
+                      <li key={`${a.bar}-${a.type}`} className="flex items-start justify-between gap-3 px-3 py-2">
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+                          {/* The icon stays with its name, on the name's first line. */}
+                          <span className="flex min-w-0 items-start gap-2">
+                            <span className="flex h-[1lh] shrink-0 items-center">
+                              <AlertIcon type={a.type} />
+                            </span>
+                            <span>{ALERT_RO[a.type]}</span>
+                          </span>
+                          {a.count > 1 && <span className="text-faint">× {a.count} bare</span>}
+                          {a.provisional && <span className="text-[12px] text-warn">neconfirmat</span>}
+                        </span>
+                        <span className="num shrink-0 text-[12px] text-faint">{fmtDateTime(a.time, chartTz)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </>,
+            slots.alerts,
+          )}
+        {slots?.trash &&
+          createPortal(
+            <button
+              type="button"
+              className={TOOL_BTN}
+              disabled={!drawCount}
+              onClick={removeDrawings}
+              aria-label={drawCount ? `Șterge ${countRo(drawCount, 'desen', 'desene')}` : 'Niciun desen pe acest simbol'}
+              title={drawCount ? `Șterge ${countRo(drawCount, 'desen', 'desene')} de pe ${symbolLabel}` : 'Niciun desen pe acest simbol'}
+            >
+              <Trash2 size={18} aria-hidden />
+            </button>,
+            slots.trash,
+          )}
+      </div>
+    );
+  }
+
+  // FD-IOSCHART: the iOS app's chart, as before (the app draws the bar, the list and the tables).
+  return (
+    <div className="flex h-dvh flex-col gap-2">
+      {dialogs}
+      {warnings}
+      <div className="flex min-h-[320px] flex-1">
+        <div className="panel relative min-w-0 flex-1 overflow-hidden rounded-none border-x-0 border-b-0 bg-chart" style={bgStyle}>
+          {chartBody}
+        </div>
+      </div>
     </div>
   );
 }

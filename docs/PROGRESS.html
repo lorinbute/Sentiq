@@ -3879,6 +3879,115 @@ Propunerile (cifrele eToro în locul estimării botului, spread măsurat sau est
 <li><input checked="" disabled="" type="checkbox"> Deploy (3 dec., utilizatorul: „fă deploy când termină testele”, apoi „nu vreau să aștept” după teste): FD-CNBCBARS, FIX-VWAPFRESH, FD-YAHOOLIVE, FD-NOFX. Oprit la 23:11:10 UTC (2 dec.), Kudu f882e2ba terminat la 23:12:56, pornit la 23:13:04, <code>/api/ping</code> a răspuns la 23:14:10. Jurnalul după pornire e curat. Migrarea FD-NOFX a rulat: nicio pereche sau marfă în liste (citit în producție). Înainte: tsc, testele rapide ale fișierelor atinse, iOS 264 / 264; suita cu baza a rulat după deploy, în fundal (regula nouă: review → deploy → testele lente).</li>
 <li><input checked="" disabled="" type="checkbox"> FIX-VOLFLAT (3 dec., „ancora de jos se mută la mijlocul panoului” când nu e volum): un interval plat pe baza coloanelor devine [bază, bază + 1], pe site și în iOS. <a href="functional-design.html#fix-volflat">FD</a> · <a href="technical-design.html#td-volflat">TD</a>. Teste <code>pane-fit.test.ts</code> 4 / 4, iOS 265 / 265.</li>
 <li><input checked="" disabled="" type="checkbox"> Deploy FIX-VOLFLAT (3 dec., utilizatorul: „da”). Oprit la 23:24:21 UTC (2 dec.), Kudu 6d2675a1 terminat la 23:26:14, pornit la 23:26:24, <code>/api/ping</code> a răspuns la 23:27:36. Jurnalul după pornire e curat.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 4f767ddb (FIX-DRAWBAR, FIX-WATCHLAST, FIX-LAYOUTKEEP pe site, la cererea „fă deploy”, înainte de deschiderea ședinței): oprit 14:01:07 UTC, gata pe Kudu ~14:02:50, pornit 14:02:51 (cu <code>kudu.py wait</code>), <code>/api/ping</code> 200 la 14:03:49 (~3 minute oprit). Fără migrări față de deploy-ul de la 11:52 UTC. Verificat: CSS-ul servit are paleta barei desenului (<code>repeat(6,20px)</code>).</li>
+<li><input checked="" disabled="" type="checkbox"> FIX-FSCONFIRM (utilizatorul: pe ecran complet „dialogurile care apar la stergerea unei linii nu apar. si blocheaza interfata”): „Șterge linia” întreabă acum într-o fereastră a site-ului, nu cu dialogul browserului (Safari îl punea pe fereastra din spate, iar pagina aștepta). Verificat în Chrome headless pe ecran complet, pe pagină și pe telefon; testele site-ului: 411 / 411. <a href="functional-design.html#fix-fsconfirm">FD</a> · <a href="technical-design.html#td-fsconfirm">TD</a> · <a href="review-log.html#runda-365">review</a></li>
+<li><input checked="" disabled="" type="checkbox"> Deploy d046db47 (FIX-FSCONFIRM, la cererea „fă deploy”, în ședința SUA): oprit 14:24:12 UTC, gata pe Kudu ~14:26:15, pornit 14:26:17 (cu <code>kudu.py wait</code>), <code>/api/ping</code> 200 la 14:27:32 (~3 minute oprit). Verificat: <code>Charts</code>-ul servit are întrebarea „Ștergi linia de pe grafic?” cu „Renunță” și niciun <code>confirm(</code> pentru ea.</li>
+<li><input checked="" disabled="" type="checkbox"> FIX-VWAPSIDES (utilizatorul: „in [de] vwap nu pot debifa ambele semnale … de ce?”, apoi „da”): Long Signals și Short Signals se pot debifa amândouă. Indicatorul desenează atunci doar VWAP-ul și benzile. Regula fusese copiată de la Slingshot. Site și iOS (<code>ChartCore.js</code> reconstruit). Teste 277 / 277, verificat în Chrome. <a href="functional-design.html#fix-vwapsides">FD</a> · <a href="technical-design.html#td-vwapsides">TD</a> · <a href="review-log.html#runda-366">review</a></li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 6d8be4d5 (FIX-VWAPSIDES, la cererea „acum fă deploy”, în ședința SUA): oprit 21:02:52 UTC, pornit 21:04:41 la succesul Kudu (cu <code>kudu.py wait</code>), <code>/api/ping</code> 200 la 21:05:44 (~3 minute oprit). Fără migrări. Verificat: în <code>Charts</code>-ul servit, câmpurile Long / Short Signals ale [DE] VWAP nu mai au <code>lockedWhen</code>; cele ale lui Slingshot îl păstrează.</li>
+<li><input checked="" disabled="" type="checkbox"> FD-NEWSMAG (4 dec., „Da, e ok, poți continua … cu fontul de pe site sau din aplicație”): Știrile ca o revistă, pe site și în iOS. <a href="functional-design.html#fd-newsmag">FD</a> · <a href="technical-design.html#td-newsmag">TD</a> · <a href="review-log.html#runda-367">runda 367</a> · <a href="review-log.html#runda-368">368</a>
+<ul>
+<li>mozaicul de casete pe zile: mare, card, lată, text, scurtă; 12 coloane pe desktop, 3 pe tabletă și iPad, una pe telefon. Aceleași reguli pe site și în iOS;</li>
+<li>imaginea știrii din flux sau din pagina ei (jobul <code>news.images</code>), servită prin Sentiq, cu protecție de adrese interne la fiecare redirect;</li>
+<li>scorul în colț, cu bara de la −1 la +1, iar „în analiză” cu trei puncte;</li>
+<li>știrea se deschide în Sentiq, cu textul întreg citit din pagină la deschidere (doar în memorie, niciodată în baza de date), sau cu nota „abonament / nu permite / nu a putut fi citit” și „Reîncearcă”;</li>
+<li>pe iPad, panoul lateral al știrii (FD-V6-3) a dispărut: fiecare casetă deschide ecranul știrii, ca în designul aprobat;</li>
+<li>migrarea 22: coloanele <code>news.image_url</code> și <code>news.image_checked_at</code>. Baza reală e la versiunea 21 (verificat cu un SELECT pe 4 dec.), deci migrarea rulează la deploy, iar producția se poate reporni oricând până atunci;</li>
+<li>pe producție din 4 dec., deploy 356a8af0 (vezi mai jos).</li>
+</ul></li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 356a8af0 (FD-NEWSMAG, la cererea „fa deploy”, la 15:29 RO, înainte de ședința SUA): testat întâi local pe baza reală, care a primit astfel migrarea 22. Oprit la 13:30:05 UTC, gata pe Kudu la 13:32:06, pornit în aceeași secundă (cu <code>kudu.py wait</code>), <code>/api/ping</code> 200 la 13:33:10 UTC (~3 minute oprit). Verificat:
+<ul>
+<li><code>/api/news/:id</code>, <code>/image</code> și <code>/article</code> cer sesiune (401);</li>
+<li>site-ul servit are textele noi („Drepturile aparțin”, „nu permite citirea automată”, „Imagine:”, „Oricare”);</li>
+<li>jurnalul după pornire e curat;</li>
+<li>știrile primesc imagini (SELECT pe ultimele 48 de ore).</li>
+</ul>
+Suita mare pe Azure, rulată în fundal după deploy: 1676 din 1676 (170 de fișiere).</li>
+<li><input checked="" disabled="" type="checkbox"> FD-NEWSMAG, corectura (4 dec., „sunt știri care nu au poze care se afișează ca în trecut, un rând simplu … un placeholder frumos”, „de ce afișezi un card mare … pentru o știre care are doar titlu”, „este prea random acest mozaic … aplică ca acolo … deci refaci layoutul”). Ziua e așezată acum ca pe site-urile de știri: știrea principală (niciodată doar un titlu), cele mai noi lângă ea, apoi o grilă de carduri egale. Fiecare știre fără poză are o copertă desenată în culoarea categoriei, aceeași pe site și în iOS, iar coperta stă și în locul unei poze care încă se încarcă. <a href="functional-design.html#fd-newsmag">FD §1, §1.1</a> · <a href="technical-design.html#td-newsmag">TD §7–§9</a> · <a href="review-log.html#runda-369">runda 369</a> · <a href="review-log.html#runda-370">370</a>. Verificat pe schema de test (site 1440 / 900 / 390 px și iPad), cu testele trecute: 605 + 297.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 2f85bfbf (corectura FD-NEWSMAG, la cererea „fa deploy”, la 16:19 RO). Am întrebat, fiindcă ședința SUA începea la 16:30, iar răspunsul a fost „Acum, imediat”. Fără pornirea locală pe baza reală: serverul și schema nu s-au schimbat de la 356a8af0, care fusese testat așa, iar schimbarea e doar pe site. Oprit la 14:20:45 UTC, gata pe Kudu la 14:22:21, pornit la 14:22:24, <code>/api/ping</code> 200 la 14:23:21 UTC (~2,5 minute oprit, gata înainte de deschiderea de la 16:30). Verificat:
+<ul>
+<li>rutele știrilor cer sesiune (401);</li>
+<li>site-ul servit are codul nou („Cele mai noi”, simbolul copertei cu <code>45cqh</code>, culoarea crypto a copertei);</li>
+<li>jurnalul după pornire e curat: zero erori, joburile rulează pe această instanță, modelul de sentiment e gata.</li>
+</ul>
+Suita mare pe Azure, rulată în fundal după deploy: 1680 din 1680 (171 de fișiere).</li>
+<li><input checked="" disabled="" type="checkbox"> FD-TRADEDAYS (4 dec., „vreau să grupezi istoricul tranzacțiilor pe zi … în header-ul zilei … statisticile zilei … un grafic de câștig zilnic … deasupra istoricului”; designul aprobat: „Aprobat, implementează”). Istoricul tranzacțiilor e grupat pe zile, pe site (un cont și „Toate”) și în iOS (iPhone și iPad):
+<ul>
+<li>întâi „Deschise”, apoi zilele (ziua închiderii, în fusul din setări), fiecare cu un antet: numărul de tranzacții, suma folosită, câștigat, pierdut, totalul zilei;</li>
+<li>deasupra, panoul „Câștig zilnic”: zilele câștigătoare și pierzătoare, totalul perioadei, trendul cumulat și barele zilnice pe aceeași axă a zilelor; mouse, tap și săgeți arată valorile zilei;</li>
+<li>zilele se calculează pe server, din toate tranzacțiile citite (și când lista e scurtată); la „Toate”, cu monede diferite, sumele sunt în USD.</li>
+</ul>
+<a href="functional-design.html#fd-tradedays">FD</a> · <a href="technical-design.html#td-tradedays">TD</a> · <a href="review-log.html#runda-371">runda 371</a> · <a href="review-log.html#runda-372">372</a> · <a href="review-log.html#runda-373">373</a>. Verificat pe schema de test: site 1440 / 900 / 390 px (și tema deschisă), iPad portret și orizontal, iPhone (aspectul de telefon). Teste: 823 pe site și server (fără suita lentă pe bază), 304 în iOS. Fără deploy (ședința SUA e deschisă), niciun commit.</li>
+<li><input checked="" disabled="" type="checkbox"> FD-CHARTOWN (4 dec., „vreau să dau click pe graficul unui simbol și butoanele de sus … să fie legate de acel grafic … un grafic cu ANT pe 1 minut și alt grafic cu ANT pe 5 minute … nu vreau ca toate graficele să își actualizeze time frame-ul în același timp”; răspunsurile: „Fiecare grafic ai lui”, „Rămân comune”, „A fiecărui cont, a ta mutată”). Pe site și în iOS (iPad și iPhone), fiecare grafic al aranjării are:
+<ul>
+<li>intervalul lui: comutatorul Interval e oprit implicit, iar cine îl avea pornit îl găsește oprit o dată;</li>
+<li>indicatorii lui (care sunt pe grafic, inputurile și stilul celorlalți, ordinea și înălțimea panourilor, legenda strânsă) și „Pozițiile mele”; inputurile Slingshot, LMA și [DE] VWAP rămân comune;</li>
+<li>bara de sus și meniul graficului lucrează pe graficul activ, inclusiv „Șterge N indicatori” cu „Anulează”;</li>
+<li>la prima deschidere, graficele de acum primesc indicatorii de acum; un loc nou copiază graficul activ.</li>
+</ul>
+Găsit pe drum și reparat la cererea ta: aranjarea se salva global, una pentru toate conturile (celălalt cont primea 403). Acum e a fiecărui cont; migrarea 23 îți mută aranjarea în setările tale și oprește intervalul.
+<a href="functional-design.html#fd-chartown">FD</a> · <a href="technical-design.html#td-chartown">TD</a> · <a href="review-log.html#runda-374">runda 374</a> · <a href="review-log.html#runda-375">375</a>. Verificat pe schema de test: site 1440 și 390 px (adminul și un cont obișnuit), iPad (portret și orizontal, cu repornirea aplicației). Teste: cele ale fișierelor atinse și 309 în iOS; suita mare rulează după deploy. Niciun commit.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 5403f082 (FD-TRADEDAYS și FD-CHARTOWN, la cererea „fă deploy”, la 20:48 RO, în ședința SUA; am întrebat cu costul, iar răspunsul a fost „Acum, imediat”). Testat întâi local pe baza reală (18:50 UTC), care a primit migrarea 23. Instanța veche, încă pornită, a rescris apoi rândul tău fără aranjare, iar migrarea 24 o repetă la pornirea instanței noi (<a href="review-log.html#runda-375">runda 375</a>). Oprit la 18:53:51 UTC, gata pe Kudu la 18:56:02, pornit la 18:56:03, /api/ping 200 la 18:57:01 UTC (~3 minute oprit). Verificat:
+<ul>
+<li>schema e la versiunea 24, iar rândul tău are aranjarea (8-1) cu intervalul oprit (SELECT);</li>
+<li>site-ul servit are codul nou („Câștig zilnic”, cheile fiecărui grafic, intervalul oprit implicit);</li>
+<li>jurnalul după pornire: un singur val de așteptări la blocarea de scriere la 18:58:18–19 (joburile recuperau cele 3 minute), apoi curat;</li>
+<li>suita mare, rulată după deploy: 1718/1718.</li>
+</ul></li>
+<li><input checked="" disabled="" type="checkbox"> FD-ETOROCRYPTO (4 dec., „observ că eToro mă lasă să tranzacționez și crypto … dacă se poate vreau să implementezi … atenție la cum trimiți ordinele, să potrivești simbolul cum se așteaptă eToro”; răspunsurile: „Doar manual (Recommended)”, „Demo + citire Real (Recommended)”). Monedele se tranzacționează manual pe eToro, pe site și în iOS (boții rămân pe acțiuni):
+<ul>
+<li>pe graficul unei monede, formularul oferă și conturile eToro;</li>
+<li>simbolul trimis e cel eToro: tickerul, IOTA ca MIOTA, LUNA ca LUNA2, SHIB/PEPE/BONK/FLOKI „în milioane” (SHIBxM), cu unitățile și prețurile scalate;</li>
+<li>levierele, direcțiile și minimul vin din regulile eToro ale contului;</li>
+<li>pozițiile și ordinele eToro pe monede apar pe graficul monedei (în USD) și în Tranzacții, cu logo-ul și zecimalele lor.</li>
+</ul>
+<a href="functional-design.html#fd-etorocrypto">FD</a> · <a href="technical-design.html#td-etorocrypto">TD</a> · <a href="review-log.html#runda-376">runda 376</a> · <a href="review-log.html#runda-377">377</a> · <a href="review-log.html#runda-378">378</a>. Verificat pe schema de test, cu un eToro simulat (site 1440 și 390 px, iPad); cheile eToro sunt legate de IP-urile Azure, deci ordinele pe Demo se verifică după un deploy aprobat. Teste: cele ale fișierelor atinse (89) și cele iOS noi. Fără deploy, niciun commit.</li>
+<li><input checked="" disabled="" type="checkbox"> FIX-FOUND4DEC (4 dec., „1. da. 2. da. 3. da. 4. nu. 5. da. 6. da. 7. da”): problemele găsite pe drum, reparate (punctul 4, butoanele A/L peste eticheta ultimului preț pe iPad, rămâne cum e):
+<ul>
+<li>iOS, istoricul: suma unui rând și baza procentelor sunt marja serverului, ca pe site (FIX-HISTMARGIN);</li>
+<li>iPhone, istoricul „Toate”: rândurile din schelet au rândul de cont, deci aceeași înălțime ca cele reale (FIX-ALLSKELROW);</li>
+<li>iPad portret cu două grafice: capsula unei legende rămâne în grafic, cu numele scurtat, iar butoanele se derulează când nu încap (FIX-LEGENDROOM);</li>
+<li>site, short pe eToro: „Disponibil” în USD, nu tickerul (FIX-ETOROAVAIL);</li>
+<li>iOS, o poziție eToro pe acțiuni („TSLA/USD”) din Tranzacții deschide graficul acțiunii, nu unul crypto (FIX-STOCKCHART);</li>
+<li>iPad, Tranzacții → „Toate” doar cu conturi virtuale nu mai cade (FIX-ALLEMPTY).</li>
+</ul>
+<a href="functional-design.html#fix-found4dec">FD</a> · <a href="technical-design.html#td-fix-found4dec">TD</a> · <a href="review-log.html#runda-379">runda 379</a> · <a href="review-log.html#runda-380">380</a> · <a href="review-log.html#runda-381">381</a>. Verificat pe schema de test, cu un eToro simulat (site; iPad și aspect de telefon). Teste: tsc, 648 rapide, 314 iOS. Fără deploy, niciun commit.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 5b1dbb8a (FD-ETOROCRYPTO și FIX-FOUND4DEC, la cererea „fa deploy”, apoi „am zis fa deploy, este override”, la 22:51 RO, în ședința SUA). Testat întâi local pe baza reală; fără migrări noi. Oprit la 20:51:50 UTC, gata pe Kudu la 20:53:46, pornit la 20:53:49, <code>/api/ping</code> 200 la 20:54:55 UTC (~3 minute oprit). Verificat:
+<ul>
+<li>fișierele servite sunt cele din build-ul local al aceleiași surse;</li>
+<li>jurnalul e curat, în afară de 403-ul cunoscut al guardian-ului;</li>
+<li>suita mare, după deploy: 177/177 fișiere, 1731/1731 teste.</li>
+</ul></li>
+<li><input checked="" disabled="" type="checkbox"> FD-ETOROFEES (4 dec., „vreau să investighezi de ce eToro nu îți dă datele despre comision … există o discrepanță”, apoi „da, implementează 1 și 2”). Comisioanele eToro pe care istoricul lor le ascunde:
+<ul>
+<li>istoricul, detaliul tranzacției și rezultatele scad comisionul de deschidere și pe cel de închidere. Deschiderea e citită din ordinul ei (<code>orders:lookup</code>, o singură dată pe ordin), închiderea e la rata deschiderii. Fără ordin se aplică regula: CFD 0,15% pe sens, acțiune reală 1 USD pe sens. Overnight-ul apare separat, ca finanțare;</li>
+<li>înainte de trimitere, formularul arată costul eToro: comisionul dus-întors și procentul lui din buget, spread-ul, pragul de rentabilitate (cu sensul lui la short) și overnight-ul. Sursa e <code>POST …/info/costs</code>, iar fără răspuns se aplică regula, marcată „estimat”.</li>
+</ul>
+<a href="functional-design.html#fd-etorofees">FD</a> · <a href="technical-design.html#td-etorofees">TD</a> · <a href="review-log.html#runda-382">runda 382</a> · <a href="review-log.html#runda-384">384</a>. Endpoint-urile eToro (<code>orders:lookup</code>, <code>costs</code>) se pot verifica pe datele reale doar din Azure, după un deploy aprobat; local au fost verificate pe un eToro simulat.</li>
+<li><input checked="" disabled="" type="checkbox"> FD-ONECLICK și FIX-ETOROFIRST (4 dec., „nu mai vreau confirmarea ordinului … practic vreau one click transaction”; răspunsurile: „Toate, site și iOS”, „Se închide + notificare”, „În formular, pe loc”, „Da”):
+<ul>
+<li>pe site și în iOS, formularul de ordin se verifică singur pe loc, cu erorile, avertismentele și costul eToro sub câmpuri;</li>
+<li>butonul trimite direct, fără ecranul de confirmare și fără cel de rezultat;</li>
+<li>ordinul primit închide formularul și arată jos o notificare scurtă cu simbolul, direcția, suma din buget, levierul și starea. Notificarea e roșie și rămâne până o închizi dacă SL/TP nu s-a pus;</li>
+<li>un ordin refuzat lasă formularul deschis, cu motivul;</li>
+<li>„Vinde” pe rândul unei poziții eToro trimite pe loc;</li>
+<li>eToro e primul în lista de conturi pe graficul unei monede, fără să devină contul implicit.</li>
+</ul>
+<a href="functional-design.html#fd-oneclick">FD</a> · <a href="technical-design.html#td-oneclick">TD</a> · <a href="review-log.html#runda-382">runda 382</a> · <a href="review-log.html#runda-383">383</a> · <a href="review-log.html#runda-384">384</a>. Verificat pe schema de test, cu un eToro simulat, în Chrome și în simulatorul iPad. Teste: tsc, 860 rapide, 318 iOS. Fără deploy.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 6c7d3e4a (FD-ETOROFEES, FD-ONECLICK, FIX-ETOROFIRST, la cererea „incepe deployul”, sâmbătă la 00:28 RO, bursa închisă). Testat întâi local pe baza reală (fără migrări noi). Oprit la 22:28:50 UTC, gata pe Kudu la 22:30:31, pornit la 22:30:32, <code>/api/ping</code> 200 la 22:31:34 UTC (~2 minute și 44 de secunde oprit). Verificat:
+<ul>
+<li>fișierele servite sunt cele din build-ul local;</li>
+<li>jurnalul e curat, în afară de 403-ul cunoscut al guardian-economics;</li>
+<li>suita mare, după deploy: 180/180 fișiere, 1.741/1.741 teste;</li>
+<li>pe contul real eToro, din Azure, doar citiri: istoricul cu comisioanele citite din cele 83 de ordine și costul dinainte de trimitere (<a href="review-log.html#runda-385">runda 385</a>).</li>
+</ul></li>
+<li><input checked="" disabled="" type="checkbox"> FD-ETOROFEES, corecturile din 5 dec. (întrebarea „ești sigur că calculele din istoricul tranzacțiilor sunt corecte?”, cu capturile istoricului eToro). Versiunea publicată socotea comisioanele cu 2,04 USD prea mari pe 30 de zile (575,70 față de „Total taxe” 573,66):
+<ul>
+<li>o poziție închisă în bucăți își numără deschiderea o singură dată;</li>
+<li>închiderea unui CFD se calculează cu formula eToro, rotunjită o dată;</li>
+<li>comisioanele deja păstrate se citesc din nou de la eToro;</li>
+<li>costul dinainte de trimitere ia comisionul după regulă (eToro îl subestima: 11,17 în loc de 11,25, 0,92 în loc de 1).</li>
+</ul>
+Acum comisioanele dau exact 573,66, iar numerarul reconstituit se potrivește la cent cu soldurile eToro în fiecare zi. <a href="functional-design.html#fd-etorofees">FD §3</a> · <a href="technical-design.html#td-etorofees">TD</a> · <a href="review-log.html#runda-385">runda 385</a>. Teste: tsc, 869 rapide. <strong>Nepublicat</strong>: cere un deploy.</li>
 <li><input disabled="" type="checkbox"> Niciun commit.</li>
 </ul>
 </body></html>

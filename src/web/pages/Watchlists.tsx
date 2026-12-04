@@ -1,11 +1,12 @@
 // Liste de urmărire (FD-WATCHLISTS): the user's named lists of symbols. On the left (a field on a phone) the lists; on
 // the right the open one: adding, the boxes to tick (copy / move / delete what is ticked), the order by dragging, each
-// symbol's price and aliases, and its "Date financiare" popup. All the lists together are what the rest of Sentiq follows.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// symbol's price and aliases, and its "Date financiare" popup; the sections grouping the symbols (FD-TVLAYOUT §5: the
+// chart list's menu, folding and dragging). All the lists together are what the rest of Sentiq follows.
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
-import { ArrowDown, ArrowUp, Check, GripVertical, Info, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, GripVertical, Info, Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { WatchItem, WatchListView, WatchView } from '../../shared/api-types.ts';
 import { plainSymbol } from '../../shared/indices.ts';
 import { api, errorMessage } from '../api.ts';
@@ -19,6 +20,9 @@ import { FavoritesDnd, SortableFavorite } from '../components/SortableFavorites.
 import { SymbolInfo } from '../components/SymbolInfo.tsx';
 import { ErrorNote, Loading, Toast } from '../components/ui.tsx';
 import { usePriceRows } from '../components/Watchlist.tsx';
+import { ChartMenu } from '../components/ChartMenu.tsx';
+import { anchorOf, SectionTitleField, sectionMenuItems, useLongPress, type SectionEditing } from '../components/WatchSections.tsx';
+import { entriesOf, entryKey, expandOrder, isSectionKey, SECTION_PREFIX, useSectionActions, visibleEntries } from '../watch-sections.ts';
 
 const tone = (v: number | null) => (v === null ? 'text-muted' : v >= 0 ? 'text-bull' : 'text-bear');
 const symbolsRo = (n: number) => (n === 1 ? '1 simbol' : `${n}${n % 100 >= 20 || (n > 0 && n % 100 === 0) ? ' de' : ''} simboluri`);
@@ -272,9 +276,38 @@ export default function WatchlistsPage() {
   const say = (text: string, bad = false) => setMessage({ text, bad, at: Date.now() });
   const quiet = useCallback(() => setMessage(null), []);
   const [info, setInfo] = useState<WatchItem | null>(null);
-  const reorder = useReorderList(active?.id ?? null);
+  const baseReorder = useReorderList(active?.id ?? null);
   const rowOf = usePriceRows(items);
   const activeId = active?.id ?? null;
+  // FD-TVLAYOUT §5: the symbols and the section titles in one order; a folded section's symbols are not shown.
+  const entries = active ? entriesOf(active) : [];
+  const shown = visibleEntries(entries);
+  const keys = shown.map(entryKey);
+  const titleOf = new Map(entries.flatMap((e) => (e.kind === 'section' ? [[entryKey(e), e.section.title] as const] : [])));
+  // A move of what is shown; a folded section's symbols go with it. A title not saved yet (no id) cannot move.
+  const reorder = {
+    save: (next: string[]) => {
+      if (next.some((k) => k.startsWith(`${SECTION_PREFIX}-`))) return;
+      baseReorder.save(expandOrder(next, entries));
+    },
+    isError: baseReorder.isError,
+    error: baseReorder.error,
+  };
+  const sections = useSectionActions(activeId, (text) => say(text, true));
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; key: string } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const [editing, setEditing] = useState<SectionEditing | null>(null);
+  const hold = useLongPress((key, at) => setMenu({ key, at }));
+  const openMenu = (key: string) => (e: React.MouseEvent) => {
+    // A field keeps the browser's own menu (copy, paste).
+    if ((e.target as HTMLElement).closest('input, textarea')) return;
+    e.preventDefault();
+    setMenu({ at: { x: e.clientX, y: e.clientY }, key });
+  };
+  useEffect(() => {
+    setEditing(null);
+    setMenu(null);
+  }, [activeId]);
   // A selection is of the open list (FD-WATCHLISTS §2): another list starts with none.
   useEffect(() => setSel(EMPTY_SELECTION), [activeId]);
   // Symbols gone meanwhile (a delete, a move, another tab) leave the selection.
@@ -473,10 +506,10 @@ export default function WatchlistsPage() {
                 Anulează selecția
               </button>
             </div>
-            {items.length === 0 ? (
+            {entries.length === 0 ? (
               <p className="text-[13px] text-faint">Lista e goală. Adaugă simboluri cu căutarea de mai sus.</p>
             ) : (
-              <FavoritesDnd ids={order} layout="rows" reorder={reorder} label={plainSymbol}>
+              <FavoritesDnd ids={keys} layout="rows" reorder={reorder} label={(k) => (isSectionKey(k) ? `secțiunea ${titleOf.get(k) ?? ''}` : plainSymbol(k))}>
                 {(o) => (
                   // `relative`: the hidden header text (sr-only, absolute) is placed in this frame; without it, it would sit
                   // at the table's far end outside the scrolling frame and widen the page on a phone.
@@ -511,76 +544,158 @@ export default function WatchlistsPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {items.map((w, i) => {
+                        {shown.map((e) => {
+                          const k = entryKey(e);
+                          const i = keys.indexOf(k);
+                          const newRow = (where: 'above' | 'below') =>
+                            editing?.kind === 'new' && editing.anchor === k && editing.where === where ? (
+                              <tr>
+                                <td colSpan={9}>
+                                  <SectionTitleField
+                                    className=""
+                                    initial=""
+                                    label="Titlul secțiunii noi"
+                                    onDone={(title) => {
+                                      setEditing(null);
+                                      if (title) sections.add(title, anchorOf(k), where);
+                                    }}
+                                  />
+                                </td>
+                              </tr>
+                            ) : null;
+                          const orderCell = (srt: Parameters<Parameters<typeof SortableFavorite>[0]['children']>[0], shown: string) => (
+                            <td className="w-28 whitespace-nowrap">
+                              <div className="flex items-center">
+                                <button
+                                  ref={srt.setActivatorNodeRef}
+                                  {...srt.attributes}
+                                  {...srt.listeners}
+                                  type="button"
+                                  data-no-hold
+                                  className="cursor-grab text-faint transition-colors hover:text-accent active:cursor-grabbing"
+                                  aria-label={`Trage ca să muți ${shown}`}
+                                  aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                                  title="Trage ca să muți"
+                                  onKeyDown={o.keyMove(k, 'y')}
+                                >
+                                  <GripVertical size={15} aria-hidden />
+                                </button>
+                                <button className="ml-1.5 text-muted transition-colors hover:text-accent" aria-label={`Mută ${shown} mai sus`} onClick={() => o.move(k, -1)} disabled={i === 0}>
+                                  <ArrowUp size={14} aria-hidden />
+                                </button>
+                                <button className="ml-1 text-muted transition-colors hover:text-accent" aria-label={`Mută ${shown} mai jos`} onClick={() => o.move(k, 1)} disabled={i === keys.length - 1}>
+                                  <ArrowDown size={14} aria-hidden />
+                                </button>
+                              </div>
+                            </td>
+                          );
+                          if (e.kind === 'section') {
+                            const sec = e.section;
+                            const renaming = editing?.kind === 'rename' && editing.id === sec.id;
+                            return (
+                              <Fragment key={k}>
+                                {newRow('above')}
+                                <SortableFavorite id={k}>
+                                  {(srt) => (
+                                    <tr
+                                      ref={srt.setNodeRef}
+                                      style={srt.style}
+                                      {...hold(k)}
+                                      onContextMenu={openMenu(k)}
+                                      className={clsx('[&>td]:align-middle pointer-coarse:select-none [-webkit-touch-callout:none]', srt.isDragging && 'bg-panel-2 shadow-drag')}
+                                    >
+                                      <td />
+                                      {orderCell(srt, `secțiunea ${sec.title}`)}
+                                      <td colSpan={7}>
+                                        {renaming ? (
+                                          <SectionTitleField
+                                            className="max-w-[320px]"
+                                            initial={sec.title}
+                                            label={`Titlul secțiunii ${sec.title}`}
+                                            onDone={(title) => {
+                                              setEditing(null);
+                                              if (title && title !== sec.title) sections.rename(sec.id, title);
+                                            }}
+                                          />
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            aria-expanded={!sec.collapsed}
+                                            title={sec.collapsed ? 'Desface secțiunea' : 'Strânge secțiunea'}
+                                            onClick={() => !o.justDragged() && sections.fold(sec.id, !sec.collapsed)}
+                                            className="-mx-1.5 flex h-8 items-center gap-1 rounded-[4px] px-1.5 text-[12px] font-semibold tracking-wide text-faint uppercase transition-colors hover:bg-hover hover:text-text"
+                                          >
+                                            <ChevronDown size={14} aria-hidden className={clsx('shrink-0 transition-transform', sec.collapsed && '-rotate-90')} />
+                                            {sec.title}
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  )}
+                                </SortableFavorite>
+                                {newRow('below')}
+                              </Fragment>
+                            );
+                          }
+                          const w = byCoin.get(e.coin);
+                          if (!w) return null;
                           const r = rowOf(w);
-                          const shown = plainSymbol(w.coin);
+                          const shownName = plainSymbol(w.coin);
                           return (
-                            <SortableFavorite key={w.coin} id={w.coin}>
-                              {(srt) => (
-                                <tr ref={srt.setNodeRef} style={srt.style} className={clsx('[&>td]:align-middle', sel.selected.has(w.coin) && 'bg-hover-soft', srt.isDragging && 'bg-panel-2 shadow-drag')}>
-                                  <td>
-                                    <span className="flex items-center">
-                                      <input
-                                        type="checkbox"
-                                        aria-label={`Selectează ${shown}`}
-                                        checked={sel.selected.has(w.coin)}
-                                        onChange={() => undefined}
-                                        onClick={(e) => setSel((s) => clickBox(order, s, w.coin, e.shiftKey))}
-                                      />
-                                    </span>
-                                  </td>
-                                  <td className="w-28 whitespace-nowrap">
-                                    <div className="flex items-center">
-                                      <button
-                                        ref={srt.setActivatorNodeRef}
-                                        {...srt.attributes}
-                                        {...srt.listeners}
-                                        type="button"
-                                        className="cursor-grab text-faint transition-colors hover:text-accent active:cursor-grabbing"
-                                        aria-label={`Trage ca să muți ${shown}`}
-                                        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                                        title="Trage ca să muți"
-                                        onKeyDown={o.keyMove(w.coin, 'y')}
-                                      >
-                                        <GripVertical size={15} aria-hidden />
-                                      </button>
-                                      <button className="ml-1.5 text-muted transition-colors hover:text-accent" aria-label={`Mută ${shown} mai sus`} onClick={() => o.move(w.coin, -1)} disabled={i === 0}>
-                                        <ArrowUp size={14} aria-hidden />
-                                      </button>
-                                      <button className="ml-1 text-muted transition-colors hover:text-accent" aria-label={`Mută ${shown} mai jos`} onClick={() => o.move(w.coin, 1)} disabled={i === items.length - 1}>
-                                        <ArrowDown size={14} aria-hidden />
-                                      </button>
-                                    </div>
-                                  </td>
-                                  <td className="font-semibold">
-                                    <div className="flex min-w-0 items-center gap-2">
-                                      <CoinLogo coin={w.coin} size={18} badge={w.kind === 'stock'} square={w.kind === 'stock'} />
-                                      {shown}
-                                      {w.name && <span className="max-w-[200px] truncate font-normal text-faint">{w.name}</span>}
-                                    </div>
-                                  </td>
-                                  <td className="text-muted">{w.kind === 'stock' ? 'Acțiune' : w.kind === 'index' ? 'Indice' : 'Crypto'}</td>
-                                  <td className="whitespace-nowrap text-muted">
-                                    {w.kind === 'stock' ? (w.exchange ?? 'SUA') : w.kind === 'index' ? 'indice SUA' : `${w.coin}/${w.quote}`}
-                                  </td>
-                                  <td className="num text-right whitespace-nowrap" title={r.error ?? undefined}>
-                                    {r.last !== null ? fmtPrice(r.last, r.precision) : r.error ? '—' : '…'}
-                                  </td>
-                                  <td className={clsx('num text-right whitespace-nowrap', tone(r.pct))}>{r.pct !== null ? fmtPct(r.pct) : '—'}</td>
-                                  <td>
-                                    <AliasInput initial={w.aliases} onSave={(list) => saveAliases(w.coin, list)} label={shown} />
-                                  </td>
-                                  <td>
-                                    <div className="flex justify-end">
-                                      <button className="btn h-8 px-2.5" onClick={() => setInfo(w)} aria-label={`Date financiare ${shown}`} title="Date financiare">
-                                        <Info size={14} aria-hidden />
-                                        <span className="hidden xl:inline">Date</span>
-                                      </button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              )}
-                            </SortableFavorite>
+                            <Fragment key={k}>
+                              {newRow('above')}
+                              <SortableFavorite id={w.coin}>
+                                {(srt) => (
+                                  <tr
+                                    ref={srt.setNodeRef}
+                                    style={srt.style}
+                                    {...hold(k)}
+                                    onContextMenu={openMenu(k)}
+                                    className={clsx('[&>td]:align-middle pointer-coarse:select-none [-webkit-touch-callout:none]', sel.selected.has(w.coin) && 'bg-hover-soft', srt.isDragging && 'bg-panel-2 shadow-drag')}
+                                  >
+                                    <td>
+                                      <span className="flex items-center">
+                                        <input
+                                          type="checkbox"
+                                          aria-label={`Selectează ${shownName}`}
+                                          checked={sel.selected.has(w.coin)}
+                                          onChange={() => undefined}
+                                          onClick={(ev) => setSel((s) => clickBox(order, s, w.coin, ev.shiftKey))}
+                                        />
+                                      </span>
+                                    </td>
+                                    {orderCell(srt, shownName)}
+                                    <td className="font-semibold">
+                                      <div className="flex min-w-0 items-center gap-2">
+                                        <CoinLogo coin={w.coin} size={18} badge={w.kind === 'stock'} square={w.kind === 'stock'} />
+                                        {shownName}
+                                        {w.name && <span className="max-w-[200px] truncate font-normal text-faint">{w.name}</span>}
+                                      </div>
+                                    </td>
+                                    <td className="text-muted">{w.kind === 'stock' ? 'Acțiune' : w.kind === 'index' ? 'Indice' : 'Crypto'}</td>
+                                    <td className="whitespace-nowrap text-muted">
+                                      {w.kind === 'stock' ? (w.exchange ?? 'SUA') : w.kind === 'index' ? 'indice SUA' : `${w.coin}/${w.quote}`}
+                                    </td>
+                                    <td className="num text-right whitespace-nowrap" title={r.error ?? undefined}>
+                                      {r.last !== null ? fmtPrice(r.last, r.precision) : r.error ? '—' : '…'}
+                                    </td>
+                                    <td className={clsx('num text-right whitespace-nowrap', tone(r.pct))}>{r.pct !== null ? fmtPct(r.pct) : '—'}</td>
+                                    <td>
+                                      <AliasInput initial={w.aliases} onSave={(list) => saveAliases(w.coin, list)} label={shownName} />
+                                    </td>
+                                    <td>
+                                      <div className="flex justify-end">
+                                        <button className="btn h-8 px-2.5" onClick={() => setInfo(w)} aria-label={`Date financiare ${shownName}`} title="Date financiare">
+                                          <Info size={14} aria-hidden />
+                                          <span className="hidden xl:inline">Date</span>
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </SortableFavorite>
+                              {newRow('below')}
+                            </Fragment>
                           );
                         })}
                       </tbody>
@@ -593,6 +708,17 @@ export default function WatchlistsPage() {
         </div>
       )}
       {info && <SymbolInfo item={info} onClose={() => setInfo(null)} />}
+      {menu && (
+        <ChartMenu
+          at={menu.at}
+          items={sectionMenuItems(menu.key, {
+            onAdd: (where) => setEditing({ kind: 'new', anchor: menu.key, where }),
+            onRename: (id) => setEditing({ kind: 'rename', id }),
+            onDelete: (id) => sections.remove(id),
+          })}
+          onClose={closeMenu}
+        />
+      )}
       <Toast message={message} onDone={quiet} />
     </div>
   );

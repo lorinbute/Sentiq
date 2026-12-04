@@ -12,6 +12,7 @@ import { logoPicture } from '../market/stock-logos.ts';
 import { periodStart, STATS_PERIODS, type StatsPeriod } from '../exchange/trade-stats.ts';
 import { dollarRate, isVirtual, mergeAllHistory, orderAccounts, sumPortfolios, sumStats, type AllAccount } from '../exchange/all-accounts.ts';
 import { readPrice } from '../market/quote.ts';
+import { rateInto, sumsCurrency as sumsCurrencyOf, tradeDays } from '../exchange/trade-days.ts';
 import { mergeHistory, OPEN_BEFORE_MS, withJournal, type TradeHistory } from '../exchange/trade-history.ts';
 import { CreditBudget, defaultStockAliases, STOCK_SYMBOL_RE, TD_PLAN_JOB, TwelveDataClient } from '../market/stocks.ts';
 import { reclassifySource } from '../news/ingest.ts';
@@ -40,7 +41,9 @@ import { me, sessionToken } from './auth.ts';
 import { relyingParty } from './auth-routes.ts';
 import { readCookie, setCookie } from './cookies.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import { MAX_LISTS, MAX_WATCHED, type UnionChange, type WatchAdd } from '../watchlists/service.ts';
+import { MAX_LISTS, MAX_SECTIONS, MAX_WATCHED, SECTION_KEY, type UnionChange, type WatchAdd } from '../watchlists/service.ts';
+import { drawingsSchema } from '../../shared/drawings.ts';
+import { CHART_SYMBOL_RE } from '../../shared/settings.ts';
 import { describeAiError } from '../ai/types.ts';
 import { mapExchangeError, MAX_ACCOUNTS_PER_USER, type AccountView } from '../exchange/accounts.ts';
 
@@ -213,6 +216,36 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     ),
   );
 
+  // FD-NEWSMAG §5: one story (an article page opened from a link), its picture through Sentiq, its article's text.
+  const newsId = (req: FastifyRequest) => {
+    const { id } = req.params as { id: string };
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new NotFoundError('Știrea nu mai există');
+    return id;
+  };
+  app.get('/api/news/:id', async (req) => {
+    const id = newsId(req);
+    const page = await queryNews(db, parse(newsQuerySchema, { id }), (await mine(req)).timezone, me(req).id, Date.now(), await ownAiScores(req), null, await symbolKinds());
+    const item = page.items[0];
+    if (!item) throw new NotFoundError('Știrea nu mai există');
+    return item;
+  });
+  app.get('/api/news/:id/image', async (req, reply) => {
+    const picture = await ctx.newsMedia.image(newsId(req));
+    if (!picture) return reply.code(404).header('Cache-Control', 'private, max-age=300').type('text/plain; charset=utf-8').send('');
+    return reply
+      .header('Cache-Control', 'private, max-age=604800, immutable')
+      .header('Content-Security-Policy', "default-src 'none'")
+      .header('X-Content-Type-Options', 'nosniff')
+      .type(picture.type)
+      .send(Buffer.from(picture.bytes));
+  });
+  app.get('/api/news/:id/article', async (req) => {
+    const { fresh } = parse(z.object({ fresh: z.enum(['0', '1']).optional() }), req.query ?? {});
+    const article = await ctx.newsMedia.article(newsId(req), fresh === '1');
+    if (!article) throw new NotFoundError('Știrea nu mai există');
+    return article;
+  });
+
   // ---------------- sources ----------------
   const CATEGORY = z.enum(['crypto', 'macro', 'geopolitics', 'stocks']);
   // FD-MULTICAT: one category, or several (`categories`; "General" is all four).
@@ -256,7 +289,9 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
 
   app.post('/api/sources', async (req) => {
     const s = parse(
-      sourceInput.extend({ skipTest: z.boolean().default(false) }).refine((x) => x.category !== undefined || x.categories !== undefined, { message: 'Alege cel puțin o categorie', path: ['categories'] }),
+      sourceInput
+        .extend({ skipTest: z.boolean().default(false) })
+        .refine((x) => x.category !== undefined || x.categories !== undefined, { message: 'Alege cel puțin o categorie', path: ['categories'] }),
       req.body,
     );
     const url = safeHttpUrl(s.url);
@@ -417,8 +452,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     await db.tx(async () => {
       const row = await db.get<{ kind: string }>('SELECT kind FROM watchlist WHERE user_id = ? AND coin = ?', [user.id, coin]);
       if (!row) throw new NotFoundError(`${coin} nu este urmărit`);
-      if (row.kind !== 'crypto' && patch.quote !== undefined && patch.quote !== 'USD')
-        throw new ValidationError(row.kind === 'index' ? 'Indicii sunt cotați în USD' : 'Acțiunile sunt cotate în USD');
+      if (row.kind !== 'crypto' && patch.quote !== undefined && patch.quote !== 'USD') throw new ValidationError(row.kind === 'index' ? 'Indicii sunt cotați în USD' : 'Acțiunile sunt cotate în USD');
       await db.run('UPDATE watchlist SET quote = COALESCE(?, quote), aliases = COALESCE(?, aliases) WHERE user_id = ? AND coin = ?', [
         patch.quote ?? null,
         patch.aliases ? JSON.stringify(patch.aliases) : null,
@@ -467,9 +501,48 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     return r;
   });
 
+  // FD-TVLAYOUT: the whole order with the sections (`entries`), or the symbols alone (`coins`, a client before it).
+  const entryRe = new RegExp(`^(?:${SECTION_KEY}[1-9][0-9]{0,9}|${symbolRe.source.slice(1, -1)})$`);
   app.put('/api/watchlists/:id/items/order', async (req) => {
-    const { coins } = parse(z.object({ coins: z.array(z.string().regex(symbolRe)).max(MAX_WATCHED) }), req.body);
-    return ctx.watchlists.orderItems(me(req).id, listParam(req), coins);
+    const body = parse(
+      z.union([z.object({ entries: z.array(z.string().regex(entryRe)).max(MAX_WATCHED + MAX_SECTIONS) }), z.object({ coins: z.array(z.string().regex(symbolRe)).max(MAX_WATCHED) })]),
+      req.body,
+    );
+    return 'entries' in body ? ctx.watchlists.orderEntries(me(req).id, listParam(req), body.entries) : ctx.watchlists.orderItems(me(req).id, listParam(req), body.coins);
+  });
+
+  // FD-TVLAYOUT §4: the section titles of a list.
+  const sectionParam = (req: FastifyRequest) => parse(z.object({ id: z.coerce.number().int().positive(), sid: z.coerce.number().int().positive() }), req.params);
+  const sectionTitleBody = z.string().max(200);
+  app.post('/api/watchlists/:id/sections', async (req) => {
+    const b = parse(
+      z.object({
+        title: sectionTitleBody,
+        coin: z.string().regex(symbolRe).optional(),
+        section: z.number().int().positive().optional(),
+        where: z.enum(['above', 'below']),
+      }),
+      req.body,
+    );
+    if ((b.coin === undefined) === (b.section === undefined)) throw new ValidationError('Alege un simbol sau o secțiune lângă care să stea');
+    return ctx.watchlists.addSection(me(req).id, listParam(req), b.title, b.coin !== undefined ? { coin: b.coin } : { section: b.section as number }, b.where);
+  });
+  app.put('/api/watchlists/:id/sections/:sid', async (req) => {
+    const { id, sid } = sectionParam(req);
+    const b = parse(z.object({ title: sectionTitleBody.optional(), collapsed: z.boolean().optional() }), req.body);
+    return ctx.watchlists.updateSection(me(req).id, id, sid, b);
+  });
+  app.delete('/api/watchlists/:id/sections/:sid', async (req) => {
+    const { id, sid } = sectionParam(req);
+    return ctx.watchlists.removeSection(me(req).id, id, sid);
+  });
+
+  // ---------------- FD-TVLAYOUT §3: the drawings of a chart's symbol ----------------
+  const drawingSymbol = z.string().regex(CHART_SYMBOL_RE);
+  app.get('/api/drawings', async (req) => ctx.drawings.get(me(req).id, parse(z.object({ symbol: drawingSymbol }), req.query).symbol));
+  app.put('/api/drawings', async (req) => {
+    const b = parse(z.object({ symbol: drawingSymbol, drawings: drawingsSchema }), req.body);
+    return ctx.drawings.put(me(req).id, b.symbol, b.drawings);
   });
 
   app.post('/api/watchlists/:id/items/copy', async (req) => {
@@ -512,10 +585,23 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
       req.query,
     );
     if (q.to <= q.from || q.to - q.from > 62 * DAY) throw new ValidationError('Interval invalid (maximum 62 de zile)');
-    const list = (s?: string) => (s ? s.split(',').map((x) => x.trim()).filter(Boolean) : undefined);
+    const list = (s?: string) =>
+      s
+        ? s
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean)
+        : undefined;
     const st = await ctx.calendar.ffState();
     return {
-      events: await ctx.calendar.query({ userId: me(req).id, from: q.from, to: q.to, impacts: list(q.impact), currencies: list(q.currencies)?.map((c) => c.toUpperCase()), earnings: q.earnings !== '0' }),
+      events: await ctx.calendar.query({
+        userId: me(req).id,
+        from: q.from,
+        to: q.to,
+        impacts: list(q.impact),
+        currencies: list(q.currencies)?.map((c) => c.toUpperCase()),
+        earnings: q.earnings !== '0',
+      }),
       updated: await ctx.calendar.lastUpdate(),
       ffBlockedUntil: st.blockedUntil > Date.now() ? st.blockedUntil : null,
       ffWeeks: st.weeks,
@@ -605,7 +691,14 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     .string()
     .trim()
     .toUpperCase()
-    .transform((v) => [...new Set(v.split(',').map((x) => x.trim()).filter(Boolean))])
+    .transform((v) => [
+      ...new Set(
+        v
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean),
+      ),
+    ])
     // Shares and, since FD-INDICES, index ids (an unknown index comes back with its error, like an unknown share).
     .pipe(z.array(z.string().regex(LISTED_SYMBOL_RE)).min(1).max(50));
 
@@ -625,7 +718,11 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     for (let i = 0; i < symbols.length; i += 25) {
       const part = symbols.slice(i, i + 25);
       const got = await ctx.stocks.quoteMany(part);
-      out.push(...got.map((q, j) => (q instanceof Error ? { symbol: part[j] as string, name: null, last: null, change: null, changePct: null, status: null, fetchedAt: Date.now(), error: q.message.slice(0, 200) } : q)));
+      out.push(
+        ...got.map((q, j) =>
+          q instanceof Error ? { symbol: part[j] as string, name: null, last: null, change: null, changePct: null, status: null, fetchedAt: Date.now(), error: q.message.slice(0, 200) } : q,
+        ),
+      );
     }
     return out;
   });
@@ -645,11 +742,12 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     const q = parse(z.object({ exchange: z.string().max(20).optional(), q: z.string().trim().max(20).default('') }), req.query);
     if (q.exchange) return ctx.market.searchSymbols(q.exchange, q.q);
     // The user's exchange and the default one (whose pairs the charts fall back to), each pair once, the user's first.
-    const lists = await Promise.all(
-      [...new Set([s.exchange, s.defaultExchange])].map((id) => ctx.market.searchSymbols(id, q.q).catch((err: Error) => (id === s.exchange ? Promise.reject(err) : []))),
-    );
+    const lists = await Promise.all([...new Set([s.exchange, s.defaultExchange])].map((id) => ctx.market.searchSymbols(id, q.q).catch((err: Error) => (id === s.exchange ? Promise.reject(err) : []))));
     const seen = new Set<string>();
-    return lists.flat().filter((m) => !seen.has(m.symbol) && seen.add(m.symbol)).slice(0, 50);
+    return lists
+      .flat()
+      .filter((m) => !seen.has(m.symbol) && seen.add(m.symbol))
+      .slice(0, 50);
   });
 
   app.get('/api/market/context', async () => readContext(db));
@@ -989,6 +1087,22 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     return ctx.accounts.tradeStats(id, q.period, (await mine(req)).timezone, q.force === '1');
   });
 
+  /** One unit of a currency in USD: the dollars 1:1; else the user's Twelve Data rate, else its USDT pair's price. */
+  const usdRate = async (userId: number, currency: string): Promise<number | null> => {
+    const d = dollarRate(currency);
+    if (d !== null) return d;
+    const td = await ctx.stocks.usdRate(userId, currency).catch(() => null);
+    if (td !== null) return td;
+    const p = await readPrice({ market: ctx.market, stocks: ctx.stocks, source: ctx.marketSource }, userId, 'spot', `${currency.toUpperCase()}/USDT`, false).catch(() => null);
+    return typeof p === 'number' && p > 0 ? p : null;
+  };
+
+  /** FD-TRADEDAYS: the dollar rates of the currencies that are not dollars (null: none), read once each. */
+  const usdRates = async (userId: number, currencies: Iterable<string>): Promise<Map<string, number | null>> => {
+    const want = [...new Set([...currencies].map((c) => c.toUpperCase()))].filter((c) => dollarRate(c) === null);
+    return new Map(await Promise.all(want.map(async (c) => [c, await usdRate(userId, c)] as const)));
+  };
+
   // FD-TRADES: the account's trades of the period (and the bots' open ones), each once: the bots' with their levels,
   // the platform's not made by a bot. The bots' reach a day before the period (their close hides the platform's).
   const historyOf = async (userId: number, id: number, period: StatsPeriod, tz: string, force: boolean): Promise<TradeHistory> => {
@@ -1005,9 +1119,19 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     const own = withJournal(h.rows, sent, h.exchange, h.broker);
     // Now, not when the platform's rows were read: a bot's trade closed since is in.
     const to = Date.now();
-    const { rows, truncated } = mergeHistory(bots, own, h.from, to, to, h.broker);
+    const { rows, truncated, all } = mergeHistory(bots, own, h.from, to, to, h.broker);
+    // FD-TRADEDAYS: the days from every trade kept (not only the rows sent); several currencies: in USD.
+    const sumsCurrency = sumsCurrencyOf(all);
+    const rates =
+      sumsCurrency === 'USD' && new Set(all.map((r) => r.currency.toUpperCase())).size > 1
+        ? await usdRates(
+            userId,
+            all.map((r) => r.currency),
+          )
+        : new Map<string, number | null>();
+    const { days, open } = tradeDays(all, { tz, from: h.from, to, rate: rateInto(sumsCurrency, (c) => rates.get(c) ?? null) });
     const { exchange: _exchange, broker: _broker, ...rest } = h;
-    return { ...rest, to, rows, truncated };
+    return { ...rest, to, rows, truncated, days, open, sumsCurrency };
   };
 
   app.get('/api/portfolio/:id/history', async (req): Promise<TradeHistory> => {
@@ -1024,16 +1148,6 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     const prefs = (await mine(req)).trades;
     const list = orderAccounts(await ctx.accounts.list(me(req).id), prefs.accountOrder);
     return { list: list.filter((a) => prefs.allVirtual || !isVirtual(a)), virtual: prefs.allVirtual };
-  };
-
-  /** One unit of a currency in USD: the dollars 1:1; else the user's Twelve Data rate, else its USDT pair's price. */
-  const usdRate = async (userId: number, currency: string): Promise<number | null> => {
-    const d = dollarRate(currency);
-    if (d !== null) return d;
-    const td = await ctx.stocks.usdRate(userId, currency).catch(() => null);
-    if (td !== null) return td;
-    const p = await readPrice({ market: ctx.market, stocks: ctx.stocks, source: ctx.marketSource }, userId, 'spot', `${currency.toUpperCase()}/USDT`, false).catch(() => null);
-    return typeof p === 'number' && p > 0 ? p : null;
   };
 
   app.get('/api/portfolio/all', async (req) => {
@@ -1086,13 +1200,25 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
         }
       }),
     );
+    // FD-TRADEDAYS: the accounts' days in their currency when they share one, else in USD.
+    const read = parts.flatMap((p) => (p.history && (p.history.open !== null || p.history.days.some((d) => d.trades > 0)) ? [p.history.sumsCurrency] : []));
+    const rates = new Set(read.map((c) => c.toUpperCase())).size > 1 ? await usdRates(userId, read) : new Map<string, number | null>();
     const now = Date.now();
-    return mergeAllHistory(parts, q.period, periodStart(q.period, now, tz), now);
+    return mergeAllHistory(parts, q.period, periodStart(q.period, now, tz), now, { tz, usd: (c) => rates.get(c) ?? null });
   });
 
   app.put('/api/portfolio/:id/cost-basis/:asset', async (req) => {
     // Shares too: BRK.B, SAP.DE (the service checks the same pattern).
-    const p = parse(z.object({ id: z.coerce.number().int().positive(), asset: z.string().toUpperCase().regex(/^[A-Z0-9][A-Z0-9.-]{0,19}$/) }), req.params);
+    const p = parse(
+      z.object({
+        id: z.coerce.number().int().positive(),
+        asset: z
+          .string()
+          .toUpperCase()
+          .regex(/^[A-Z0-9][A-Z0-9.-]{0,19}$/),
+      }),
+      req.params,
+    );
     const { avgPrice } = parse(z.object({ avgPrice: z.number().positive().nullable() }), req.body);
     await ownAccount(req, p.id);
     await ctx.accounts.setCostBasis(p.id, p.asset, avgPrice);
@@ -1116,10 +1242,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
   app.post('/api/accounts/:id/trading', async (req, reply) => {
     const { id } = parse(idParam, req.params);
     const u = me(req);
-    const b = parse(
-      z.object({ enabled: z.boolean(), password: z.string().max(200).optional(), code: z.string().max(40).optional(), passkey: z.record(z.string(), z.unknown()).optional() }),
-      req.body,
-    );
+    const b = parse(z.object({ enabled: z.boolean(), password: z.string().max(200).optional(), code: z.string().max(40).optional(), passkey: z.record(z.string(), z.unknown()).optional() }), req.body);
     await ownAccount(req, id);
     if (!b.enabled) return ctx.trading.disable(u.id, id);
     // Both factors again, on the account's own attempt budget (as changing the password or the authenticator).

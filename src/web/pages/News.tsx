@@ -1,135 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+// FD-NEWSMAG §1: the news as a news site lays it out: the category tabs and the filters, then each day's stories (the
+// main one, the newest beside it, the grid of cards: composeMosaic, by the list's width). The filters, their parameters
+// and the refresh are the ones of before.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { clsx } from 'clsx';
-import { ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { ChevronDown, Search, SlidersHorizontal } from 'lucide-react';
+import { Link, useNavigationType, useSearchParams } from 'react-router';
 import type { NewsItemDto, NewsPage, SourceRow } from '../../shared/api-types.ts';
-import { FILTER_INDICES } from '../../shared/stock-indices.ts';
-import { dayKey } from '../../shared/time.ts';
-import { api, qs } from '../api.ts';
-import { fmtAgo, fmtDate, fmtDateTime, fmtTime } from '../format.ts';
 import { plainSymbol } from '../../shared/indices.ts';
+import { composeMosaic, mosaicLayoutFor, type MosaicLayout } from '../../shared/news-mosaic.ts';
+import { FILTER_INDICES } from '../../shared/stock-indices.ts';
+import { DAY_MS, dayKey } from '../../shared/time.ts';
+import { api, qs } from '../api.ts';
+import { fmtWeekday } from '../format.ts';
 import { useStockSet, useTz, useWatchlist } from '../hooks.ts';
-import { Link, useSearchParams } from 'react-router';
-import { Empty, ErrorNote, Loading, ScoreBar, Seg } from '../components/ui.tsx';
-import { CoinLogo, TopicIcon } from '../components/icons.tsx';
-import { ScoreWhy } from '../components/ScoreWhy.tsx';
+import { CoinLogo } from '../components/icons.tsx';
+import { MosaicRows } from '../components/news/NewsTiles.tsx';
+import { Empty, ErrorNote, Loading, Seg } from '../components/ui.tsx';
 
 type Range = '24h' | 'today' | 'yesterday' | '7d';
 type Cat = '' | 'crypto' | 'stocks' | 'macro' | 'geopolitics' | 'other';
 type Sent = '' | 'positive' | 'neutral' | 'negative' | 'pending';
-
-/** Items first seen within this window carry the "nou" badge. */
-const NEW_MS = 15 * 60_000;
-const CAT_LABEL: Record<string, string> = { crypto: 'Crypto', stocks: 'Acțiuni', macro: 'Macro', geopolitics: 'Geopolitică', other: 'Altele' };
-const FLAG_LABEL: Record<string, string> = { sponsored: 'sponsorizat', speculative: 'speculativ', recap: 'rezumat', lowRelevance: 'relevanță scăzută' };
-/** FIX-SENTWEIGHT: the themes that weigh more in the sentiment (not a warning). */
-const THEME_LABEL: Record<string, string> = { energy: 'energie', ai: 'AI' };
-
-function NewsRow({ item, tz, stocks: followed }: { item: NewsItemDto; tz: string; stocks: ReadonlySet<string> }) {
-  const [open, setOpen] = useState(false);
-  // FD-NEWSKIND: the companies the server recognised in the story (DIS is Disney, not a coin), with the stocks followed.
-  const stocks = new Set([...followed, ...(item.stocks ?? [])]);
-  const today = dayKey(item.publishedAt, tz) === dayKey(Date.now(), tz);
-  return (
-    <li
-      className={clsx(
-        // FIX-MOBILESYM2: on a phone two columns, the story and its score (the time is in the story's small top line).
-        'grid grid-cols-[minmax(0,1fr)_76px] gap-x-4 gap-y-2 px-4 py-3.5 sm:grid-cols-[64px_30px_minmax(0,1fr)_110px] sm:px-5',
-      )}
-    >
-      {/* Another day: the date on its own line above the time, so it can never run into the title. FD-MOBILESYM §5:
-          on a phone the time is in the card's head instead. */}
-      <div className="num flex flex-col pt-0.5 text-[12.5px] leading-tight text-muted max-sm:hidden" title={fmtDateTime(item.publishedAt, tz)}>
-        {!today && <span className="text-[11.5px] text-faint">{fmtDate(item.publishedAt, tz)}</span>}
-        <span>{fmtTime(item.publishedAt, tz)}</span>
-      </div>
-      <div className="max-sm:hidden">
-        <TopicIcon title={item.title} summary={item.summary} category={item.category} coins={item.coins} size={16} boxed stocks={stocks} />
-      </div>
-      <div className="min-w-0">
-        {/* FD-MOBILESYM §5: on a phone the time leads the story's small top line (its column is gone there). */}
-        <div className="flex flex-wrap items-center gap-x-2 text-[12px] text-faint">
-          <span className="num shrink-0 text-muted sm:hidden" title={fmtDateTime(item.publishedAt, tz)}>
-            {today ? fmtTime(item.publishedAt, tz) : `${fmtDate(item.publishedAt, tz)}, ${fmtTime(item.publishedAt, tz)}`}
-          </span>
-          <span className="inline-flex sm:hidden">
-            <TopicIcon title={item.title} summary={item.summary} category={item.category} coins={item.coins} size={13} stocks={stocks} />
-          </span>
-          {Date.now() - item.fetchedAt < NEW_MS && <span className="rounded-[5px] bg-accent/15 px-1.5 font-semibold text-accent">nou</span>}
-          <span className="text-muted">{item.source.name}</span>
-          <span>{CAT_LABEL[item.category] ?? item.category}</span>
-          {item.flags.map((f) =>
-            THEME_LABEL[f] ? (
-              <span key={f} className="text-accent" title="Știrile despre energie și AI cântăresc de 1,5 ori mai mult în sentiment.">
-                {THEME_LABEL[f]}
-              </span>
-            ) : (
-              <span key={f} className="text-warn">
-                {FLAG_LABEL[f] ?? f}
-              </span>
-            ),
-          )}
-        </div>
-        {/* Low-relevance items are toned down by colour (not opacity), keeping small text readable. */}
-        <h3 className={clsx('mt-0.5 text-[15px] leading-snug tracking-[-0.01em]', item.flags.includes('lowRelevance') ? 'font-normal' : 'font-[550]')}>
-          {item.url ? (
-            <a href={item.url} target="_blank" rel="noopener noreferrer" className={item.flags.includes('lowRelevance') ? 'text-muted' : 'text-text'}>
-              {item.title}
-            </a>
-          ) : (
-            item.title
-          )}
-        </h3>
-        {item.summary && <p className="mt-1 line-clamp-1 text-[13px] text-muted">{item.summary}</p>}
-        {(item.coins.length > 0 || item.related.length > 0 || item.sentiment) && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            {item.coins.map((c) => (
-              <span key={c} className="tag gap-1 pl-1">
-                <CoinLogo coin={c} size={12} badge={stocks.has(c)} square={stocks.has(c)} />
-                {plainSymbol(c)}
-              </span>
-            ))}
-            {item.related.length > 0 && (
-              <button type="button" className="text-[12px] text-link" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-                {open ? <ChevronDown size={12} className="inline" aria-hidden /> : <ChevronRight size={12} className="inline" aria-hidden />} încă {item.related.length}{' '}
-                {item.related.length === 1 ? 'sursă' : 'surse'}
-              </button>
-            )}
-            {item.sentiment && (
-              <ScoreWhy
-                why={{ engine: item.sentiment.engine, meta: item.sentiment.meta, relevance: item.relevance, impact: item.impact, impactSource: item.impactSource, ruleImpact: item.ruleImpact, reason: item.sentiment.reason }}
-              />
-            )}
-          </div>
-        )}
-        {open && (
-          <ul className="mt-2.5 space-y-1.5 border-l-2 border-line-strong pl-3 text-[13px]">
-            {item.related.map((r) => (
-              <li key={r.id}>
-                <span className="text-faint">{r.source}, {fmtAgo(r.publishedAt)}: </span>
-                {r.url ? (
-                  <a href={r.url} target="_blank" rel="noopener noreferrer">
-                    {r.title}
-                  </a>
-                ) : (
-                  r.title
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      {/* FIX-MOBILESYM2: the score larger on every screen. */}
-      <div className="max-sm:hidden sm:col-start-4 sm:justify-self-end">
-        <ScoreBar score={item.sentiment ? item.sentiment.score : null} big />
-      </div>
-      {/* FIX-MOBILESYM2: on a phone the score's own column, at the top, larger. */}
-      <div className="col-start-2 row-start-1 self-start justify-self-end pt-0.5 sm:hidden">
-        <ScoreBar score={item.sentiment ? item.sentiment.score : null} width={64} big />
-      </div>
-    </li>
-  );
-}
 
 const CATEGORIES: { value: Cat; label: string }[] = [
   { value: '', label: 'Toate' },
@@ -141,13 +32,109 @@ const CATEGORIES: { value: Cat; label: string }[] = [
   // FD-MACRORULES: news about none of the categories (out of every score).
   { value: 'other', label: 'Altele' },
 ];
-const SENTIMENTS: { value: Sent; label: string; cls?: string }[] = [
-  { value: '', label: 'Oricare' },
-  { value: 'positive', label: 'Pozitive', cls: 'text-bull' },
+const SENTIMENTS: { value: Sent; label: string }[] = [
+  { value: '', label: 'Sentiment: oricare' },
+  { value: 'positive', label: 'Pozitive' },
   { value: 'neutral', label: 'Neutre' },
-  { value: 'negative', label: 'Negative', cls: 'text-bear' },
+  { value: 'negative', label: 'Negative' },
   { value: 'pending', label: 'În analiză' },
 ];
+const RANGES: { value: Range; label: string }[] = [
+  { value: '24h', label: '24 h' },
+  { value: 'today', label: 'Azi' },
+  { value: 'yesterday', label: 'Ieri' },
+  { value: '7d', label: '7 zile' },
+];
+
+/**
+ * FD-NEWSMAG §5: the list as it was last shown (its filters, where it was scrolled), so that coming back to it (the
+ * browser's Back, „← Știri” from a story) finds it as it was left; opened anew (the menu, a link), it starts afresh.
+ */
+const kept = { range: '24h' as Range, favorites: false, coins: [] as string[], category: '' as Cat, sentiment: '' as Sent, source: '', scrollY: 0 };
+
+/** The list's width as the mosaic's arrangement, measured before the first paint and on every resize. */
+function useMosaicLayout(): [RefObject<HTMLElement | null>, MosaicLayout] {
+  const ref = useRef<HTMLElement>(null);
+  const [layout, setLayout] = useState<MosaicLayout>(() => mosaicLayoutFor(typeof window === 'undefined' ? 1280 : window.innerWidth - 48));
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const apply = () => setLayout(mosaicLayoutFor(el.clientWidth));
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, layout];
+}
+
+/** FD-NEWSMAG §1: a day's heading: „Azi · joi, 4 decembrie”, „Ieri · …”, then only the date (shown in capitals). */
+function DayHeading({ ts, tz, first }: { ts: number; tz: string; first: boolean }) {
+  const key = dayKey(ts, tz);
+  const now = Date.now();
+  const word = key === dayKey(now, tz) ? 'Azi' : key === dayKey(now - DAY_MS, tz) ? 'Ieri' : null;
+  return (
+    <h2 className={clsx('mb-4 flex items-center gap-3.5 text-[12px] leading-4 font-semibold tracking-[0.12em] text-accent uppercase max-sm:mb-3 after:h-px after:flex-1 after:bg-line', first ? 'mt-6 max-sm:mt-5' : 'mt-8 max-sm:mt-6')}>
+      {word && <span>{word}</span>}
+      <span className={clsx('tracking-[0.06em]', word ? 'font-medium text-faint' : '')}>{fmtWeekday(ts, tz)}</span>
+    </h2>
+  );
+}
+
+/** The followed symbols' filter: the symbols to pick and „doar urmărite”. */
+function SymbolChoices({ favList, active, favorites, stockSet, onToggle, onFavorites }: { favList: string[]; active: string[]; favorites: boolean; stockSet: ReadonlySet<string>; onToggle: (c: string) => void; onFavorites: (v: boolean) => void }) {
+  return (
+    <div role="group" aria-label="Simbolurile urmărite" className="flex flex-wrap items-center gap-1.5">
+      {favList.map((c) => (
+        <button key={c} type="button" className="chip gap-1.5 pl-1.5" aria-pressed={active.includes(c)} onClick={() => onToggle(c)}>
+          <CoinLogo coin={c} size={16} badge={stockSet.has(c)} square={stockSet.has(c)} />
+          {plainSymbol(c)}
+        </button>
+      ))}
+      <label className="ml-1 inline-flex min-h-[30px] items-center gap-2 text-[12.5px] text-muted">
+        <input type="checkbox" checked={favorites} onChange={(e) => onFavorites(e.target.checked)} />
+        doar urmărite
+      </label>
+    </div>
+  );
+}
+
+/** FD-NEWSMAG §1: „Simboluri” as a menu on a wide screen: a panel under its button, closed by a click outside or Esc. */
+function SymbolsMenu({ count, favorites, children }: { count: number; favorites: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <div ref={box} className="relative">
+      <button
+        type="button"
+        className="inline-flex min-h-[38px] items-center gap-2 rounded-[10px] border border-line-strong bg-panel px-3 text-[13px] text-text transition-colors hover:border-accent hover:text-accent pointer-coarse:min-h-11"
+        aria-expanded={open}
+        aria-controls="news-symbols"
+        onClick={() => setOpen((o) => !o)}
+      >
+        Simboluri
+        {count > 0 ? <span className="text-accent">· {count}</span> : favorites ? <span className="text-accent">· urmărite</span> : null}
+        <ChevronDown size={14} className={clsx('text-faint transition-transform', open && 'rotate-180')} aria-hidden />
+      </button>
+      {open && (
+        <div id="news-symbols" className="absolute top-full right-0 z-30 mt-2 w-[340px] max-w-[calc(100vw-32px)] rounded-[14px] border border-line-strong bg-panel-2 p-3 shadow-[0_12px_32px_var(--color-shadow)]">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function NewsPageView() {
   const tz = useTz();
@@ -155,15 +142,25 @@ export default function NewsPageView() {
   const stockSet = useStockSet();
   const sources = useQuery({ queryKey: ['sources'], queryFn: () => api.get<SourceRow[]>('/api/sources'), staleTime: 5 * 60_000 });
   const [urlParams, setUrlParams] = useSearchParams();
+  const navigationType = useNavigationType();
   const urlQ = urlParams.get('q') ?? '';
-  const [range, setRange] = useState<Range>('24h');
-  const [favorites, setFavorites] = useState(false);
-  const [coins, setCoins] = useState<string[]>([]);
-  const [category, setCategory] = useState<Cat>('');
-  const [sentiment, setSentiment] = useState<Sent>('');
-  const [source, setSource] = useState('');
-  // FD-MOBILESYM §5, FIX-MOBILESYM2: the symbols' filter folded at every visit, on every screen.
-  const [symbolsOpen, setSymbolsOpen] = useState(false);
+  // Back to the list: as it was left; any other way in: afresh.
+  const [back] = useState(() => {
+    const pop = navigationType === 'POP';
+    if (!pop) Object.assign(kept, { range: '24h', favorites: false, coins: [], category: '', sentiment: '', source: '', scrollY: 0 });
+    return pop;
+  });
+  const [range, setRange] = useState<Range>(kept.range);
+  const [favorites, setFavorites] = useState(kept.favorites);
+  const [coins, setCoins] = useState<string[]>(kept.coins);
+  const [category, setCategory] = useState<Cat>(kept.category);
+  const [sentiment, setSentiment] = useState<Sent>(kept.sentiment);
+  const [source, setSource] = useState(kept.source);
+  useEffect(() => {
+    Object.assign(kept, { range, favorites, coins, category, sentiment, source });
+  }, [range, favorites, coins, category, sentiment, source]);
+  // FD-MOBILESYM: on a phone the rarer filters folded under „Filtre”, at every visit.
+  const [moreOpen, setMoreOpen] = useState(false);
   const [text, setText] = useState(urlQ);
   const [search, setSearch] = useState(urlQ);
   // ⌘K "Caută în știri" lands here with ?q=…, also while the page is already open.
@@ -203,12 +200,88 @@ export default function NewsPageView() {
     return out;
   }, [q.data]);
 
+  const [listRef, layout] = useMosaicLayout();
+  // Where the list is scrolled, kept while it is shown (a layout effect: a list hidden while the next page loads stops
+  // counting before the page shrinks); back to it, the place is restored once its stories are there.
+  useLayoutEffect(() => {
+    const onScroll = () => {
+      kept.scrollY = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  const restored = useRef(!back || kept.scrollY === 0);
+  useLayoutEffect(() => {
+    if (restored.current || items.length === 0) return;
+    restored.current = true;
+    window.scrollTo(0, kept.scrollY);
+  }, [items.length]);
+  // Each day its own mosaic (its rows never run into the next day), in the user's time zone.
+  const days = useMemo(() => {
+    const groups: { key: string; ts: number; items: NewsItemDto[] }[] = [];
+    for (const it of items) {
+      const key = dayKey(it.publishedAt, tz);
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) last.items.push(it);
+      else groups.push({ key, ts: it.publishedAt, items: [it] });
+    }
+    return groups.map((g) => ({ ...g, rows: composeMosaic(g.items, layout) }));
+  }, [items, tz, layout]);
+
   const toggleCoin = (c: string) => setCoins((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c]));
   const scope = q.data?.pages[0]?.stockScope;
   const stockNote = scope ? scope.indices.map((id) => FILTER_INDICES.find((f) => f.id === id)?.name ?? id).join(', ') : null;
+  const moreCount = (sentiment ? 1 : 0) + (source ? 1 : 0) + (activeCoins.length > 0 || onlyFavorites ? 1 : 0);
+
+  const symbols =
+    favList.length > 0 ? (
+      <SymbolChoices favList={favList} active={activeCoins} favorites={favorites} stockSet={stockSet} onToggle={toggleCoin} onFavorites={setFavorites} />
+    ) : null;
+  // Under its own label (a phone's „Filtre”) the first choice is only „Oricare”.
+  const sentimentSelect = (cls: string, labelled = false) => (
+    <select aria-label="Sentiment" value={sentiment} onChange={(e) => setSentiment(e.target.value as Sent)} className={clsx('text-[13px]', cls)}>
+      {SENTIMENTS.map((x) => (
+        <option key={x.value} value={x.value}>
+          {labelled && x.value === '' ? 'Oricare' : x.label}
+        </option>
+      ))}
+    </select>
+  );
+  const sourceSelect = (cls: string) => (
+    <select aria-label="Sursă" value={source} onChange={(e) => setSource(e.target.value)} className={clsx('text-[13px]', cls)}>
+      <option value="">Toate sursele</option>
+      {(sources.data ?? [])
+        .filter((s) => s.enabled)
+        .map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name}
+          </option>
+        ))}
+    </select>
+  );
+  const searchBox = (cls: string) => (
+    <form
+      className={clsx('flex min-h-[38px] items-center gap-2 rounded-[10px] border border-line-strong bg-ink px-3 focus-within:border-accent-dim pointer-coarse:min-h-11', cls)}
+      role="search"
+      onSubmit={(e) => {
+        e.preventDefault();
+        applySearch(text.trim());
+      }}
+    >
+      <Search size={14} aria-hidden className="shrink-0 text-faint" />
+      <input
+        aria-label="Caută în știri"
+        placeholder="Caută în titluri și rezumate"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => applySearch(text.trim())}
+        className="min-h-0 w-full min-w-0 rounded-none border-0 bg-transparent px-0 py-0 text-[13px] focus:border-0"
+      />
+    </form>
+  );
 
   return (
-    <div className="flex w-full flex-col gap-3.5">
+    <div className="flex w-full min-w-0 flex-col">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
         <h1 className="page-title">Știri</h1>
         <span className="inline-flex items-center gap-2 text-[12.5px] text-muted">
@@ -219,120 +292,110 @@ export default function NewsPageView() {
 
       {/* FD-INDEXNEWS §2: the stock news are limited to the indices picked in the settings. */}
       {stockNote && (
-        <p className="text-[12.5px] text-muted">
+        <p className="mt-2 text-[12.5px] text-muted">
           Acțiuni: doar companiile din {stockNote} (plus știrile generale de bursă și simbolurile urmărite). <Link to="/settings#stock-news">Schimbă în Setări</Link>
         </p>
       )}
-      {/* FD-MOBILESYM §5: on a phone every filter on its own row, the groups scrolling sideways, the symbols folded. */}
-      <div role="toolbar" aria-label="Filtre" className="panel flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-[14px] px-3 py-2.5 max-sm:flex-col max-sm:items-stretch">
-        <Seg
-          className="max-sm:row-fill"
-          label="Interval"
-          value={range}
-          onChange={setRange}
-          options={[
-            { value: '24h', label: '24 h' },
-            { value: 'today', label: 'Azi' },
-            { value: 'yesterday', label: 'Ieri' },
-            { value: '7d', label: '7 zile' },
-          ]}
-        />
-        <div role="group" aria-label="Categorie" className="flex flex-wrap gap-1 max-sm:row-fill">
+
+      {/* FD-NEWSMAG §1, wide screens: the categories as tabs underlined in gold, the filters beside them. */}
+      <div role="toolbar" aria-label="Filtre" className="mt-4 flex flex-wrap items-end gap-x-6 gap-y-2 border-b border-line max-sm:hidden">
+        <div role="group" aria-label="Categorie" className="flex h-11 items-stretch gap-6 overflow-x-auto [scrollbar-width:none]">
           {CATEGORIES.map((c) => (
-            <button key={c.value} type="button" className="chip-soft" aria-pressed={category === c.value} onClick={() => setCategory(c.value)}>
+            <button
+              key={c.value}
+              type="button"
+              aria-pressed={category === c.value}
+              onClick={() => setCategory(c.value)}
+              className={clsx(
+                '-mb-px flex shrink-0 items-center border-b-2 text-[14px] font-medium whitespace-nowrap transition-colors',
+                category === c.value ? 'border-accent text-text' : 'border-transparent text-muted hover:text-accent',
+              )}
+            >
               {c.label}
             </button>
           ))}
         </div>
-        <div role="group" aria-label="Sentiment" className="flex flex-wrap gap-1 max-sm:row-fill">
-          {SENTIMENTS.map((x) => (
-            <button key={x.value} type="button" className={clsx('chip-soft', sentiment !== x.value && x.cls)} aria-pressed={sentiment === x.value} onClick={() => setSentiment(x.value)}>
-              {x.label}
+        {/* From 1180 px beside the tabs; narrower, a row of its own under them, the search filling what is left. */}
+        <div className="flex flex-wrap items-center gap-2 pb-2 max-[1179px]:w-full min-[1180px]:ml-auto">
+          <Seg label="Interval" value={range} onChange={setRange} options={RANGES} />
+          {sentimentSelect('')}
+          {sourceSelect('max-w-[180px]')}
+          {symbols && (
+            <SymbolsMenu count={activeCoins.length} favorites={onlyFavorites}>
+              {symbols}
+            </SymbolsMenu>
+          )}
+          {searchBox('min-w-[200px] flex-1 min-[1180px]:w-[240px] min-[1180px]:flex-none')}
+        </div>
+      </div>
+
+      {/* FD-NEWSMAG §1 + FD-MOBILESYM, a phone: the categories on a row scrolling sideways, the interval and „Filtre”
+          (the rarer ones, folded), the search across the width. */}
+      <div className="mt-3 flex flex-col gap-2.5 sm:hidden">
+        <div role="group" aria-label="Categorie" className="row-fill gap-1.5">
+          {CATEGORIES.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              aria-pressed={category === c.value}
+              onClick={() => setCategory(c.value)}
+              className={clsx(
+                'flex min-h-9 items-center rounded-[10px] border px-3.5 text-[13.5px] transition-colors',
+                category === c.value ? 'border-accent bg-accent font-semibold text-on-accent' : 'border-line-strong bg-panel text-muted',
+              )}
+            >
+              {c.label}
             </button>
           ))}
         </div>
-        {/* The height of the interval switch beside it (FD-SELECTSAFARI), as every dropdown. */}
-        <select aria-label="Sursă" value={source} onChange={(e) => setSource(e.target.value)} className="max-w-[220px] text-[13px] max-sm:w-full max-sm:max-w-none">
-          <option value="">Toate sursele active</option>
-          {(sources.data ?? [])
-            .filter((s) => s.enabled)
-            .map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-        </select>
-        {favList.length > 0 && (
-          // FIX-MOBILESYM2: one card on every screen, its head and, opened, the symbols inside it (opened, it takes the
-          // filters' whole row).
-          <div className={clsx('rounded-[10px] border border-line-strong bg-panel-2', symbolsOpen ? 'w-full' : 'max-sm:w-full')}>
-            <button
-              type="button"
-              className="flex min-h-[36px] w-full items-center justify-between gap-3 px-3.5 text-[13px] font-semibold text-text pointer-coarse:min-h-11 max-sm:min-h-11"
-              aria-expanded={symbolsOpen}
-              aria-controls="news-symbols"
-              onClick={() => setSymbolsOpen((o) => !o)}
-            >
-              <span>
+        <div className="flex items-stretch gap-2">
+          <Seg className="row-fill min-w-0 flex-1" label="Interval" value={range} onChange={setRange} options={RANGES} />
+          <button
+            type="button"
+            className={clsx('btn shrink-0 gap-1.5 px-3', moreOpen && 'border-accent text-accent')}
+            aria-expanded={moreOpen}
+            aria-controls="news-more"
+            onClick={() => setMoreOpen((o) => !o)}
+          >
+            <SlidersHorizontal size={15} aria-hidden />
+            Filtre{moreCount > 0 && <span className="text-accent"> · {moreCount}</span>}
+          </button>
+        </div>
+        {moreOpen && (
+          <div id="news-more" className="panel flex flex-col gap-3 rounded-[14px] p-3">
+            <label className="flex flex-col gap-1.5 text-[12.5px] text-muted">
+              Sentiment
+              {sentimentSelect('w-full', true)}
+            </label>
+            <label className="flex flex-col gap-1.5 text-[12.5px] text-muted">
+              Sursa
+              {sourceSelect('w-full')}
+            </label>
+            {symbols && (
+              <div className="flex flex-col gap-1.5 text-[12.5px] text-muted">
                 Simboluri
-                {activeCoins.length > 0 ? <span className="font-normal text-accent"> · {activeCoins.length === 1 ? '1 ales' : `${activeCoins.length} alese`}</span> : favorites ? <span className="font-normal text-accent"> · doar urmărite</span> : null}
-              </span>
-              <ChevronDown size={16} className={clsx('shrink-0 transition-transform', symbolsOpen && 'rotate-180')} aria-hidden />
-            </button>
-            <div
-              id="news-symbols"
-              role="group"
-              aria-label="Simbolurile urmărite"
-              className={clsx('flex flex-wrap items-center gap-1.5 border-t border-line px-3 py-3', !symbolsOpen && 'hidden')}
-            >
-              {favList.map((c) => (
-                <button key={c} type="button" className="chip gap-1.5 pl-1.5" aria-pressed={activeCoins.includes(c)} onClick={() => toggleCoin(c)}>
-                  <CoinLogo coin={c} size={16} badge={stockSet.has(c)} square={stockSet.has(c)} />
-                  {plainSymbol(c)}
-                </button>
-              ))}
-              <label className="ml-1 inline-flex items-center gap-2 text-[12.5px] text-muted">
-                <input type="checkbox" checked={favorites} onChange={(e) => setFavorites(e.target.checked)} />
-                doar urmărite
-              </label>
-            </div>
+                {symbols}
+              </div>
+            )}
           </div>
         )}
-        <form
-          className="flex min-h-[38px] min-w-[220px] flex-1 items-center gap-2 rounded-[10px] border border-line-strong bg-ink px-3 focus-within:border-accent-dim pointer-coarse:min-h-11 max-sm:min-w-0 lg:max-w-[300px]"
-          role="search"
-          onSubmit={(e) => {
-            e.preventDefault();
-            applySearch(text.trim());
-          }}
-        >
-          <Search size={14} aria-hidden className="shrink-0 text-faint" />
-          <input
-            aria-label="Caută în știri"
-            placeholder="Caută în titluri și rezumate"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onBlur={() => applySearch(text.trim())}
-            className="min-h-0 w-full min-w-0 rounded-none border-0 bg-transparent px-0 py-0 text-[13px] focus:border-0"
-          />
-        </form>
+        {searchBox('w-full')}
       </div>
-      {favList.length > 0 && (onlyFavorites || activeCoins.length > 0) && (
-        <p className="text-[12.5px] text-faint">Filtrele schimbă doar lista. Sentimentul zilei se calculează mereu din toate știrile.</p>
-      )}
-      {favList.length === 0 && watchlist.data && <p className="text-[12.5px] text-faint">Adaugă monede, acțiuni sau indici favoriți din Setări ca să poți filtra știrile după ei.</p>}
 
-      <section className="panel overflow-hidden" aria-label="Lista de știri">
+      {favList.length > 0 && (onlyFavorites || activeCoins.length > 0) && <p className="mt-3 text-[12.5px] text-faint">Filtrele schimbă doar lista. Sentimentul zilei se calculează mereu din toate știrile.</p>}
+      {favList.length === 0 && watchlist.data && <p className="mt-3 text-[12.5px] text-faint">Adaugă monede, acțiuni sau indici favoriți din Setări ca să poți filtra știrile după ei.</p>}
+
+      <section ref={listRef} aria-label="Știrile" className="min-w-0">
         {!q.data && !q.isError ? (
-          <div className="px-5">
+          <div className="panel mt-5 px-5">
             <Loading />
           </div>
         ) : !q.data ? (
-          <div className="p-5">
+          <div className="panel mt-5 p-5">
             <ErrorNote error={q.error} onRetry={() => q.refetch()} />
           </div>
         ) : items.length === 0 ? (
-          <div className="px-5 py-2">
+          <div className="panel mt-5 px-5 py-2">
             <Empty>
               {onlyFavorites || activeCoins.length
                 ? `Nicio știre despre ${(activeCoins.length ? activeCoins : favList).map(plainSymbol).join(', ')} în intervalul ales.`
@@ -341,14 +404,15 @@ export default function NewsPageView() {
           </div>
         ) : (
           <>
-            <ul className="rows divide-y divide-line-soft">
-              {items.map((it) => (
-                <NewsRow key={it.clusterId} item={it} tz={tz} stocks={stockSet} />
-              ))}
-            </ul>
+            {days.map((d, i) => (
+              <section key={d.key} aria-label={fmtWeekday(d.ts, tz)}>
+                <DayHeading ts={d.ts} tz={tz} first={i === 0} />
+                <MosaicRows rows={d.rows} layout={layout} tz={tz} stocks={stockSet} />
+              </section>
+            ))}
             {q.hasNextPage && (
-              <div className="border-t border-line-soft px-5 py-3.5">
-                <button className="btn" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>
+              <div className="mt-7 flex justify-center">
+                <button className="btn max-sm:w-full" onClick={() => q.fetchNextPage()} disabled={q.isFetchingNextPage}>
                   {q.isFetchingNextPage ? 'Se încarcă…' : 'Încarcă mai multe'}
                 </button>
               </div>

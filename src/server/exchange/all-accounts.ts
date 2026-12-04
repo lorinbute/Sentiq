@@ -2,6 +2,7 @@
 // virtual ones only when the user includes them), in the user's order; the sums in USD; the period's results summed;
 // the trades of the period combined, each with its account. Pure: the routes read the accounts and the rates.
 import { isUsdQuote } from '../../shared/bot.ts';
+import { mergeDays } from './trade-days.ts';
 import { isPaperExchange } from '../../shared/providers.ts';
 import { isDemoEnv } from '../../shared/trading.ts';
 import type { Portfolio, TradeStats } from './accounts.ts';
@@ -193,7 +194,13 @@ const at = (r: TradeHistoryRow): number => r.closedAt ?? r.openedAt ?? 0;
  * The period's trades of all the accounts, the newest first, each with its account (its key made unique across them),
  * at most HISTORY_MAX_ROWS; the accounts' errors in one message (each on its line).
  */
-export function mergeAllHistory(parts: AllHistoryPart[], period: TradeHistory['period'], from: number, now: number): Omit<TradeHistory, 'rows'> & { rows: AllHistoryRow[] } {
+export function mergeAllHistory(
+  parts: AllHistoryPart[],
+  period: TradeHistory['period'],
+  from: number,
+  now: number,
+  sums: { tz: string; usd: (currency: string) => number | null },
+): Omit<TradeHistory, 'rows'> & { rows: AllHistoryRow[] } {
   const rows: AllHistoryRow[] = [];
   const errors: string[] = [];
   let truncated = false;
@@ -212,6 +219,11 @@ export function mergeAllHistory(parts: AllHistoryPart[], period: TradeHistory['p
     for (const r of h.rows) rows.push({ ...r, key: `${p.accountId}:${r.key}`, accountId: p.accountId });
   }
   rows.sort((a, b) => at(b) - at(a));
+  // FD-TRADEDAYS: each account's days (complete, in its currency) added up; an account not read is not in them.
+  const days = mergeDays(
+    parts.flatMap((p) => (p.history ? [{ days: p.history.days, open: p.history.open, currency: p.history.sumsCurrency }] : [])),
+    { tz: sums.tz, from, to: now, usd: sums.usd },
+  );
   return {
     period,
     from,
@@ -223,5 +235,8 @@ export function mergeAllHistory(parts: AllHistoryPart[], period: TradeHistory['p
     limited,
     asOf: null,
     fetchedAt: now,
+    days: days.days,
+    open: days.open,
+    sumsCurrency: days.currency,
   };
 }

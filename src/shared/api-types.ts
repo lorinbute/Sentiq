@@ -2,6 +2,7 @@
 export type { DaySentiment, HistoryPoint, TodayExplain } from '../server/sentiment/daily.ts';
 export type { Driver, IndexResult, MarketPart, ScoreWhy, SubIndex, Confidence } from '../server/sentiment/daily-index.ts';
 export type { NewsItemDto, NewsPage } from '../server/news/query.ts';
+export type { ArticleDto } from '../server/news/news-media.ts';
 export type { EconIndicator, EconomyView } from '../server/economy/service.ts';
 export type { StoredSummary, SummaryContent } from '../server/summary/service.ts';
 export type { SummaryChart } from '../server/summary/context.ts';
@@ -28,6 +29,7 @@ export type { ScanResult, ScanRow } from '../server/scanner/scanner.ts';
 export type { AccountView, Portfolio, BalanceRow, PositionRow, OrderRow, FillRow, TradeStats } from '../server/exchange/accounts.ts';
 export type { StatsPeriod } from '../server/exchange/trade-stats.ts';
 export type { HistoryMarket, TradeHistory, TradeHistoryRow } from '../server/exchange/trade-history.ts';
+export type { DaySums, TradeDay } from '../server/exchange/trade-days.ts';
 export type { AllHistoryRow, AllPortfolio } from '../server/exchange/all-accounts.ts';
 export type { SourceRow } from '../server/news/sources.ts';
 export type { JobStatus } from '../server/jobs/scheduler.ts';

@@ -6,7 +6,7 @@ import { clsx } from 'clsx';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { History } from 'lucide-react';
-import type { AccountView, AllHistoryRow, HistoryMarket, StatsPeriod, TradeHistory, TradeHistoryRow } from '../../shared/api-types.ts';
+import type { AccountView, AllHistoryRow, DaySums, HistoryMarket, StatsPeriod, TradeHistory, TradeHistoryRow } from '../../shared/api-types.ts';
 import { providerById } from '../../shared/providers.ts';
 import { tradeBreakdown } from '../../shared/trade-detail.ts';
 import { api, ApiError, qs } from '../api.ts';
@@ -19,6 +19,8 @@ import { CoinLogo } from './icons.tsx';
 import { ErrorNote, Loading, Panel, Warning } from './ui.tsx';
 import { Modal } from './Modal.tsx';
 import { ProviderLogo } from './ProviderLogo.tsx';
+import { DailyPnlPanel, DailyPnlPlaceholder, DayHead } from './TradeDays.tsx';
+import { dayGroups, showsChart, type RowGroup } from '../trade-days.ts';
 
 export const historyKey = (id: number, period: StatsPeriod) => ['portfolio-history', id, period] as const;
 export const historyUrl = (id: number, period: StatsPeriod, force = false) => `/api/portfolio/${id}/history${qs({ period, force: force ? '1' : undefined })}`;
@@ -36,6 +38,19 @@ export function marketText(r: Pick<TradeHistoryRow, 'market' | 'leverage'>): str
 }
 
 const PERIOD_RO: Record<StatsPeriod, string> = { today: 'ziua de azi', '7d': 'ultimele 7 zile', '30d': 'ultimele 30 de zile', '90d': 'ultimele 90 de zile' };
+/** FD-TRADEDAYS: the chart's total („Total pe 30 de zile”). */
+const PERIOD_TOTAL: Record<StatsPeriod, string> = { today: 'azi', '7d': 'pe 7 zile', '30d': 'pe 30 de zile', '90d': 'pe 90 de zile' };
+
+/**
+ * FD-TRADEDAYS §4: „Câștig zilnic” over the history, for a period of several days with a closed trade; its place kept
+ * while the history loads (`loading`).
+ */
+function DailyPnl({ h, loading, period, tz }: { h: Pick<TradeHistory, 'days' | 'sumsCurrency'> | undefined; loading: boolean; period: StatsPeriod; tz: string }) {
+  if (period === 'today') return null;
+  if (!h) return loading ? <DailyPnlPlaceholder periodLabel={PERIOD_TOTAL[period]} /> : null;
+  if (!showsChart(h.days)) return null;
+  return <DailyPnlPanel days={h.days} currency={h.sumsCurrency} periodLabel={PERIOD_TOTAL[period]} tz={tz} />;
+}
 
 /** A percent with the PnL's signs (+ and the minus sign, as `Pnl` writes the amount next to it). */
 const signedPct = (v: number): string => `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmtNum(Math.abs(v), 2, 2)}%`;
@@ -187,8 +202,42 @@ const opener = (r: TradeHistoryRow, onOpen?: (r: TradeHistoryRow) => void) =>
       }
     : {};
 
-export function HistoryTable({ rows, account, tz, accountOf, onOpen }: { rows: TradeHistoryRow[]; account?: Pick<AccountView, 'kind'>; tz: string; accountOf?: AccountOf; onOpen?: (r: TradeHistoryRow) => void }) {
+/**
+ * FD-TRADEDAYS: the history's sums by group (the server's days, and the open trades') and their currency; absent from a
+ * server from before (the rows then stay in one list).
+ */
+export interface HistoryDays {
+  sums: (group: string) => DaySums | undefined;
+  currency: string;
+}
+
+/** The groups' sums of a history (null: a server from before, without days). */
+export function historyDays(h: Pick<TradeHistory, 'days' | 'open' | 'sumsCurrency'>): HistoryDays | null {
+  if (!Array.isArray(h.days)) return null;
+  const byDay = new Map(h.days.map((d) => [d.day, d]));
+  return { sums: (g) => (g === 'open' ? (h.open ?? undefined) : byDay.get(g)), currency: h.sumsCurrency };
+}
+
+/** The rows by group (FD-TRADEDAYS §2), or one group of them all without the days. */
+const groupsOf = (rows: TradeHistoryRow[], days: HistoryDays | null | undefined, tz: string): RowGroup<TradeHistoryRow>[] => (days ? dayGroups(rows, tz) : [{ key: '', rows }]);
+
+export function HistoryTable({
+  rows,
+  account,
+  tz,
+  accountOf,
+  onOpen,
+  days,
+}: {
+  rows: TradeHistoryRow[];
+  account?: Pick<AccountView, 'kind'>;
+  tz: string;
+  accountOf?: AccountOf;
+  onOpen?: (r: TradeHistoryRow) => void;
+  days?: HistoryDays | null;
+}) {
   const isStock = (r: TradeHistoryRow) => (accountOf ? accountOf(r)?.kind : account?.kind) === 'stocks';
+  const cols = accountOf ? 12 : 11;
   return (
     <table className="table">
       <thead>
@@ -207,48 +256,62 @@ export function HistoryTable({ rows, account, tz, accountOf, onOpen }: { rows: T
           <th>Ieșit</th>
         </tr>
       </thead>
-      <tbody>
-        {rows.map((r) => {
-          const stocks = isStock(r);
-          const v = rowView(r, stocks);
-          return (
-            <tr key={r.key} {...opener(r, onOpen)}>
-              <td>
-                {v.symbol}
-                <div className="mt-0.5 max-w-[24ch] truncate text-[11.5px] text-faint" title={v.sourceTitle}>
-                  {v.source}
+      {groupsOf(rows, days, tz).map((g) => (
+        // FD-TRADEDAYS: a body per day (its stripes start again), its heading first.
+        <tbody key={g.key || 'all'}>
+          {days && (
+            <tr className="table-detail">
+              <th colSpan={cols} scope="rowgroup" className="border-t border-line-strong bg-panel-2 py-3 font-normal whitespace-normal">
+                {/* A table wider than the panel scrolls sideways: the heading stays in view, as wide as the panel
+                    (its wrapper is the width container), its sums wrapping under the day when they must. */}
+                <div className="sticky left-5 max-w-[calc(100cqw-2.5rem)]">
+                  <DayHead group={g.key} sums={days.sums(g.key)} currency={days.currency} tz={tz} />
                 </div>
-              </td>
-              {accountOf && (
-                <td className="text-[12.5px] whitespace-nowrap">
-                  <RowAccount account={accountOf(r)} />
-                </td>
-              )}
-              <td className="whitespace-nowrap text-muted" title={v.journal('leverage')}>
-                {marketText(r)}
-              </td>
-              <td className={v.sideTone}>{v.sideText}</td>
-              <td className="text-right">
-                <SizeOrAmount r={r} stocks={stocks} />
-              </td>
-              <td className="num text-right">{fmtPrice(r.entry, v.d)}</td>
-              <td className="num text-right">
-                <Level value={r.sl} digits={v.d} tone="text-bear" missing={v.unknown} title={v.journal('sl')} />
-              </td>
-              <td className="num text-right">
-                <Level value={r.tp} digits={v.d} tone="text-bull" missing={v.unknown} title={v.journal('tp')} />
-              </td>
-              <td className="text-right whitespace-nowrap">{v.exit}</td>
-              <td className="text-right whitespace-nowrap">
-                <Pnl value={r.pnl} currency={r.currency} />
-                {v.pnlNote}
-              </td>
-              <td className="num text-[12px] whitespace-nowrap text-muted">{r.openedAt ? fmtDateTime(r.openedAt, tz) : '—'}</td>
-              <td className="num text-[12px] whitespace-nowrap text-muted">{r.closedAt ? fmtDateTime(r.closedAt, tz) : '—'}</td>
+              </th>
             </tr>
-          );
-        })}
-      </tbody>
+          )}
+          {g.rows.map((r) => {
+            const stocks = isStock(r);
+            const v = rowView(r, stocks);
+            return (
+              <tr key={r.key} {...opener(r, onOpen)}>
+                <td>
+                  {v.symbol}
+                  <div className="mt-0.5 max-w-[24ch] truncate text-[11.5px] text-faint" title={v.sourceTitle}>
+                    {v.source}
+                  </div>
+                </td>
+                {accountOf && (
+                  <td className="text-[12.5px] whitespace-nowrap">
+                    <RowAccount account={accountOf(r)} />
+                  </td>
+                )}
+                <td className="whitespace-nowrap text-muted" title={v.journal('leverage')}>
+                  {marketText(r)}
+                </td>
+                <td className={v.sideTone}>{v.sideText}</td>
+                <td className="text-right">
+                  <SizeOrAmount r={r} stocks={stocks} />
+                </td>
+                <td className="num text-right">{fmtPrice(r.entry, v.d)}</td>
+                <td className="num text-right">
+                  <Level value={r.sl} digits={v.d} tone="text-bear" missing={v.unknown} title={v.journal('sl')} />
+                </td>
+                <td className="num text-right">
+                  <Level value={r.tp} digits={v.d} tone="text-bull" missing={v.unknown} title={v.journal('tp')} />
+                </td>
+                <td className="text-right whitespace-nowrap">{v.exit}</td>
+                <td className="text-right whitespace-nowrap">
+                  <Pnl value={r.pnl} currency={r.currency} />
+                  {v.pnlNote}
+                </td>
+                <td className="num text-[12px] whitespace-nowrap text-muted">{r.openedAt ? fmtDateTime(r.openedAt, tz) : '—'}</td>
+                <td className="num text-[12px] whitespace-nowrap text-muted">{r.closedAt ? fmtDateTime(r.closedAt, tz) : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      ))}
     </table>
   );
 }
@@ -267,66 +330,91 @@ function Cell({ label, children, end }: { label: string; children: React.ReactNo
  * On a phone (under 640 px), a card per trade instead of the table's eleven columns: the same values, none of them off
  * to the side.
  */
-export function HistoryCards({ rows, account, tz, accountOf, onOpen }: { rows: TradeHistoryRow[]; account?: Pick<AccountView, 'kind'>; tz: string; accountOf?: AccountOf; onOpen?: (r: TradeHistoryRow) => void }) {
+export function HistoryCards({
+  rows,
+  account,
+  tz,
+  accountOf,
+  onOpen,
+  days,
+}: {
+  rows: TradeHistoryRow[];
+  account?: Pick<AccountView, 'kind'>;
+  tz: string;
+  accountOf?: AccountOf;
+  onOpen?: (r: TradeHistoryRow) => void;
+  days?: HistoryDays | null;
+}) {
   return (
-    <ul className="rows border-t border-line">
-      {rows.map((r) => {
-        const stocks = (accountOf ? accountOf(r)?.kind : account?.kind) === 'stocks';
-        const v = rowView(r, stocks);
-        return (
-          <li key={r.key} {...opener(r, onOpen)} className={clsx('px-5 py-3', opener(r, onOpen).className)}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                {v.symbol}
-                <div className="mt-0.5 text-[12px]">
-                  <span className={v.sideTone}>{v.sideText}</span>
-                  <span className="text-muted" title={v.journal('leverage')}>
-                    {' '}
-                    · {marketText(r)}
-                  </span>
-                </div>
-                {/* FD-TRADESALL: the row's account under its line. */}
-                {accountOf && (
-                  <div className="mt-1 text-[12px]">
-                    <RowAccount account={accountOf(r)} />
+    // With the days, each heading draws its own lines.
+    <div className={clsx(!days && 'border-t border-line')}>
+      {groupsOf(rows, days, tz).map((g) => (
+        <section key={g.key || 'all'} aria-label={g.key === 'open' ? 'Deschise' : undefined}>
+          {/* FD-TRADEDAYS: the day's heading over its cards (outside the list: its stripes count only the trades). */}
+          {days && <DayHead group={g.key} sums={days.sums(g.key)} currency={days.currency} tz={tz} compact />}
+          <ul className="rows">
+            {g.rows.map((r) => {
+              const stocks = (accountOf ? accountOf(r)?.kind : account?.kind) === 'stocks';
+              const v = rowView(r, stocks);
+              return (
+                <li key={r.key} {...opener(r, onOpen)} className={clsx('px-5 py-3', opener(r, onOpen).className)}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      {v.symbol}
+                      <div className="mt-0.5 text-[12px]">
+                        <span className={v.sideTone}>{v.sideText}</span>
+                        <span className="text-muted" title={v.journal('leverage')}>
+                          {' '}
+                          · {marketText(r)}
+                        </span>
+                      </div>
+                      {/* FD-TRADESALL: the row's account under its line. */}
+                      {accountOf && (
+                        <div className="mt-1 text-[12px]">
+                          <RowAccount account={accountOf(r)} />
+                        </div>
+                      )}
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <Pnl value={r.pnl} currency={r.currency} />
+                      {v.pnlNote}
+                    </div>
                   </div>
-                )}
-              </div>
-              <div className="shrink-0 text-right">
-                <Pnl value={r.pnl} currency={r.currency} />
-                {v.pnlNote}
-              </div>
-            </div>
-            <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2">
-              <Cell label="Intrare">
-                <span className="num">{fmtPrice(r.entry, v.d)}</span>
-              </Cell>
-              <Cell label="Ieșire" end>{v.exit}</Cell>
-              <Cell label="SL">
-                <Level value={r.sl} digits={v.d} tone="num text-bear" missing={v.unknown} title={v.journal('sl')} />
-              </Cell>
-              <Cell label="TP" end>
-                <Level value={r.tp} digits={v.d} tone="num text-bull" missing={v.unknown} title={v.journal('tp')} />
-              </Cell>
-              <Cell label="Intrat">
-                <span className="num text-[12px] text-muted">{r.openedAt ? fmtDateTime(r.openedAt, tz) : '—'}</span>
-              </Cell>
-              <Cell label="Ieșit" end>
-                <span className="num text-[12px] text-muted">{r.closedAt ? fmtDateTime(r.closedAt, tz) : '—'}</span>
-              </Cell>
-              <Cell label={stocks ? 'Mărime' : 'Sumă'}>
-                <SizeOrAmount r={r} stocks={stocks} />
-              </Cell>
-              <Cell label="Făcută de" end>
-                <span className="block truncate text-muted" title={v.sourceTitle}>
-                  {v.source}
-                </span>
-              </Cell>
-            </dl>
-          </li>
-        );
-      })}
-    </ul>
+                  <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2">
+                    <Cell label="Intrare">
+                      <span className="num">{fmtPrice(r.entry, v.d)}</span>
+                    </Cell>
+                    <Cell label="Ieșire" end>
+                      {v.exit}
+                    </Cell>
+                    <Cell label="SL">
+                      <Level value={r.sl} digits={v.d} tone="num text-bear" missing={v.unknown} title={v.journal('sl')} />
+                    </Cell>
+                    <Cell label="TP" end>
+                      <Level value={r.tp} digits={v.d} tone="num text-bull" missing={v.unknown} title={v.journal('tp')} />
+                    </Cell>
+                    <Cell label="Intrat">
+                      <span className="num text-[12px] text-muted">{r.openedAt ? fmtDateTime(r.openedAt, tz) : '—'}</span>
+                    </Cell>
+                    <Cell label="Ieșit" end>
+                      <span className="num text-[12px] text-muted">{r.closedAt ? fmtDateTime(r.closedAt, tz) : '—'}</span>
+                    </Cell>
+                    <Cell label={stocks ? 'Mărime' : 'Sumă'}>
+                      <SizeOrAmount r={r} stocks={stocks} />
+                    </Cell>
+                    <Cell label="Făcută de" end>
+                      <span className="block truncate text-muted" title={v.sourceTitle}>
+                        {v.source}
+                      </span>
+                    </Cell>
+                  </dl>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
   );
 }
 
@@ -344,26 +432,29 @@ export function TradeHistoryPanel({ account, period }: { account: AccountView; p
   const h = q.data;
   const count = h ? <span className="text-[12.5px] text-faint">{tradesRo(h.rows.length)}</span> : null;
   return (
-    <Panel title="Istoric tranzacții" icon={History} actions={count} flush>
-      {!h ? (
-        q.isError ? (
-          q.error instanceof ApiError && q.error.status === 404 ? (
-            <div className="py-4 text-[13.5px] text-muted">Serverul Sentiq nu are încă istoricul tranzacțiilor.</div>
+    <>
+      <DailyPnl h={h} loading={q.isPending} period={period} tz={tz} />
+      <Panel title="Istoric tranzacții" icon={History} actions={count} flush>
+        {!h ? (
+          q.isError ? (
+            q.error instanceof ApiError && q.error.status === 404 ? (
+              <div className="py-4 text-[13.5px] text-muted">Serverul Sentiq nu are încă istoricul tranzacțiilor.</div>
+            ) : (
+              <div className="py-3">
+                <ErrorNote error={q.error} onRetry={() => q.refetch()} />
+              </div>
+            )
           ) : (
-            <div className="py-3">
-              <ErrorNote error={q.error} onRetry={() => q.refetch()} />
+            <div>
+              <Loading label="Se citește istoricul tranzacțiilor…" />
             </div>
           )
         ) : (
-          <div>
-            <Loading label="Se citește istoricul tranzacțiilor…" />
-          </div>
-        )
-      ) : (
-        // A new period or account starts again from the first rows.
-        <HistoryBody key={`${account.id}|${period}`} h={h} account={account} period={period} tz={tz} />
-      )}
-    </Panel>
+          // A new period or account starts again from the first rows.
+          <HistoryBody key={`${account.id}|${period}`} h={h} account={account} period={period} tz={tz} />
+        )}
+      </Panel>
+    </>
   );
 }
 
@@ -372,6 +463,7 @@ function HistoryBody({ h, account, period, tz }: { h: TradeHistory; account: Acc
   const [open, setOpen] = useState<TradeHistoryRow | null>(null);
   const notes = historyNotes(h, account);
   const more = h.rows.length - shown;
+  const days = historyDays(h);
   return (
     <>
       {notes.length > 0 && (
@@ -385,11 +477,11 @@ function HistoryBody({ h, account, period, tz }: { h: TradeHistory; account: Acc
         <div className="py-4 text-[14px] text-muted">Nicio tranzacție închisă în {PERIOD_RO[period]}.</div>
       ) : (
         <>
-          <div className="table-wrap hidden sm:block">
-            <HistoryTable rows={h.rows.slice(0, shown)} account={account} tz={tz} onOpen={setOpen} />
+          <div className="table-wrap @container hidden sm:block">
+            <HistoryTable rows={h.rows.slice(0, shown)} account={account} tz={tz} onOpen={setOpen} days={days} />
           </div>
           <div className="table-wrap sm:hidden">
-            <HistoryCards rows={h.rows.slice(0, shown)} account={account} tz={tz} onOpen={setOpen} />
+            <HistoryCards rows={h.rows.slice(0, shown)} account={account} tz={tz} onOpen={setOpen} days={days} />
           </div>
         </>
       )}
@@ -425,21 +517,24 @@ export function AllTradeHistoryPanel({ accounts, period }: { accounts: AccountVi
   const h = q.data;
   const count = h ? <span className="text-[12.5px] text-faint">{tradesRo(h.rows.length)}</span> : null;
   return (
-    <Panel title="Istoric tranzacții" icon={History} actions={count} flush>
-      {!h ? (
-        q.isError ? (
-          <div className="py-3">
-            <ErrorNote error={q.error} onRetry={() => q.refetch()} />
-          </div>
+    <>
+      <DailyPnl h={h} loading={q.isPending} period={period} tz={tz} />
+      <Panel title="Istoric tranzacții" icon={History} actions={count} flush>
+        {!h ? (
+          q.isError ? (
+            <div className="py-3">
+              <ErrorNote error={q.error} onRetry={() => q.refetch()} />
+            </div>
+          ) : (
+            <div>
+              <Loading label="Se citește istoricul tranzacțiilor…" />
+            </div>
+          )
         ) : (
-          <div>
-            <Loading label="Se citește istoricul tranzacțiilor…" />
-          </div>
-        )
-      ) : (
-        <AllHistoryBody key={period} h={h} accounts={accounts} period={period} tz={tz} />
-      )}
-    </Panel>
+          <AllHistoryBody key={period} h={h} accounts={accounts} period={period} tz={tz} />
+        )}
+      </Panel>
+    </>
   );
 }
 
@@ -449,6 +544,7 @@ function AllHistoryBody({ h, accounts, period, tz }: { h: Omit<TradeHistory, 'ro
   const accountOf: AccountOf = (r) => byId.get((r as AllHistoryRow).accountId);
   const more = h.rows.length - shown;
   const [open, setOpen] = useState<TradeHistoryRow | null>(null);
+  const days = historyDays(h);
   return (
     <>
       {h.error && (
@@ -465,11 +561,11 @@ function AllHistoryBody({ h, accounts, period, tz }: { h: Omit<TradeHistory, 'ro
         <div className="py-4 text-[14px] text-muted">Nicio tranzacție închisă în {PERIOD_RO[period]}.</div>
       ) : (
         <>
-          <div className="table-wrap hidden sm:block">
-            <HistoryTable rows={h.rows.slice(0, shown)} tz={tz} accountOf={accountOf} onOpen={setOpen} />
+          <div className="table-wrap @container hidden sm:block">
+            <HistoryTable rows={h.rows.slice(0, shown)} tz={tz} accountOf={accountOf} onOpen={setOpen} days={days} />
           </div>
           <div className="table-wrap sm:hidden">
-            <HistoryCards rows={h.rows.slice(0, shown)} tz={tz} accountOf={accountOf} onOpen={setOpen} />
+            <HistoryCards rows={h.rows.slice(0, shown)} tz={tz} accountOf={accountOf} onOpen={setOpen} days={days} />
           </div>
         </>
       )}

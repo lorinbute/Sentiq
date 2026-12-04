@@ -9965,4 +9965,382 @@ Suita completă: 120 de fișiere, 1.226 de teste, toate trec; <code>tsc</code> c
 <li>Recunoașterea forex: și codurile de monedă înlocuite (o pereche veche nu e o acțiune pe Paper).</li>
 <li>Hook-ul de setări din AddSymbol era chemat după un <code>&amp;&amp;</code>: acum necondiționat.</li>
 </ul>
+<h2 id="runda-361">Runda 361 — FD-TVLAYOUT (site), suita completă după publicare (3 dec 2026)</h2>
+<ul>
+<li>Suita completă, cu testele pe baza de test, rulată în fundal după cele două deploy-uri: 1647 din 1649 au trecut.</li>
+<li>Cele două eșecuri aveau aceeași cauză: răspunsul listelor are acum câmpul <code>sections</code> (gol când lista n-are secțiuni), iar trei comparații exacte din <code>server.test.ts</code> și <code>watchlists.test.ts</code> cereau forma veche. Testele au fost aduse la forma nouă; serverul nu s-a schimbat.</li>
+<li>Cele două fișiere, rulate din nou pe baza de test: 78 din 78.</li>
+</ul>
+<h2 id="runda-362">Runda 362 — FIX-DRAWBAR: bara desenului ales (3 dec 2026)</h2>
+<ul>
+<li>Utilizatorul: „culorile nu sunt afișate ok. sunt toate comprimate în același loc și nu pot selecta culori individuale”; apoi: „nici căsuța cu dropdown pentru grosime nu permite afișarea textului întreg”.</li>
+<li>Cauza culorilor: lista stă în cadrul butonului culorii (28 px, poziționare relativă); grila cu 6 coloane flexibile (<code>grid-cols-6</code>, adică <code>minmax(0, 1fr)</code>) se strângea la lățimea lui, iar pătratele de 20 px se suprapuneau. Acum: coloane fixe de 20 px și lățimea conținutului (<code>w-max grid-cols-[repeat(6,20px)]</code>). Aceeași componentă servește și umplerea elipsei.</li>
+<li>Cauza grosimii: stilul global al căsuțelor de selecție (12 px la stânga, 32 px la dreapta pentru săgeată, înălțime minimă 38 px) lăsa 18 px pentru text într-o căsuță de 62 px. Acum căsuțele grosimii și mărimii textului au 68 px, umplutură 8 / 24 px, săgeata mutată pe măsură și înălțimea barei (28 px): 34 px pentru text, cel mai lung („40 px”, la Highlight) are circa 25.</li>
+<li>Verificat în Chrome, pe o schemă de test cu codul nou (construit în scratchpad, nu în <code>dist/</code>): o trend line desenată și aleasă; cele 12 culori în grilă 6 × 2, la 24 px una de alta; o culoare aleasă schimbă linia (salvată <code>#F23645</code>); „2 px” întreg; nicio eroare în consolă. Tipurile verificate (<code>tsc</code>), fără erori. Schema de test ștearsă la oprire.</li>
+</ul>
+<h2 id="runda-363">Runda 363 — FIX-WATCHLAST: prețul actual în lista de urmărire (3 dec 2026)</h2>
+<ul>
+<li>Utilizatorul: „prețul din lista de urmărire să fie cel actual. actual înseamnă că ține cont de premarket sau post market … nu înțeleg de ce ai luat această decizie”.</li>
+<li>Cauza: în FD-TVLAYOUT §4 am copiat felul în care TradingView arată o acțiune în afara ședinței: la Ultimul / Var / Var% închiderea ședinței, iar mișcarea de după, în coloana Ext (pe iOS, pe rândul al doilea). A fost alegerea mea, nu o cerere. Înainte, lista arăta deja prețul actual (FD-EXTHOURS).</li>
+<li>Întrebat „față de ce Var / Var%?”, utilizatorul a ales „față de închidere”. Ultimul / Var / Var% sunt din nou <code>last / change / changePct</code> ale cotației: prețul actual și mișcarea lui față de închiderea ședinței. Coloana Ext dispare (site), la fel rândul „After-hours ±x%” (iOS: foaia Simboluri și panoul iPad). Câmpurile <code>regular</code> / <code>ext</code> din cotație și testul lor au fost scoase (nu le mai folosea nimic). Pragul pentru „/USDT” a revenit la 340 px, ca înainte de coloana Ext. Punctul de stare rămâne.</li>
+<li>Verificat: tipurile (<code>tsc</code>) fără erori; <code>ext-hours.test.ts</code> pe baza de test: 26 din 26; aplicația iOS compilează.</li>
+</ul>
+<h2 id="runda-364">Runda 364 — FIX-LAYOUTKEEP: aranjarea ține minte graficele (3 dec 2026)</h2>
+<ul>
+<li>Utilizatorul: „fiecare layout change trebuie să țină minte ce simboluri s-au folosit ultima dată … stau să îmi construiesc lista de simboluri de fiecare dată când schimb layoutul?”.</li>
+<li>Cauza: <code>resizeCells</code> tăia lista la numărul de locuri, iar locurile noi copiau graficul activ (FD-TVLAYOUT §2, regula mea). Acum <code>cells</code> păstrează toate graficele, cel mult 9 (pe telefon 4, cât permitea deja schema). Aranjarea le arată pe primele, iar doar locurile fără grafic copiază activul. Conturul graficului activ ține de numărul de locuri al aranjării, nu de lungimea listei. Sincronizarea simbolului sau a intervalului schimbă și graficele ascunse.</li>
+<li>Teste: <code>layouts.test.ts</code> și <code>layout-cells.test.ts</code>, inclusiv 4 → 2 → 4 și sincronizarea; 17 din 17. <code>tsc</code> fără erori.</li>
+</ul>
+<h2 id="runda-365">Runda 365 — FIX-FSCONFIRM: întrebarea de la „Șterge linia” pe ecran complet (3 dec 2026)</h2>
+<ul>
+<li>Utilizatorul: „in full screen (butonul de expand) dialogurile care apar la stergerea unei linii nu apar. si blocheaza interfata.”</li>
+<li>Cauza: „Șterge linia” întreba cu <code>window.confirm</code>. Pe ecran complet, Safari pune dialogul pe fereastra din spate, iar pagina rămâne blocată în așteptarea lui. În ecranul graficelor era singurul dialog al browserului (căutat în tot <code>src/web</code>): ordinele, setările, căutarea și culorile erau deja ferestre ale site-ului.</li>
+<li>Reparat: întrebarea e un <code>Modal</code> al site-ului, montat în <code>overlayRoot()</code>. Același text, „Șterge linia” / „Renunță”.</li>
+<li>Găsit la review: Esc în fereastră închidea și panoul liniei (ascultătorul panoului rula primul). Panoul ignoră acum Esc cât e deschisă o fereastră <code>aria-modal</code>. Am verificat și restul: evenimentele care urcă din fereastră spre celula graficului (doar activarea aceleiași celule), linia ștearsă în altă parte cât fereastra e deschisă (panoul se închide, iar fereastra odată cu el), ieșirea din ecran complet cu Esc (fereastra rămâne, pe pagină) și scurtăturile graficului (oprite de <code>modalOpen()</code>).</li>
+<li>Verificat în Chrome headless pe schema de test: pe ecran complet (nativ simulat și cel care acoperă fereastra) și pe pagină, fereastra se vede deasupra; Esc, „Renunță” și „Șterge linia” fac ce trebuie; pe telefon, 390 px fără depășire și butoane egale. În Safari pe ecran complet nu am putut verifica (automatizarea Safari cere permisiunea ta). Testele site-ului: 411 din 411. <code>tsc</code> fără erori.</li>
+</ul>
+<h2 id="runda-366">Runda 366 — FIX-VWAPSIDES: [DE] VWAP fără semnale (3 dec 2026)</h2>
+<ul>
+<li>Utilizatorul: „in [de] vwap nu pot debifa ambele semnale de long si short … de ce?” Cauza: regula „cel puțin unul” am copiat-o de la Slingshot, unde vine din Pine; [DE] VWAP nu are un original. Am propus să o scot, iar utilizatorul a răspuns „da”.</li>
+<li>Scoasă din schemă (site, server, iOS) și din formular (<code>lockedWhen</code>). <code>ChartCore.js</code> din iOS a fost reconstruit. Textul rămas în el („Cel puțin unul …”) e al lui Slingshot.</li>
+<li>Am verificat ce depinde de bife: desenul (filtrul pe parte exista deja), scannerul „Azi” / Semnale (rândurile rămân, cu <code>last: null</code>) și botul VWAP (doar <code>bandMult</code>, deci neatins). Slingshot rămâne cu regula lui.</li>
+<li>Teste: indicatorii și graficul, 277 din 277. <code>tsc</code> fără erori. În Chrome, pe schema de test: debifat, salvat, citit înapoi <code>false / false</code>.</li>
+</ul>
+<h2 id="runda-367">Runda 367 — FD-NEWSMAG: tot (server, mozaicul comun, site, iOS) (4 dec 2026)</h2>
+<ul>
+<li>Am citit toată funcția. Server: coloanele noi, imaginea din flux și din pagină, jobul <code>news.images</code>, <code>publicUrl</code> / <code>publicLookup</code>, <code>publicBytes</code>, ruta imaginii, cititorul de articole și ruta lui, o știre după id. Mozaicul din <code>src/shared</code>. Site: lista, casetele, ecranul știrii. iOS: <code>NewsMosaic</code>, <code>NewsFeed</code>, <code>NewsView</code>, <code>NewsTiles</code>, <code>NewsImageCache</code>, <code>NewsStoryView</code>, plus modelele, <code>APIClient.raw</code>, <code>NewsTopic.plain</code> și <code>Fmt.weekday</code>.</li>
+<li>Găsit și reparat (iOS, regula 0): la deschidere, <code>NewsFeed.init</code> își așeza pe firul principal pagina ținută de data trecută, cu tot cu mozaic. Asta se întâmpla de fiecare dată când se construia ecranul, pentru că valoarea inițială a lui <code>@State</code> se evaluează la fiecare construire. Acum pagina se așază în afara firului principal, la primul <code>setMosaic</code>, iar până atunci lista arată scheletul (<code>laidOut</code> e opțional). O interogare nouă invalidează și o reașezare în curs (<code>stamp</code>).</li>
+<li>Găsit și reparat (iOS): o imagine deja în cache apărea abia după primul cadru, fiindcă era pusă din <code>.task</code>. Un rând derulat înapoi clipea pe fond gol. Acum imaginea se citește din <code>NSCache</code> direct în <code>body</code>.</li>
+<li>Găsit și reparat (iOS, măsurat cu <code>sample</code>): la deschiderea filei, firul principal aștepta 55–64 ms în commit-ul CoreAnimation (<code>_SwiftUIProxyImage finish</code> → <code>_dispatch_group_wait</code>), cât se converteau imaginile. Acum le pregătesc la decodare, în afara firului principal (<code>byPreparingForDisplay()</code>). Blocajele la deschiderea filei: înainte 72 + 91 ms, acum unul singur de 71 ms (Debug, pe simulator). Restul vine din <code>PadPages</code>, care creează pagina (exista și înainte), și din cererile de accesibilitate ale uneltei de test.</li>
+<li>Găsit și reparat (iOS, măsurat pe capturi): spațiul dintre paragrafele articolului era 30 pt în loc de 14 (pe ecranul lat, 36 în loc de 16). <code>.padding(.top)</code> pus pe <code>ForEach</code> se aplica fiecărui paragraf. Acum marginea de sus și cele laterale se dau în <code>articleBlocks</code>, iar marginea de sus doar primului bloc. Măsurat după reparație: 14 pt.</li>
+<li>Găsit și reparat (iOS): <code>NewsMosaic.Row.id</code> lipea șirurile la fiecare citire; în <code>sample</code>, la derulare, apărea pe firul principal. Acum e calculat o dată, odată cu mozaicul, în afara firului principal.</li>
+<li>Găsit și reparat (server): adresa NAT64 scrisă hexazecimal (<code>64:ff9b::7f00:1</code>, adică 127.0.0.1) trecea drept publică; forma cu puncte era prinsă. Acum ultimele 32 de biți se citesc ca IPv4 și după <code>::ffff:</code>, <code>::</code> și <code>64:ff9b::</code>. Am adăugat cazurile în test, inclusiv <code>64:ff9b::808:808</code>, care rămâne public. Un comentariu din <code>news-image.ts</code> trimitea la un fișier care nu există (<code>news-images.ts</code>).</li>
+<li>Verificat fără probleme:
+<ul>
+<li>fiecare salt al unui redirect e verificat la conectare: IP literal, port și <code>lookup</code> pe nume;</li>
+<li>tipul imaginii se ia după primii octeți (fără SVG), iar 4xx sau o imagine care nu e imagine șterge <code>image_url</code>;</li>
+<li>imaginea luată din grup e servită pe id-ul știrii care o are;</li>
+<li><code>fresh=1</code> nu recitește un text întreg, iar o citire în curs e folosită de toți cei care o cer;</li>
+<li>pe site: întoarcerea în listă (POP) și „Înapoi”, condiția lui „Analizează”, cheile blocurilor de listă din articol.</li>
+</ul></li>
+<li>Verificat vizual:
+<ul>
+<li>iPad, pe schema de test: aranjamentul lat al știrii, prin <code>-audit.storyWide</code>, fiindcă simulatorul nu se poate roti fără o acțiune a ta (<code>requestGeometryUpdate</code> e refuzat);</li>
+<li>finalul știrii, cu nota sursei, butonul și simbolurile, și mozaicul după reparații;</li>
+<li>site: „Oricare” în panoul „Filtre” pe telefon (390 px, fără depășire) și punctele „în analiză” pe tema deschisă.</li>
+</ul></li>
+<li>Teste: <code>tsc</code> fără erori; știrile 50 din 50; FD-NEWSMAG pe server 16 din 16; iOS 297 din 297, inclusiv cele 13 ale mozaicului.</li>
+</ul>
+<h2 id="runda-368">Runda 368 — FD-NEWSMAG: reparațiile din runda 367 (4 dec 2026)</h2>
+<ul>
+<li>Am recitit ce am schimbat:
+<ul>
+<li>reașezarea față de <code>refresh</code>, <code>loadMore</code> și <code>sync</code>: un rezultat vechi e aruncat după <code>stamp</code>;</li>
+<li><code>.task(id:)</code> pornit din nou la reapariție: <code>relayout</code> iese imediat când rândurile sunt deja pentru aranjarea curentă;</li>
+<li>imaginea din primul cadru apare fără tranziție, iar cea sosită mai târziu cu fade;</li>
+<li>imaginile pregătite au culorile corecte (captură);</li>
+<li>scheletul și nota articolului primesc marginile o singură dată.</li>
+</ul></li>
+<li>Zero probleme noi. TD-NEWSMAG §9 descrie acum și pornirea din pagina ținută și pregătirea imaginilor.</li>
+<li>Găsite pe drum, neschimbate (le întreb):
+<ul>
+<li>pe iOS, „Trimite la analiză” apare când scorarea cu AI e pornită, chiar fără cheia furnizorului; site-ul cere și cheia. Așa era deja (FD-AIONE);</li>
+<li>în coloana din dreapta a primului rând, caseta scurtă își taie titlul la 3 rânduri, deși sub ea rămâne loc. Site-ul are aceeași regulă (titlu de 3 rânduri, coloanele împart spațiul rămas), deci iOS face ce face site-ul.</li>
+</ul></li>
+</ul>
+<h2 id="runda-369">Runda 369 — FD-NEWSMAG, corectura: așezarea site-urilor de știri și coperta (4 dec 2026)</h2>
+<ul>
+<li>Cerut: știrile fără poză apăreau ca rânduri goale; o știre doar cu titlu lua caseta mare; mozaicul era „prea random”. Refăcute: <code>composeMosaic</code> / <code>NewsMosaic.compose</code> (principala, cele mai noi lângă ea, grila de carduri), coperta comună (<code>news-cover.ts</code>, <code>NewsCover.tsx</code>, <code>NewsCover.swift</code>), casetele de pe site și din iOS, testele, FD §1 și §1.1, TD §7–§9.</li>
+<li>Găsite și reparate în rundă:
+<ul>
+<li>pe iPad (700–1099 px, coloana de lângă principală are ~240 px), o listă de titluri cu miniatură și scor lăsa titlului ~70 px. Acum, lângă principală stau 2 carduri, iar lista rămâne doar pe ecranul lat;</li>
+<li>pe telefon, scorul din dreapta îngusta titlul rândului: scorul trece la capătul rândului de metadate, iar titlul ia toată lățimea;</li>
+<li>pe copertele fără simbol, textul mare din fundal repeta categoria peste eticheta ei: textul mare rămâne doar ca simbol, doar la știrea principală;</li>
+<li>pe cardurile înguste ale iPad-ului (233 pt), insigna scorului atingea iconița copertei: la card, iconița și categoria stau acum în colțul stânga jos, centrate pe verticală una cu alta;</li>
+<li>pe telefon, simbolul din fundal al principalei trecea pe sub iconiță: mărimea lui e acum cel mult 45% din înălțimea copertei (<code>cqh</code> pe site, <code>Canvas</code> în iOS);</li>
+<li>cât se încărca o imagine, locul ei rămânea gol (ce a văzut utilizatorul „de 2 minute”): coperta stă acum sub imagine pe site, iar în iOS coperta și imaginea trec una în alta, fără ca coperta să mai fie desenată sub o imagine afișată;</li>
+<li>un <code>prettier</code> rulat fără opțiuni a pus ghilimele duble în cele 6 fișiere noi; reformatate cu stilul proiectului (<code>--print-width 200 --single-quote</code>);</li>
+<li>un import circular <code>NewsCover.tsx</code> ↔ <code>NewsTiles.tsx</code> (pentru <code>CAT_LABEL</code>): eticheta stă acum în <code>NewsCover.tsx</code> și e reexportată;</li>
+<li>id-ul gradientului din SVG era construit din id-ul știrii; acum vine din <code>useId</code>;</li>
+<li>documentele: două fraze spuneau că o știre fără imagine devine „casetă text”, iar FD §1.1 promitea copertă și pe pagina unei știri fără imagine (pagina nu se schimbă). Corectate.</li>
+</ul></li>
+<li>Verificat vizual pe schema de test (491 de știri, 147 cu imagine):
+<ul>
+<li>site la 1440 / 900 / 390 px: fără depășire, fără erori în consolă, toate cele 49 de casete au copertă sau imagine; și tema deschisă;</li>
+<li>iPad 7DC53031: deschiderea, grila și coperta cardurilor; lista de telefon prin noul <code>-audit.newsPhone</code>.</li>
+</ul></li>
+<li>Teste: <code>tsc</code> fără erori; cod comun și site 605 din 605 (92 de fișiere, inclusiv așezarea 8 și coperta 4); iOS 297 din 297, inclusiv cele 13 ale așezării și copertei, cu numerele copertei identice cu ale site-ului. Suita mare pornită după deploy-ul 356a8af0: 1676 din 1676.</li>
+</ul>
+<h2 id="runda-370">Runda 370 — FD-NEWSMAG, corectura: reparațiile din runda 369 (4 dec 2026)</h2>
+<ul>
+<li>Am recitit ce am schimbat:
+<ul>
+<li><code>Picture</code> (site): <code>loaded</code> și <code>failed</code> sunt legate de adresa imaginii, deci o altă imagine pornește de la zero; <code>onLoad</code> funcționează și pentru o imagine din cache (React ascultă pe element înainte de <code>src</code>);</li>
+<li>deschiderea pe <code>wide</code> / <code>mid</code> cere mai mult de 5 / 2 știri, altfel ziua e grila; ultimul rând scurt păstrează <code>grid</code>-ul, deci cardurile nu se întind;</li>
+<li><code>Row.listed</code> dă 4 pt doar între rânduri de listă, iar după principală rămâne golul mozaicului;</li>
+<li>rândul de titlu din iOS are o singură înălțime (106 pt) și încape: 3 rânduri de titlu la 15 pt, plus metadatele cu scorul;</li>
+<li>tema iconiței copertei vine din <code>TopicCache</code> (o dată pe știre), iar curbele sunt 99 de puncte.</li>
+</ul></li>
+<li>Zero probleme noi.</li>
+<li>Găsit pe drum, neschimbat (întrebat deja în runda 368): pe iOS, „Trimite la analiză” apare fără cheia furnizorului; site-ul o cere. A doua întrebare din runda 368 (titlul casetei scurte) nu mai e valabilă: caseta scurtă nu mai există.</li>
+</ul>
+<h2 id="runda-371">Runda 371 — FD-TRADEDAYS: istoricul pe zile, graficul „Câștig zilnic” (server, site, iOS) (4 dec 2026)</h2>
+<ul>
+<li>Am recitit tot scope-ul: <code>trade-days.ts</code> (zilele, moneda sumelor, <code>usedOf</code>, <code>mergeDays</code>), ruta „Toate” și <code>mergeAllHistory</code>, <code>TradeDays.tsx</code>, <code>TradeHistory.tsx</code>, <code>src/web/trade-days.ts</code>, modelele și vederile iOS, FD și TD.</li>
+<li>Am verificat: tipurile, formatarea, 106 fișiere de test pe site și server (823 de teste), 304 teste iOS; în browser la 1440, 900 și 390 (un cont și „Toate”); pe iPad, portret și orizontal; pe iPhone prin <code>-audit.tradesPhone</code>.</li>
+<li>Probleme găsite și reparate:
+<ul>
+<li><strong>Site, antetul zilei în tabel:</strong> era <code>scope="colgroup"</code>, dar antetul descrie rândurile din <code>&lt;tbody&gt;</code>-ul zilei. Acum e <code>scope="rowgroup"</code>.</li>
+<li><strong>Site, caseta graficului:</strong> avea <code>aria-live</code> și apărea odată cu textul, deci un cititor de ecran nu o anunța, iar la mouse ar fi vorbit la fiecare mișcare. Acum caseta e <code>aria-hidden</code>, iar o regiune <code>aria-live</code> ascunsă, mereu prezentă, spune ziua aleasă din taste (verificat: End, ←, Home, Esc; la mouse tace).</li>
+<li><strong>iOS, totalul din card:</strong> la un text foarte mare și o sumă mare nu avea loc. Acum se micșorează până la 70%; celelalte statistici își păstrează lățimea.</li>
+<li><strong>FD §2:</strong> lipsea mențiunea că antetul unei zile are sumele întregii zile, chiar dacă „Arată încă” nu a afișat încă toate rândurile ei. Am adăugat-o.</li>
+</ul></li>
+<li>Verificat și în tema deschisă: graficul, caseta și antetele se citesc.</li>
+</ul>
+<h2 id="runda-372">Runda 372 — FD-TRADEDAYS: încărcarea (4 dec 2026)</h2>
+<ul>
+<li>Problemă găsită: cât se citea istoricul, graficul nu avea loc rezervat, deci lista cobora când venea (regula „spațiul rezervat”). Pe site, la schimbarea perioadei, panoul dispărea și apărea din nou.</li>
+<li>Reparat:
+<ul>
+<li><strong>Site:</strong> <code>DailyPnlPlaceholder</code> ține locul panoului, cu titlul, etichetele statisticilor și aceeași înălțime (în afară de „Azi”). Măsurat cu răspunsul ținut pe loc: istoricul începe la același pixel înainte și după răspuns, la 1440 și la 390 (1 px de diferență la rândul de statistici, din amestecul de fonturi de 16 și 12 px, reparat).</li>
+<li><strong>iOS:</strong> <code>DailyPnlCardSkeleton</code> și <code>DayHeaderSkeleton</code> în scheletul de încărcare. Verificat cu <code>-audit.delay 8</code> pe iPad și în aspectul de telefon: cardul, antetul zilei și primul rând sunt pe aceleași linii înainte și după date.</li>
+</ul></li>
+<li>FD §5 și TD §2–§4 actualizate (și detaliile finale iOS: <code>RectangleMark</code>, stratul de tap, elementul VoiceOver, antetele iPad pe unul sau două rânduri, <code>.id(h.fetchedAt)</code>).</li>
+</ul>
+<h2 id="runda-373">Runda 373 — FD-TRADEDAYS: reparațiile din rundele 371–372 (4 dec 2026)</h2>
+<ul>
+<li>Am recitit ce am schimbat și calculul de bază:
+<ul>
+<li>locul rezervat de pe site apare doar cât se citește (<code>isPending</code>); la o eroare sau la un server de dinainte nu rămâne;</li>
+<li>scheletele iOS au aceleași înălțimi ca vederile (aceleași fonturi, spații și <code>DayStat</code> / <code>DayCaption</code> comune);</li>
+<li>pe iPad, antetul-schelet alege unul sau două rânduri după aceeași lățime de 1000 pt ca antetul real;</li>
+<li>pe server, cursurile pentru USD au cheile cu majuscule, iar <code>rateInto</code> le caută tot cu majuscule; un cont fără curs își numără tranzacțiile, fără sume.</li>
+</ul></li>
+<li>Teste: 23/23 pe fișierele atinse, tipurile curate, 304 teste iOS.</li>
+<li>Zero probleme noi.</li>
+<li>Găsite pe drum, neschimbate (le întreb):
+<ul>
+<li>pe iOS, suma unui rând e <code>|cantitate × intrare| / levier</code> (sau marja), iar pe site e marja (FIX-HISTAMOUNT); antetele zilei folosesc regula de pe server, deci pe iOS suma rândurilor poate să nu dea exact „Folosit”;</li>
+<li>pe iPhone, la „Toate”, rândurile-schelet sunt mai joase decât rândurile reale (care au și linia contului), deci lista se lungește puțin când vin datele.</li>
+</ul></li>
+</ul>
+<h2 id="runda-374">Runda 374 — FD-CHARTOWN: implementarea întreagă (4 dec 2026)</h2>
+<ul>
+<li>Am recitit tot ce s-a schimbat:
+<ul>
+<li>comun: <code>chart-own.ts</code>, <code>layouts.ts</code> (<code>own</code> în celulă, intervalul oprit implicit, salvarea la citire), <code>settings.ts</code>;</li>
+<li>server: <code>USER_KEYS</code>, migrarea 23;</li>
+<li>site: <code>layout-cells.ts</code>, <code>ChartScreen.tsx</code> (<code>update</code> / <code>layoutRef</code>, <code>onOwn</code>, oglinda), <code>Charts.tsx</code> (<code>prefs</code>, <code>studies</code>, <code>remember</code>, <code>saveStudies</code>, ștergerea tuturor indicatorilor cu „Anulează”);</li>
+<li>iOS: <code>ChartOwn.swift</code>, <code>ChartLayouts</code>, <code>ChartEngine</code> (<code>base</code> / <code>settings</code> / <code>own</code>, împărțirea din <code>save</code>), <code>ChartGrid</code> (<code>ownChanged</code>, <code>singleOwn</code>, oglinda din <code>save</code>).</li>
+</ul></li>
+<li>Probleme găsite și reparate:
+<ol>
+<li>Găsită pe drum: <code>chartLayouts</code> lipsea din <code>USER_KEYS</code>, deci aranjarea se salva în rândul global, una pentru toate conturile, iar contul obișnuit primea 403. Producția (doar SELECT) are 2 conturi; aranjarea adminului (4-1, intervalul pornit) stă în rândul global și niciun rând personal nu are aranjare. Am întrebat; răspunsul: „A fiecărui cont, a ta mutată (Recommended)”. <code>chartLayouts</code> a intrat în <code>USER_KEYS</code> (FD-CHARTOWN §7).</li>
+<li>Migrarea 23 schimba doar <code>user_settings</code>, deci în producție n-ar fi atins nimic. Acum mută aranjarea globală la admin (rândul lui e creat dacă lipsește), apoi oprește intervalul. Testul acoperă mutarea, rândul creat, contul neatins și a doua rulare.</li>
+<li>iOS <code>setPhone</code> dădea locurilor fără <code>own</code> indicatorii graficului activ, nu pe cei comuni ca site-ul (<code>ownOf</code>). Reparat.</li>
+</ol></li>
+<li>Verificat în Chrome, pe schema de test (construirea în <code>$S/chartown/web</code>, nu în <code>dist/</code>):
+<ul>
+<li>1440 px:
+<ul>
+<li>două grafice salvate înainte primesc RSI-ul comun;</li>
+<li>graficul 2 atins trece pe 15m, iar 1m rămâne pe graficul 1;</li>
+<li>RSI scos și „Pozițiile mele” oprit doar pe graficul 2;</li>
+<li>graficul 1 atins își arată în bară 1m și pozițiile pornite;</li>
+<li>formularul RSI (14 → 20) salvează cu răspunsul serverului;</li>
+<li>reîncărcarea păstrează totul;</li>
+<li>la 3 grafice, locul nou copiază graficul activ;</li>
+<li>„Șterge 3 indicatori” și „Anulează” lucrează doar pe graficul activ, iar memoria indicatorilor rămâne;</li>
+</ul></li>
+<li>390 px: aranjarea telefonului e separată, iar pagina nu depășește lățimea;</li>
+<li>contul Anei (nu e admin) își salvează aranjarea fără 403, iar a adminului rămâne neatinsă;</li>
+<li>nicio eroare în consolă.</li>
+</ul></li>
+<li>Verificat pe iPad (7DC53031, prin redirecționarea 4317 → 4321):
+<ul>
+<li>graficul 2 atins: „Intervalul 5m”, apoi 15m doar pe el;</li>
+<li>RSI scos doar de pe graficul 2;</li>
+<li>„Șterge 2 indicatori” și „Anulează” doar pe graficul 2;</li>
+<li>„Ascunde pozițiile” doar pe graficul 2, iar graficul 1 atins arată 1m, „Ascunde pozițiile” și „Șterge 3 indicatori”;</li>
+<li>după repornirea aplicației, graficele își păstrează intervalele și indicatorii.</li>
+</ul>
+Graficul deschis peste o pagină (modul <code>single</code>) nu l-am putut deschide din interfață; e verificat prin citirea codului și prin testele <code>ChartOwn</code>.</li>
+<li>Teste: 48 pe fișierele atinse (cu baza de test), 642 pentru site și comun, 309 iOS.</li>
+<li>Găsite pe drum, neschimbate (le întreb):
+<ul>
+<li>iPad portret cu 2 grafice: capsula cu butoanele unui indicator din legendă e tăiată la marginea graficului îngust, deci „Setări” se vede pe jumătate și „Scoate” deloc;</li>
+<li>iPad în grilă: butoanele A și L de sub scara prețului acoperă eticheta ultimului preț (prețul și numărătoarea).</li>
+</ul></li>
+</ul>
+<h2 id="runda-375">Runda 375 — FD-CHARTOWN: la deploy, migrarea 23 pe baza reală (4 dec 2026)</h2>
+<ul>
+<li>Am recitit restul:
+<ul>
+<li><code>salvageChartLayouts</code> pe ambele moduri;</li>
+<li>scrierile globale ale adminului, care păstrează vechea aranjare în rândul global, deși nimeni n-o mai citește;</li>
+<li>migrarea când adminul n-a salvat nicio aranjare (copiază aranjarea implicită, fără efect);</li>
+<li><code>ChartOwn.parse</code> pe valori greșite;</li>
+<li>apelurile <code>remember</code> din efecte (doar simbolul, cheie comună).</li>
+</ul>
+Nimic nou.</li>
+<li>Problemă găsită la deploy și reparată: testul local pe baza reală a aplicat migrarea 23 la 18:50:53 UTC. Cu doar SELECT, la 18:51 rândul adminului n-avea aranjare, iar condiția migrării se potrivea din nou. Instanța veche de pe Azure rescrisese rândul cu cheile ei (aranjarea ta trecuse între timp la 8-1, deci site-ul era folosit). Reparat:
+<ul>
+<li>migrarea 24 repetă pașii (<code>CHARTOWN_MOVE</code>) la pornirea instanței noi;</li>
+<li>aplicația locală n-a mai pornit pe baza reală;</li>
+<li>testul acoperă rescrierea rândului după 23 și readucerea aranjării de către 24 (15/15).</li>
+</ul></li>
+<li>Zero probleme rămase.</li>
+</ul>
+<h2 id="runda-376">Runda 376 — FD-ETOROCRYPTO: implementarea întreagă (server, site, iOS) (4 dec 2026)</h2>
+<ul>
+<li>Am recitit:
+<ul>
+<li>maparea simbolurilor (alias, „în milioane”, cotările USD) și <code>resolve</code> (o pereche USDT/USDC e doar monedă, USD e monedă când eToro o are, altfel acțiune ca înainte);</li>
+<li>corpul ordinului: unitățile, SL, TP, prețul țintă și limita scalate doar la „în milioane”;</li>
+<li>închiderea (<code>UnitsToDeduct</code> în unitățile eToro, și pe mai multe poziții) și modificarea SL/TP (<code>scaleOf</code>);</li>
+<li>regulile (eligibility, ținute 6 ore, citite doar la deschidere; o eroare lasă regulile vechi), minimul și mărimea (<code>etoroSize</code>);</li>
+<li>portofoliul și istoricul;</li>
+<li>formularul (site și iOS) și liniile de pe grafic.</li>
+</ul></li>
+<li>Probleme găsite și reparate:
+<ul>
+<li>în tabelul Tranzacții, SL/TP-ul SHIB apărea „0,0000” (zecimalele unei acțiuni): <code>digits</code> primește <code>crypto</code>, deci acum 0,000002805 / 0,000003795;</li>
+<li>pe o monedă la eToro, formularul scria „Simbol (ex. AAPL)”: acum „Pereche”;</li>
+<li>testul iOS al eligibilității cădea (SIGTRAP): <code>eligible</code> e pe MainActor, deci suita e <code>@MainActor</code>;</li>
+<li>testul închiderii n-avea ruta căutării eToro: a primit-o.</li>
+</ul></li>
+</ul>
+<h2 id="runda-377">Runda 377 — FD-ETOROCRYPTO: interfața, pe schema de test cu un eToro simulat (4 dec 2026)</h2>
+<ul>
+<li>Site, la 1440 și 390 px:
+<ul>
+<li>liniile BTC/USDT ale contului eToro, cu sume și P/L;</li>
+<li>formularul: eToro Demo, BTC 1×/2×, SHIB doar 1×, short SHIB refuzat cu motivul eToro, nota „se trimit 33 USD” la amountOnly, avertismentul CFD;</li>
+<li>Tranzacțiile: logo-uri, legături spre grafic, zecimale.</li>
+</ul>
+Fără depășiri orizontale.</li>
+<li>iOS (iPad): formularul BTC/USDT (cont, pereche cu logo, preț, disponibil, deținut, levier 2×), liniile de pe grafic și Tranzacțiile („Toate”: BTC, SHIB 15.000.000, ordinele SHIB 0,000002805 / 0,000003795).</li>
+<li>Nicio problemă nouă din FD-ETOROCRYPTO. Probleme vechi găsite, care nu țin de lucrul de azi (de raportat, nereparate):
+<ul>
+<li>pe site, la un short eToro, „Disponibil” arată tickerul în loc de USD;</li>
+<li>în iOS, o poziție eToro pe acțiuni („TSLA/USD”) deschide un grafic crypto;</li>
+<li>pe iPad, „Toate” cu doar conturi virtuale cade: <code>EmptyScreen</code> cu <code>containerRelativeFrame(.vertical)</code> într-un rând de <code>List</code> crește cu 4 pt la fiecare trecere (UICollectionViewFeedbackLoopDebugger).</li>
+</ul></li>
+</ul>
+<h2 id="runda-378">Runda 378 — FD-ETOROCRYPTO: formatarea și recitirea finală (4 dec 2026)</h2>
+<ul>
+<li>Prettier doar pe rândurile mele: fișierele vechi nu sunt formatate nici în HEAD.</li>
+<li>În <code>Trades.tsx</code>, formatarea parțială a stricat JSX-ul. Fișierul e refăcut din HEAD, cu cele șase editări de azi, iar diferența față de HEAD e de 8/7 rânduri.</li>
+<li>Celelalte fișiere: textul fără spații comparat cu HEAD, fără ștergeri pierdute.</li>
+<li>tsc curat; 89 de teste trec (monede, conturile pe grafic, eToro, portofoliu, nucleul iOS, istoric).</li>
+<li>Zero probleme rămase.</li>
+</ul>
+<h2 id="runda-379">Runda 379 — FIX-FOUND4DEC: recitirea celor șase reparații (4 dec 2026)</h2>
+<ul>
+<li>Am recitit:
+<ul>
+<li><code>TradeHistoryRow.used</code> = marja serverului: rândul de pe telefon, tabelul de pe iPad, „Suma (din buget)” din detaliu și baza procentelor (<code>TradeBreakdown</code>); fără marjă, nimic, ca pe site;</li>
+<li>scheletul cu rândul de cont, doar în istoricul „Toate” de pe telefon (tabelul de pe iPad are coloana lui);</li>
+<li>capsula legendei: <code>room</code> pe un grafic lat e exact vechiul <code>plot − 12</code>; pe iPhone (~330 pt) cele 5 butoane încap, deci nimic nu se schimbă acolo; <code>max(0, …)</code> la un grafic minuscul;</li>
+<li><code>!platform.etoro</code> în „Disponibil”: închiderea rămâne în moneda contului, ca înainte; un exchange spot arată tot moneda deținută;</li>
+<li><code>openChart</code>: vechea regulă „orice X/Y e monedă” acoperea și conturile paper. Am verificat: un profil paper are felul lui (<code>kind</code> crypto sau stocks, <code>accounts.ts</code>), iar simbolurile paper pe acțiuni n-au „/” (AAPL). Deci <code>isCrypto</code> fals înseamnă mereu un cont de acțiuni, ca <code>chartOf</code> de pe site;</li>
+<li><code>allList</code>: ScrollView doar când lista de conturi e goală; <code>listFoot()</code> e un <code>contentMargins</code>, deci merge și pe ScrollView; „Niciun cont încă” folosește același tipar.</li>
+</ul></li>
+<li>Nicio problemă găsită.</li>
+</ul>
+<h2 id="runda-380">Runda 380 — FIX-FOUND4DEC: interfața, pe schema de test cu un eToro simulat (4 dec 2026)</h2>
+<ul>
+<li>Site: short BTC 2× pe eToro Demo, cu SL: previzualizarea arată „Disponibil 10000 USD” (înainte, tickerul). Zero erori în consolă, zero scrieri spre eToro.</li>
+<li>iPad, „Toate” doar cu eToro Demo (virtual): „Niciun cont cu bani reali”, fără cădere și fără raport nou de crash; dedesubt, țigla „Istoric tranzacții” (jumătate de pagină) deschide „Istoric · Toate conturile”.</li>
+<li>iPad, poziția TSLA/USD short 2× → „Deschide graficul”: graficul acțiunii TSLA (Nasdaq), nu unul crypto.</li>
+<li>Aspect de telefon (<code>-audit.tradesPhone</code>, <code>-audit.delay 8</code>), istoricul „Toate”: scheletul are rândul de cont; cardurile din schelet și cele reale au exact 153 px (51 pt) fiecare.</li>
+<li>iPad portret, două grafice (BTC cu RSI; ETH cu RSI și MACD):
+<ul>
+<li>capsula Slingshot (3 butoane) trece peste scală și încape întreagă;</li>
+<li>capsula RSI (5 butoane) rămâne în grafic, iar butoanele se derulează până la setări și ✕.</li>
+</ul></li>
+<li>Problemă găsită și reparată: în capsula care se derulează, eticheta întreagă (nume, parametri, valori, fiecare un <code>Text</code>) se strângea la câte un glif („ı :”). Acum, când butoanele se derulează, capsula arată doar numele („RSI”). Recompilat și verificat pe simulator; FD/TD §3 actualizate.</li>
+<li>Fără legătură cu aplicația: serviciul simulatorului s-a întrerupt o dată la instalare („Connection interrupted”); repornit, fără raport de crash.</li>
+</ul>
+<h2 id="runda-381">Runda 381 — FIX-FOUND4DEC: verificările finale (4 dec 2026)</h2>
+<ul>
+<li>tsc curat; 648/648 teste rapide (site, cod comun, nucleul iOS).</li>
+<li>iOS: 314/314 SentiqTests după ultima schimbare, inclusiv testul nou al marjei serverului (60 ≠ 200,66; fără levier, nimic).</li>
+<li>Prettier: nimic nou în fișierele TS, singurul rând schimbat e în <code>OrderTicket.tsx</code>, într-un fișier care nu e formatat nici în HEAD.</li>
+<li>Zero probleme rămase.</li>
+</ul>
+<h2 id="runda-382">Runda 382 — FD-ETOROFEES și FD-ONECLICK: site-ul, pe schema de test cu un eToro simulat (4 dec 2026)</h2>
+<ul>
+<li><strong>Istoricul</strong> (<code>/api/portfolio/1/history</code>):
+<ul>
+<li>AAPL acțiune reală: comision 2 (1 + 1), net 22;</li>
+<li>TSLA CFD 2× short: 0,95 comision, −0,19 overnight, net 6,86;</li>
+<li>AAPL CFD 5×: 2,04 (1,01 + 1,03 la prețul de închidere), net 9,96;</li>
+<li>BTC și SHIB fără ordinul lor: comision necunoscut.</li>
+</ul>
+Detaliul din pagina Tranzacții spune brut 12, comision −2,04, net 9,96. Comenzile citite o dată (7805, 7802, 7801), apoi nu mai sunt cerute.</li>
+<li><strong>Problemă găsită:</strong> mesajul vânzării de pe un rând apărea deasupra tabelului și împingea rândurile în jos. Reparat: e sub tabel, iar rândurile nu se mai mută.</li>
+<li><strong>Vânzarea pe rânduri</strong> (AAPL, două poziții): „Vinde” pe primul rând trimite pe loc (eToro simulat: <code>positions/9004</code>, <code>UnitsToDeduct</code> null). Formularul rămâne pe rânduri, cu mesajul verde. „Închide” pe singura poziție TSLA trimite, iar formularul se închide cu notificarea „TSLA · Închide — Cererea de închidere a fost primită de eToro.”</li>
+<li><strong>Problemă găsită (tipuri):</strong> testul <code>order-note.test.ts</code> nu trecea de tsc (<code>amountIn</code> lipsă). Reparat.</li>
+<li><strong>Problemă găsită:</strong> FIX-ETOROFIRST era o expresie în componentă, fără test. Mutat în <code>coinAccountsFirst</code>, cu testul <code>ticket-accounts.test.ts</code>.</li>
+</ul>
+
+<h2 id="runda-383">Runda 383 — FD-ONECLICK pe iOS: implementarea și simulatorul iPad (5 dec 2026)</h2>
+<ul>
+<li><strong>Problemă găsită (gravă):</strong> <code>JSONEncoder</code> nu păstrează ordinea cheilor (2 texte diferite din 200 de codări ale aceluiași bilet, verificat pe Mac). Semnătura formularului se schimba de la o citire la alta, așa că verificarea părea mereu veche și butonul rămânea activ peste erori. În simulator: „eToro cere stop loss la un levier peste 1×” afișat estompat, cu „Cumpără” activ. Reparat cu <code>.sortedKeys</code> (<code>OrderTicketSheet.signature</code>) și testat (200 de codări identice). Același defect exista în fluxul vechi, la cheia de idempotență a verificării: aceeași comandă verificată de două ori putea primi două chei.</li>
+<li><strong>Verificat în simulator</strong> (iPad Pro 11, eToro Demo simulat):
+<ul>
+<li>TSLA 1500 USD la 5× fără SL: eroarea cu roșu, butonul inactiv;</li>
+<li>cu SL 280: costul 11,25 + ~11,25 = 22,50 USD (1,50% din buget), spread 3, prag 301,02 (+0,34%), overnight 0,90/noapte și 2,70 weekend;</li>
+<li>„Cumpără” trimite (<code>amount</code> 1500, <code>leverage</code> 5, <code>stopLossRate</code> 280) și formularul se închide;</li>
+<li>short 500 USD cu SL 320: prag 298,98 (−0,34%), butonul „Short”, apoi notificarea jos „TSLA · Short 5× · 500,00 USD din buget — executat”;</li>
+<li>rândurile AAPL: „Vinde” trimite pe loc, iar mesajul verde apare sub rânduri; nota spune „„Vinde” trimite vânzarea pe loc.”</li>
+</ul></li>
+<li><strong>Problemă găsită (site și iOS):</strong> cât se citea lista de poziții a unei închideri (sub o secundă), butonul de jos „Închide pozițiile” era activ, iar o apăsare le închidea pe toate pe loc. Înainte ducea la o confirmare. Reparat: butonul lipsește până se citesc pozițiile (<code>readingRows</code>). Apare doar dacă lista nu se poate citi.</li>
+<li><strong>Problemă găsită:</strong> procentul costului era (comision + spread) / buget, așezat lângă suma comisionului. Acum e comisionul / buget, ca suma de lângă el (site și iOS). FD-ul a fost actualizat.</li>
+<li><strong>Problemă găsită:</strong> estimarea închiderii includea taxa de timbru <code>sdrt</code>, care se plătește doar la cumpărare. Acum închiderea e doar <code>transactionFee</code>, cu test.</li>
+<li><strong>Problemă găsită (document):</strong> FD-ul spunea „verde la cumpărare”. Pe site butonul e auriu la cumpărare și roșu la vânzare, ca fostul „Confirmă și trimite”, iar pe iOS e capsula aurie. FD-ul și TD-ul au fost corectate.</li>
+<li>iPhone nu a fost verificat: singurul simulator permis e iPad-ul 7DC53031. Pe iPhone notificarea stă la 64 pt, deasupra barei de taburi.</li>
+</ul>
+
+<h2 id="runda-384">Runda 384 — FD-ETOROFEES și FD-ONECLICK: recitirea întreagă (5 dec 2026)</h2>
+<ul>
+<li><strong>Server:</strong>
+<ul>
+<li><code>parseOpenCost</code>, <code>etoroTradeFees</code> (parțial, REAL, monedă, regula), <code>etoroQuoteCosts</code> (monedă străină → null, pragul la short), <code>costsOf</code> (expunerea = suma × levierul, cache 60 s fără SL/TP, pauză 20 s după 429);</li>
+<li><code>lookupOrder</code>: 404 păstrat, alte erori cerute din nou, 429 oprește citirea;</li>
+<li>stocarea în <code>market_cache</code>, ștearsă cu contul.</li>
+</ul>
+Fără alte probleme.</li>
+<li><strong>Istoricul pe iOS:</strong> citește <code>fee</code> și <code>funding</code> ca site-ul (brut = net + comision − funding). Pentru o poziție eToro, brutul iese exact <code>netProfit</code>.</li>
+<li><strong>Site:</strong>
+<ul>
+<li>semnătura e <code>JSON.stringify</code>, cu ordinea stabilă a cheilor;</li>
+<li><code>blocked</code> doar pe verificarea formularului de acum;</li>
+<li>Enter nu trimite;</li>
+<li>cheia e aceeași pentru verificare și trimitere, deci două apăsări fac un singur ordin.</li>
+</ul></li>
+<li><strong>iOS:</strong>
+<ul>
+<li><code>notify</code> stă în afara semnăturii, ca pe site;</li>
+<li>„necunoscut” ascunde butonul doar pentru acea versiune a formularului;</li>
+<li>după vânzarea unui rând cheile sunt noi;</li>
+<li>la refuz formularul rămâne deschis, cu motivul.</li>
+</ul></li>
+<li>Rămân neschimbate, cu confirmarea lor: „Închide tot”, anularea unui ordin, schimbarea SL/TP, mutarea liniilor pe grafic.</li>
+<li>Zero probleme rămase.</li>
+</ul>
+<h2 id="runda-385">Runda 385 — FD-ETOROFEES: verificarea de după deploy pe contul real eToro (5 dec 2026)</h2>
+<ul>
+<li><strong>Cum:</strong> pe Azure, după deploy-ul 6c7d3e4a, cu codul publicat și doar citiri, fără ordine și fără scrieri în bază (comisioanele citite stau doar în memorie). Plus întrebarea utilizatorului, „ești sigur că calculele din istoricul tranzacțiilor sunt corecte?”, cu capturile istoricului eToro pe 30 de zile („Total taxe” −573,66, depuneri 1.715,44, valoarea finală 1.498,35).</li>
+<li><strong>Istoricul:</strong> 84 de tranzacții, brut +356,57 (ca P/L-ul eToro). Toate cele 83 de ordine s-au citit, cu comision (2 acțiuni reale, 81 CFD). Codul publicat dădea însă 575,24 + 0,46 overnight, adică 2,04 USD peste eToro.</li>
+<li><strong>Problemă găsită (gravă):</strong> ordinul NVDA 1654711775 (acțiune reală, închisă în două bucăți pe 25 și 30 nov.) apare cu două execuții, fiecare repetând aceeași deschidere (4,277993 unități, comision 1, <code>totalCosts</code> 2). <code>parseOpenCost</code> le aduna, iar <code>etoroTradeFees</code> punea 2 USD la fiecare închidere. Cash-ul arată 1 la deschidere și câte 1 la fiecare închidere (reconcilierea din 4 dec. avea aici diferența neexplicată de 1,00 pe 25 nov.). Reparat: o deschidere identică se numără o dată, cu test pe forma reală a ordinului. Prima variantă a reparației (comision fix pe bucată și la deschidere) dădea 1,02 sub eToro și a fost înlocuită pe datele zilnice.</li>
+<li><strong>Problemă găsită:</strong> închiderea unui CFD se calcula din comisionul de deschidere deja rotunjit, cu 0,04 peste eToro pe perioadă. Cu formula eToro (0,15% × unități × preț de închidere, rotunjită o dată), totalul e 573,66, exact „Total taxe”. Reparat pentru ordinele care au luat 0,15% (la un cent; comparația se face în cenți întregi, pentru că în virgulă mobilă 1,88 − 1,87 iese peste 0,01). La altă rată (o monedă), formula veche rămâne.</li>
+<li><strong>Reconcilierea zilnică</strong> (depunerile exacte din capturi, soldurile eToro de sfârșit de zi): se potrivește la cent în fiecare zi. Singura excepție e 2 dec. (−0,27), unde overnight-ul poziției ANT ținute peste noapte a fost plătit noaptea, iar comparația îl pune pe 3 dec. (+0,27). Final: 1.498,35, ca la eToro.</li>
+<li><strong>Problemă găsită:</strong> comisioanele păstrate de versiunea publicată puteau fi dublate. Rândurile din <code>market_cache</code> au acum o versiune (<code>openCostValue</code> / <code>readOpenCost</code>, testate); cele fără versiune se cer din nou de la eToro.</li>
+<li><strong>Costul înainte de trimitere</strong> (<code>POST info/costs</code> pe contul real): endpoint-ul răspunde, cu spread și overnight. TSLA 1.500 la 5×: 11,17, spread 3,44, overnight 2,23. NVDA / AAPL: 0,15 la 100, 0,92 la 616,63, 3 la 2.000 (1×), 1,84 la 616,63 la 2×.</li>
+<li><strong>Problemă găsită:</strong> <code>transactionFee</code> din răspuns e tariful pe suma din care s-a scăzut comisionul (11,17 = 0,15% × (1.500 − 11,17) × 5), iar la o acțiune reală e 0,15% în loc de 1 USD. eToro încasează tariful pe toată valoarea, peste sumă: ordinul de 250 la 5× a plătit 1,87, cu 251,87 blocați. La acțiunile reale a încasat 1 USD (pe 310,78 și pe 616,63, unde răspunsul dă 0,47 și 0,92). Reparat: comisionul unei acțiuni e al regulii, restul (spread, overnight, <code>sdrt</code>) din răspuns; la o monedă rămâne răspunsul. Testat cu răspunsurile reale.</li>
+<li><strong>Încă o dată, problema veche găsită pe 5 dec.</strong> (raportată, nereparată, așteaptă răspunsul): <code>normalize</code> arată pentru 1.500 la 5× valoarea 1.500 și marja 300; corect ar fi 7.500 și 1.500.</li>
+<li>Teste: tsc, 869 rapide; suita mare după deploy: 180/180, 1.741/1.741. Fără deploy pentru reparații. Zero probleme rămase în FD-ETOROFEES.</li>
+</ul>
 </body></html>

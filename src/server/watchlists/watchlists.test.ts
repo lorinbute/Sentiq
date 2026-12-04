@@ -18,7 +18,7 @@ describe('the watch lists (FD-WATCHLISTS)', () => {
     const { db, w } = await setup();
     expect(await db.get<{ n: number }>('SELECT count(*) AS n FROM watch_lists WHERE user_id = 2')).toEqual({ n: 0 });
     const v = await w.view(2);
-    expect(v.lists).toEqual([{ id: expect.any(Number), name: FIRST_LIST_NAME, coins: ['BTC', 'ETH', 'SOL'] }]);
+    expect(v.lists).toEqual([{ id: expect.any(Number), name: FIRST_LIST_NAME, coins: ['BTC', 'ETH', 'SOL'], sections: [] }]);
     expect(v.items.map((i) => i.coin)).toEqual(['BTC', 'ETH', 'SOL']);
     // A second read changes nothing.
     expect((await w.view(2)).lists).toEqual(v.lists);

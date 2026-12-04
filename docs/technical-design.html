@@ -4656,7 +4656,7 @@ interface ProviderDef {
 </li>
 <li><strong>Panoul:</strong> <code>SettingsDrawer</code>, cu ținta <code>hline:&lt;id&gt;</code>, randează <code>HLineSettings</code>:<ul>
 <li>formularul complet (§4 din FD) și cele trei butoane Șablon (<code>hlineTemplate</code>);</li>
-<li>butoanele Salvează / Anulează / Șterge linia;</li>
+<li>butoanele Salvează / Anulează / Șterge linia (întrebarea într-un <code>Modal</code> al paginii, <a href="#td-fsconfirm">TD-FSCONFIRM</a>);</li>
 <li><code>onDraft</code> pentru previzualizare;</li>
 <li>ținta dispare dacă linia nu mai e în lista simbolului (alt simbol, ștearsă în altă parte);</li>
 <li>toate salvările liniilor sunt optimiste (adăugarea, tragerea, panoul, ștergerea), așa că o schimbare făcută cât alta e pe drum pornește de la ea. Panoul verifică aceeași schemă ca serverul, iar un refuz aduce înapoi liniile serverului;</li>
@@ -10946,7 +10946,7 @@ Rândurile Slingshot nu se schimbă.</li>
 <li><code>src/shared/indicator/vwap-params.ts</code>:
 <ul>
 <li><code>VWAP_IND_TITLE</code> „[DE] VWAP”;</li>
-<li><code>vwapIndParamsSchema</code>, cu cel puțin o parte bifată, și <code>DEFAULT_VWAP_IND_PARAMS</code>;</li>
+<li><code>vwapIndParamsSchema</code> (fără regula „cel puțin o parte” de la <a href="#td-vwapsides">TD-VWAPSIDES</a>) și <code>DEFAULT_VWAP_IND_PARAMS</code>;</li>
 <li>stările etichetelor: <code>${side}${state}Color/Size</code>, cu stările Forming, '', Failed, Tp, Sl, Exit;</li>
 <li>liniile: <code>${side}${Tp|Sl}LineColor/LineWidth/LineStyle/LabelSize</code>.</li>
 </ul></li>
@@ -11174,4 +11174,772 @@ plus „ · tip / sursă / valoare / culoare / afișat / interval”.</li>
 <li>Site: <code>renderer.histScaleOptions</code>: <code>maxValue = max(max, base, min + 1 dacă intervalul e plat)</code>. Test <code>pane-fit.test.ts</code>.</li>
 <li>iOS: <code>ChartRender.baseKept(range, base)</code>, aplicat intervalului unui panou de jos înainte de marginea lui; test <code>PaneFitTests.flatBase</code> (0 pe marginea de jos, nu la 60 din 100 ca înainte).</li>
 </ul>
+<h2 id="td-tvlayout">TD-TVLAYOUT — implementează FD-TVLAYOUT</h2>
+<h3>Date (migrația 21)</h3>
+<pre><code>CREATE TABLE watch_list_sections (
+  id INT IDENTITY(1,1) PRIMARY KEY,
+  list_id INT NOT NULL REFERENCES watch_lists(id) ON DELETE CASCADE,
+  title NVARCHAR(40) NOT NULL, position INT NOT NULL, collapsed BIT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL);
+CREATE TABLE chart_drawings (
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  symbol NVARCHAR(64) NOT NULL, data NVARCHAR(MAX) NOT NULL, updated_at BIGINT NOT NULL,
+  PRIMARY KEY (user_id, symbol));</code></pre>
+<ul>
+<li><strong>O ordine comună:</strong> secțiunile și simbolurile unei liste au poziții în același spațiu. Lista se citește sortată după <code>(position, secțiunea înaintea simbolului, id)</code>.
+<ul>
+<li>După orice schimbare de ordine sau de secțiuni, pozițiile se rescriu 0…n−1 (o singură instrucțiune, cu <code>OPENJSON</code>), ca la <code>orderItems</code>.</li>
+<li><code>nextItemPosition</code> ia maximul din simboluri și secțiuni: un simbol nou intră la capăt, în ultima secțiune.</li>
+</ul></li>
+<li><strong>Vederea listei:</strong> <code>WatchListView.sections: {id, title, at, collapsed}[]</code>, unde <code>at</code> e câte simboluri sunt înaintea secțiunii. Secțiunile cu același <code>at</code> urmează ordinea din tablou. <code>coins</code> rămâne neschimbat, deci un client vechi vede lista fără secțiuni.</li>
+<li><strong>Desenele:</strong> un rând pe simbol (cheia graficelor, <code>CHART_SYMBOL_RE</code>), cu tabloul desenelor în JSON. Nu sunt în setări: o linie de pensulă are până la 2000 de puncte, iar setările se citesc la fiecare pagină.</li>
+</ul>
+
+<h3>API</h3>
+<ul>
+<li><strong>Secțiuni</strong> (fiecare cerere întoarce <code>WatchView</code>; lista trebuie să fie a utilizatorului):
+<ul>
+<li><code>POST /api/watchlists/:id/sections {title, coin | section, where: 'above' | 'below'}</code> adaugă o secțiune imediat deasupra sau sub un simbol sau o secțiune. Ancora lipsă → 404; peste 50 de secțiuni → 400.</li>
+<li><code>PUT /api/watchlists/:id/sections/:sid {title?, collapsed?}</code> și <code>DELETE /api/watchlists/:id/sections/:sid</code>.</li>
+</ul></li>
+<li><strong>Ordinea:</strong> <code>PUT /api/watchlists/:id/items/order</code> primește <code>{coins}</code> (vechi) sau <code>{entries}</code>, unde o secțiune e <code>"section:&lt;id&gt;"</code>.
+<ul>
+<li><code>entries</code> trebuie să cuprindă exact simbolurile și secțiunile listei; altfel → 409 („lista s-a schimbat”), iar clientul o reîncarcă.</li>
+<li>Cu <code>{coins}</code> (un client fără secțiuni, ca iOS-ul de acum), simbolurile se <b>regrupează</b>: fiecare rămâne în secțiunea lui, iar în interiorul ei în ordinea trimisă; cele netrimise urmează, în ordinea lor de acum; numele necunoscute se ignoră. Secțiunile își păstrează locul (<code>regroup</code> în <code>service.ts</code>). Așa, un client care nu vede secțiunile nu mută niciodată un simbol dintr-o secțiune în alta.</li>
+</ul></li>
+<li><strong>Desene:</strong>
+<ul>
+<li><code>GET /api/drawings?symbol=…</code> întoarce <code>{symbol, drawings}</code>;</li>
+<li><code>PUT /api/drawings {symbol, drawings}</code> înlocuiește desenele simbolului; tabloul gol șterge rândul;</li>
+<li>schema e în <code>src/shared/drawings.ts</code> (zod, limitele din FD §3); cel mult 300 de simboluri cu desene.</li>
+</ul></li>
+<li><strong>Cotația unei acțiuni</strong> (<code>StockQuote</code>) rămâne cea de dinainte: <code>last / change / changePct</code> sunt prețul actual (în afara ședinței, cel din pre-market, after-hours sau noaptea) și mișcarea lui față de închiderea ședinței (FD-EXTHOURS). Câmpurile <code>regular</code> / <code>ext</code>, adăugate întâi pentru coloana Ext, au fost scoase prin FIX-WATCHLAST (FD §4).</li>
+</ul>
+
+<h3>Setări</h3>
+<ul>
+<li>O cheie proprie, <code>chartLayouts</code> (ca <code>chartStyle</code> și <code>studies</code>), schema în <code>src/shared/layouts.ts</code>:
+<ul>
+<li><code>wide</code> și <code>phone</code>: <code>{ id: '1-1' … '9-4', cells: {symbol, tf}[] (≤ 9; phone ≤ 4), active }</code>; un id necunoscut sau prea mare pentru telefon e refuzat la salvare;</li>
+<li><code>sync</code>: <code>{ symbol: false, interval: true, crosshair: false, time: false }</code>.</li>
+</ul></li>
+<li>La citire, o valoare care nu mai trece schema cade parte cu parte (<code>salvageChartLayouts</code>, chemată din <code>SettingsService.salvage</code>): o aranjare rea revine la <code>{id: '1-1', cells: [], active: 0}</code> fără să strice cealaltă, sync-urile sau restul setărilor.</li>
+<li><code>charts.symbol</code> și <code>market.defaultTf</code> rămân simbolul și intervalul graficului activ: iOS-ul de acum și restul site-ului le citesc. La fiecare schimbare a celui activ se scriu și ele, în același patch.</li>
+</ul>
+
+<h3>Web</h3>
+<ul>
+<li><strong><code>src/shared/layouts.ts</code></strong> (comun cu serverul, care validează id-urile): catalogul celor 46 de aranjări, ca arbore (<code>{kind: 'cols' | 'rows', parts: [{w, node}]}</code>, frunza = un grafic). Ordinea graficelor e parcurgerea arborelui. Tot aici sunt funcțiile pure (testate):
+<ul>
+<li><code>cellRects</code>: locul fiecărui grafic, ca fracțiuni din ecran;</li>
+<li><code>resizeCells</code>: o aranjare nouă. FIX-LAYOUTKEEP: <code>cells</code> păstrează toate graficele (cel mult 9 / 4, cât permite deja schema), aranjarea arată primele <code>count</code>, iar doar locurile fără grafic copiază activul. <code>framed</code> se ia din numărul aranjării, nu din lungimea lui <code>cells</code>. Sincronizarea simbolului sau a intervalului schimbă toate celulele, inclusiv cele ascunse.</li>
+</ul></li>
+<li><strong><code>src/web/chart/layout-cells.ts</code></strong> (testat): <code>targetOf</code> / <code>keyOf</code> (cheia „BTC/USDT”, „stock:AAPL”, „index:SPX” ↔ ce arată graficul), <code>cellsFor</code> (aranjarea salvată + adresa paginii → graficele), <code>chooseLayout</code>, <code>withTimeframe</code> și <code>sameLayout</code>.</li>
+<li><strong><code>src/web/pages/ChartScreen.tsx</code></strong>: ecranul. Ține aranjarea în stare locală: o ia din setări o dată pe mod (lat / telefon), apoi o schimbă și o salvează (<code>saveSettingsPatch</code>, cu <code>market.defaultTf</code> = intervalul celui activ). Clicul pe un grafic face în același handler <code>setLayout</code> și <code>navigate(replace)</code>, ca adresa și celulele să nu ajungă în randări diferite.
+<ul>
+<li>Rândul de sus are două părți: stânga derulează (creionul pe telefon, simbolul care deschide căutarea, slotul cu butoanele graficului activ), dreapta e fixă (<code>LayoutPicker</code>, ecranul complet, butonul panoului pe telefon).</li>
+<li>Bara din stânga (uneltele, slotul coșului), banda de avertismente (<code>empty:hidden</code>), grila (celule absolute din <code>cellRects</code>), panoul redimensionabil (lista sau slotul Semnale / Alerte) și bara lui de iconițe. Pe telefon: rândul de unelte și <code>ListDrawer</code> cu tab-urile panourilor.</li>
+<li>Înălțimea: fereastra minus ce e deasupra (<code>useFillHeight</code>); ecranul complet cuprinde tot ecranul.</li>
+</ul></li>
+<li><strong><code>src/web/pages/Charts.tsx</code></strong>: <code>ChartsPage</code> dă <code>ChartScreen</code>, iar fiecare celulă e un <code>ChartView</code> cu <code>cell: CellCtl</code> (<code>place, tf, onTf, active, framed, onActivate, slots, tool, onToolDone, bus, syncCrosshair, syncTime, soundOwner</code>).
+<ul>
+<li>Doar graficul activ primește sloturile și își pune în ele, cu <code>createPortal</code>, butoanele (intervalele, Indicatori, AI, Tranzacționează, Pozițiile mele, Bot, ⚙), avertismentele, Semnalele (<code>SignalsList</code>, în locul tabelului), Alertele și coșul. Dialogurile rămân ale graficului care le deschide.</li>
+<li>Coada la secundă, scrierea lui <code>charts.symbol</code> și Alt+R doar pentru cel activ; sunetul de final doar pentru primul grafic al unui simbol.</li>
+<li>Modul <code>embedded</code> (aplicația iOS) rămâne un singur grafic, ca înainte.</li>
+</ul></li>
+<li><strong><code>src/web/components/LayoutPicker.tsx</code></strong>: butonul aranjării și popover-ul (rândurile 1–9 sau 1–4 pe telefon, „Sincronizare în aranjare”). Popover-ul e <code>fixed</code>, în <code>overlayRoot()</code>, sub buton: rândul de sus îl tăia. Se închide la clic în afară, Esc, redimensionare. <code>chart-bar.ts</code>: clasele barelor.</li>
+<li><strong><code>src/web/chart/sync.ts</code></strong>: <code>ChartSync</code> (un bus per ecran, <code>on</code> / <code>emit</code>).
+<ul>
+<li>Cursorul: graficul trimite <code>{from, key, time, price}</code> doar pentru mișcările cu <code>sourceEvent</code> (ale pointerului); celelalte apelează <code>setCrosshairPosition</code> pe lumânarea momentului (prețul doar la același simbol, altfel închiderea ei) sau <code>clearCrosshairPosition</code>.</li>
+<li>Timpul: intervalul logic vizibil, trecut în ms (<code>logicalToTime</code>) și înapoi (<code>timeToLogical</code>), aplicat cu <code>setVisibleLogicalRange</code>. Se trimite doar cât pointerul e peste grafic, deci nu există ecou.</li>
+</ul></li>
+<li><strong>Desenele:</strong>
+<ul>
+<li><code>src/shared/drawings.ts</code>: schema și limitele.</li>
+<li><code>src/web/chart/drawings.ts</code> (testat): moment ↔ index logic (căutare binară + interpolare; înainte / după lumânări cu <code>tfMs</code>), lovirea unui desen, mutarea, textul casetei de măsurare (formatul site-ului: „+10,00 (+10,00%)”).</li>
+<li><code>src/web/chart/drawings-layer.ts</code>: primitiva <code>DrawingsLayer</code> (desenele, cel în curs, mânerele celui ales, măsurarea), în spațiul media.</li>
+<li><code>src/web/chart/ChartDrawings.tsx</code>: interacțiunile. Prinde pointerii prin <code>drawingGate</code>, chemat din <code>onDown</code>-ul lui <code>CandleChart</code> (ordinea listener-elor separate nu e sigură); cu o unealtă aleasă, apăsarea nu mai mișcă graficul. Când graficul dispare (<code>chartGoing</code>, pus de o curățare de layout a lui <code>CandleChart</code>, care rulează înaintea copiilor), stratul nu se mai desprinde: altfel biblioteca mai desenează o dată după <code>remove()</code> („Object is disposed”).</li>
+<li><code>src/web/chart/useDrawings.ts</code>: <code>useDrawings(symbol, onError, enabled)</code>, query <code>['drawings', symbol]</code>, salvare optimistă pe simbol (ultima câștigă), <code>latest()</code> pentru „Anulează”.</li>
+</ul></li>
+<li><strong>Lista</strong> (<code>src/web/components/Watchlist.tsx</code>): antetul (<code>ListPicker</code>, +, ⋯), coloanele (Ultimul / Var / Var% din <code>last / change / changePct</code>, prețul actual; FIX-WATCHLAST), punctul de stare (<code>useStocksInfo().market</code>), secțiunile și meniul.
+<ul>
+<li><code>src/web/watch-order.ts</code> (pur, testat): <code>entriesOf</code>, <code>visibleEntries</code>, <code>expandOrder</code> (simbolurile unei secțiuni strânse merg cu ea), <code>withOrder</code>, <code>dropCoins</code>, <code>insertSection</code>.</li>
+<li><code>src/web/watch-sections.ts</code>: <code>useSectionActions</code> (adăugare optimistă cu id temporar negativ, redenumire, pliere, ștergere).</li>
+<li><code>src/web/components/WatchSections.tsx</code>: <code>SectionTitleField</code>, <code>sectionMenuItems</code> (afișate cu <code>ChartMenu</code>) și <code>useLongPress</code>.</li>
+<li><code>useReorderList</code> trimite <code>entries</code> când lista are secțiuni; <code>watch-guess.ts</code> scoate simbolurile cu <code>dropCoins</code>, ca secțiunile să nu sară până răspunde serverul.</li>
+<li>Apăsarea lungă: în listă, rândul întreg e cel tras, deci <code>FavoritesDnd.onHold</code> (tragerea pornită la 250 ms și lăsată fără mișcare, cel puțin 500 ms în total); în tabelul paginii, <code>useLongPress</code> (500 ms, nu pe câmpuri și mânere).</li>
+</ul></li>
+<li><strong><code>src/web/pages/Watchlists.tsx</code></strong>: aceleași secțiuni, ca rânduri ale tabelului (mânerul și săgețile lor), același meniu, aceeași pliere.</li>
+</ul>
+<h3>Teste</h3>
+<ul>
+<li>Server: secțiunile (adăugare deasupra / dedesubt, la capăt, între două secțiuni; ordinea cu <code>entries</code> și cu <code>coins</code>; 409; ștergerea; limita; plierea; un simbol nou la capăt; copierea și mutarea neatinse); desenele (schema, limitele, gol = șters); setările (aranjarea nevalidă → implicita).</li>
+<li>Web: catalogul (46, celulele, unicitatea id-urilor), <code>resizeCells</code>, <code>cellsFor</code>, moment ↔ index, lovirea desenelor, textul măsurării.</li>
+</ul>
+<h2 id="td-fsconfirm">TD-FSCONFIRM — implementează FIX-FSCONFIRM</h2>
+<ul>
+<li><strong><code>src/web/components/HLineSettings.tsx</code>:</strong> „Șterge linia” pune <code>asking = true</code>, în loc de <code>window.confirm</code>. Întrebarea e un <code>Modal</code> („Șterge linia”, lățime 420), montat cu <code>createPortal(…, overlayRoot())</code>. Astfel ajunge în elementul aflat pe ecran complet, dacă există unul, altfel în <code>body</code>, ca <code>ColorPicker</code>, <code>LayoutPicker</code> și <code>TradeDraftBar</code>. Butoanele sunt <code>type="button"</code> (fereastra e în afara formularului în DOM, dar în arborele lui React), în grila <code>grid-cols-2 sm:flex</code> din <code>PaperDialogs</code>. „Șterge linia” închide întrebarea, apoi <code>run('delete', onDelete, …)</code>, ca înainte. <code>onClose</code> e un <code>useCallback</code>: <code>Modal</code> își reface efectul (focusul) la fiecare <code>onClose</code> nou.</li>
+<li><strong><code>src/web/pages/Charts.tsx</code> (<code>SettingsDrawer</code>):</strong> Esc închide panoul doar fără o fereastră <code>aria-modal</code> deschisă (<code>!modalOpen()</code>). Ascultătorul panoului e înregistrat înaintea celui al ferestrei, deci rula primul și închidea și panoul. Ascultătorul ecranului complet verifica deja <code>modalOpen()</code>.</li>
+<li><strong>De ce nu <code>confirm()</code>:</strong> pe ecran complet, doar elementul de pe ecran complet și ce e în el se văd. WebKit pe macOS ține ecranul complet într-o fereastră separată, iar dialogul paginii stă pe fereastra browserului din spate, care nu se vede. <code>confirm()</code> blochează pagina cât timp așteaptă.</li>
+<li><strong>Verificat</strong> în Chrome headless pe serverul de test (schema de test):<ul>
+<li>pe ecran complet nativ (răspunsul browserului simulat în pagină, fiindcă Chrome headless îl refuză), fereastra e în elementul aflat pe ecran complet și deasupra (<code>elementFromPoint</code>); Esc o închide doar pe ea, iar panoul și ecranul complet rămân; „Renunță” păstrează linia; „Șterge linia” o șterge, iar panoul se închide;</li>
+<li>la fel pe ecranul complet care acoperă fereastra și pe pagină (fereastra în <code>body</code>);</li>
+<li>pe telefon (390 px): fereastra între 12 și 378 px, butoanele de câte 158 px, nimic lateral;</li>
+<li>fără erori în consolă.</li>
+</ul></li>
+</ul>
+<h2 id="td-vwapsides">TD-VWAPSIDES — implementează FIX-VWAPSIDES</h2>
+<ul>
+<li><strong><code>src/shared/indicator/vwap-params.ts</code>:</strong> <code>vwapIndParamsSchema = vwapIndObject</code>, fără <code>.refine(showLong || showShort)</code>. Importul <code>ONE_SIDE_MESSAGE</code> a fost scos de aici; Slingshot îl folosește în continuare. Setările vechi rămân valide (orice combinație era deja una dintre cele permise acum). Serverul validează <code>vwapInd</code> cu aceeași schemă.</li>
+<li><strong><code>src/web/chart/premium-form.ts</code>:</strong> câmpurile <code>showLong</code> / <code>showShort</code> ale <code>VWAP_IND_GROUPS</code> pierd <code>lockedWhen</code> și <code>tip</code>, iar <code>VWAP_ONE_SIDE</code> a fost scos. Formularul iOS primește câmpurile din același cod (<code>premiumHostField</code>, <code>src/ios-core/forms.ts</code>). <code>ChartCore.js</code> din aplicație a fost reconstruit cu <code>scripts/build-core.sh</code>.</li>
+<li><strong>Desenul:</strong> <code>runVwapIndicator</code> filtra deja fiecare parte (<code>sideAt</code>). Cu amândouă oprite nu există semnale, markere sau niveluri, iar <code>vwap / upper / lower</code> rămân. <code>vwapRow</code> din scanner întoarce <code>last: null</code>.</li>
+<li><strong>Teste:</strong> <code>vwap-indicator.test.ts</code>. Schema acceptă ambele oprite; cu ambele oprite nu există semnale și nici markere, iar VWAP-ul și banda sunt aceleași ca implicit.</li>
+<li><strong>Verificat</strong> în Chrome headless pe serverul de test: ambele casete se debifează (nicio casetă dezactivată, niciun mesaj), „Salvează” reține <code>showLong: false, showShort: false</code>, fără erori în consolă.</li>
+</ul>
+<h2 id="td-newsmag">TD-NEWSMAG — implementează FD-NEWSMAG</h2>
+<h3>§1 Baza de date</h3>
+<ul>
+<li><strong>O migrare nouă</strong>, la capătul listei din <code>src/server/db/schema.ts</code>: <code>ALTER TABLE news ADD image_url nvarchar(max) NULL, image_checked_at BIGINT NULL;</code>. Coloana <code>image_url</code> ține adresa originală a imaginii, iar <code>image_checked_at</code> momentul în care s-a căutat imaginea paginii (cu sau fără rezultat). Știrile existente rămân cu NULL în ambele coloane.</li>
+<li><strong>Nu adaug un index:</strong> căutarea imaginilor lipsă se uită doar la ultimele 48 de ore, prin indexul <code>news_published</code>.</li>
+<li><strong>Textul întreg nu se scrie</strong> în baza de date (FD §5).</li>
+</ul>
+<h3>§2 Imaginea din flux (<code>parser.ts</code>, <code>news-image.ts</code>)</h3>
+<ul>
+<li><strong><code>ParsedItem.image?: string | null</code>.</strong> <code>parseFeed</code> o ia, în ordine, din:
+<ol>
+<li><code>media:content</code> / <code>media:group/media:content</code> (cu <code>medium="image"</code> sau tip <code>image/*</code>, cea mai lată);</li>
+<li><code>media:thumbnail</code> (cea mai lată);</li>
+<li><code>enclosure</code> / Atom <code>link rel="enclosure"</code>, cu tip <code>image/*</code>;</li>
+<li>primul <code>&lt;img src&gt;</code> din <code>content:encoded</code> sau din descriere.</li>
+</ol></li>
+<li><strong><code>usableImage(url, width?)</code></strong> respinge:
+<ul>
+<li>adresele care nu sunt http(s);</li>
+<li><code>data:</code>;</li>
+<li>imaginile cu lățimea declarată sub 300;</li>
+<li>pixelii (1×1, <code>/pixel</code>, <code>feeds.feedburner.com/~r</code>, <code>.gif</code> cu „track” / „beacon”).</li>
+</ul></li>
+<li><strong><code>upgradeImage</code></strong> mărește miniaturile BBC: <code>ichef.bbci.co.uk/…/standard/240/</code> → <code>/standard/976/</code>.</li>
+<li><strong><code>ingestItems</code>:</strong>
+<ul>
+<li>la o știre nouă, scrie <code>image_url</code> (<code>INSERT_NEWS</code> primește coloana);</li>
+<li>la o știre văzută din nou, completează imaginea doar dacă lipsea (<code>COALESCE(image_url, ?)</code>);</li>
+<li>o știre cu imagine din flux primește <code>image_checked_at</code> = acum, deci nu mai e căutată pe pagină.</li>
+</ul></li>
+<li><strong>Imaginile generice:</strong> înainte de a scrie o imagine (din flux sau din pagină), <code>isGeneric(db, sourceId, url)</code> numără știrile aceleiași surse cu aceeași <code>image_url</code>. De la 2 în sus, imaginea e generică: nu se scrie, iar celelalte știri cu ea o pierd (<code>UPDATE … SET image_url = NULL</code>). A treia apariție o scoate de peste tot.</li>
+</ul>
+<h3>§3 Imaginea paginii (jobul <code>news.images</code>)</h3>
+<ul>
+<li><strong>Jobul <code>news.images</code></strong> rulează la 2 minute, cu timeout 3 minute. E pornit de <code>news.fetch</code> când apar știri noi.</li>
+<li><strong>La fiecare rulare</strong> ia cel mult 12 știri: cele din ultimele 48 de ore, cu <code>url</code>, fără <code>image_url</code> și fără <code>image_checked_at</code>, cele mai noi întâi. Le citește pe rând, câte 2 deodată, cu cel mult una pe site.</li>
+<li><strong>Pentru fiecare pagină:</strong>
+<ul>
+<li>întâi robots.txt, ținut 6 ore pentru fiecare origine;</li>
+<li>apoi pagina: <code>fetchText</code> cu 3 MB maximum, 12 s timeout și <code>USER_AGENT</code>-ul serverului, același ca până acum;</li>
+<li>apoi <code>pageImage(html, url)</code>, o funcție pură, care caută, în ordine:
+<ol>
+<li><code>og:image:secure_url</code>;</li>
+<li><code>og:image</code>;</li>
+<li><code>twitter:image</code>;</li>
+<li>imaginea din JSON-LD (text, <code>ImageObject.url</code> sau o listă).</li>
+</ol>
+Imaginile cu <code>og:image:width</code> sub 300 nu contează.</li>
+</ul></li>
+<li><strong><code>image_checked_at</code></strong> se scrie oricum, cu imagine sau fără.</li>
+<li><strong>Un site care răspunde 401 / 403 / 429</strong> sau cu o pagină de blocare (<code>isBlocked</code>) e sărit 6 ore. Ținerea e în memorie, iar știrile lui primesc <code>image_checked_at</code> fără să mai fie cerute.</li>
+<li><strong>Adresele trec prin <code>publicUrl()</code></strong> (§5), ca protecție la adrese interne.</li>
+</ul>
+<h3>§4 Lista și o știre (<code>query.ts</code>)</h3>
+<ul>
+<li><strong><code>NewsItemDto.image: string | null</code></strong> e calea imaginii prin Sentiq: <code>/api/news/&lt;id&gt;/image?v=&lt;8 caractere din SHA-256 al adresei&gt;</code>. Parametrul <code>v</code> schimbă adresa când se schimbă imaginea, deci cache-ul browserului nu ține o imagine veche.</li>
+<li><strong>Știre fără imagine proprie:</strong> ia imaginea altei știri din același grup, dacă una are. Lista citește deja membrii grupului; acum citește și <code>image_url</code>-ul lor.</li>
+<li><strong><code>GET /api/news/:id</code></strong> întoarce o știre (<code>queryNews</code> cu <code>id</code>, fără interval) cu aceleași reguli de scor și grup. Răspunde 404 când știrea nu există sau sursa ei e oprită.</li>
+</ul>
+<h3>§5 Imaginea prin Sentiq (<code>GET /api/news/:id/image</code>)</h3>
+<ul>
+<li><strong>Ruta</strong> e doar cu sesiune, ca restul <code>/api</code>. Citește <code>image_url</code>.</li>
+<li><strong><code>publicUrl(url)</code></strong> (în <code>src/server/net/public-url.ts</code>) primește doar http(s), pe porturile 80 / 443 sau implicite. Rezolvă numele (<code>dns.lookup</code>, toate adresele) și refuză:
+<ul>
+<li>adresele private, loopback, link-local (inclusiv 169.254.169.254) și CGNAT;</li>
+<li>adresele unique-local, multicast și nespecificate, IPv4 și IPv6, inclusiv IPv4 mapat în IPv6.</li>
+</ul></li>
+<li><strong>Descărcarea:</strong> <code>httpBytes</code>, 6 MB maximum, 10 s timeout. Se acceptă doar <code>image/jpeg|png|webp|gif|avif</code>, verificat și după primii octeți (fără SVG).</li>
+<li><strong>Răspunsul:</strong> <code>Cache-Control: private, max-age=604800, immutable</code>, <code>Content-Security-Policy: default-src 'none'</code> și <code>X-Content-Type-Options: nosniff</code>.</li>
+<li><strong>Cache în memorie:</strong> LRU de 48 MB după octeți, pe adresa imaginii, pentru mai mulți utilizatori.</li>
+<li><strong>Dacă sursa refuză</strong> (4xx) sau trimite ceva ce nu e imagine, <code>image_url</code> devine NULL, deci la încărcarea următoare știrea apare cu coperta ei, iar ruta răspunde 404. Erorile 5xx și timeout-urile nu șterg nimic.</li>
+</ul>
+<h3>§6 Textul întreg (<code>GET /api/news/:id/article</code>, <code>article-reader.ts</code>)</h3>
+<ul>
+<li><strong>Răspunsul:</strong> <code>{ state: 'full' | 'paywall' | 'blocked' | 'unreadable' | 'nolink', blocks: { kind: 'p' | 'h' | 'quote' | 'li', text }[], site, url }</code>.</li>
+<li><strong>Citirea paginii:</strong> serverul citește pagina la cerere, prin <code>publicUrl</code> și <code>fetchText</code> (4 MB, 12 s, <code>USER_AGENT</code>-ul serverului). Nu ocolește refuzurile: nu schimbă agentul și nu folosește alte antete.</li>
+<li><strong><code>readArticle(html, url)</code></strong> e o funcție pură, liniară, fără arbore DOM:
+<ol>
+<li>Plata: JSON-LD cu <code>isAccessibleForFree</code> <code>false</code> dă <code>paywall</code>.</li>
+<li>Elementele <code>script / style / noscript / template / svg / iframe</code> se sar, la fel cutiile din articol care nu sunt textul lui (clase și id-uri de tip „related”, „share”, „newsletter”). Se strâng blocurile (<code>p</code>, <code>h2–h4</code>, <code>blockquote</code>, <code>li</code>) în ordinea din pagină, fiecare cu lanțul elementelor care îl conțin. Un bloc care nu e subtitlu și are cel puțin 80% din text în linkuri e o listă de alte știri și se lasă deoparte.</li>
+<li>Containerul se alege ca în modurile de citire ale browserelor. Fiecare paragraf de cel puțin 25 de caractere (în afara <code>nav / header / footer / aside / form / figure / figcaption</code>) adaugă lungimea textului la elementul care îl conține direct (textul „propriu”) și la toți strămoșii (textul „din interior”). Câștigă elementul cu cel mai mult text propriu. Intră și frații lui de sub același părinte care au același tag și aceeași clasă sau cel puțin 20% din scorul lui în interior (o pagină care își împarte articolul în grupuri: CNBC), plus subtitlurile aflate direct sub acel părinte. Subtitlurile de după ultimul paragraf („Related stories”) se scot.</li>
+<li>Dacă JSON-LD are un <code>articleBody</code> mai lung decât textul găsit, se ia <code>articleBody</code>, tăiat pe rânduri goale.</li>
+<li>Se curăță rândurile de serviciu: abonări la newsletter, „Read more / Related / Sign up”, <code>©</code>, „Data is delayed”, „Click here”, „Follow us” și rândurile sub 25 de caractere, în afară de subtitluri. Se repară spațiul dinaintea punctelor.</li>
+<li>Același text de două ori la rând (un citat scos în evidență care repetă paragraful) rămâne o dată. Sub 400 de caractere în total sau sub 2 blocuri care nu sunt subtitluri: <code>unreadable</code>.</li>
+<li>Limite: cel mult 300 de blocuri și 120.000 de caractere.</li>
+</ol></li>
+<li><strong>Coduri și stări:</strong>
+<ul>
+<li>401 / 403 / 429 / 451 sau <code>isBlocked</code> dau <code>blocked</code>;</li>
+<li>alte coduri, timeout și erori de rețea dau <code>unreadable</code>;</li>
+<li>fără link: <code>nolink</code>.</li>
+</ul></li>
+<li><strong>Cache în memorie:</strong> 200 de știri, 30 de minute pentru <code>full</code> și 10 minute pentru celelalte. O citire în curs pentru aceeași știre e folosită de toți cei care o cer. Nimic nu se scrie în baza de date.</li>
+<li><strong>„Reîncearcă”</strong> trimite <code>?fresh=1</code> (<code>z.enum(['0','1'])</code>): o știre fără text întreg în cache se citește din nou de pe pagină; una <code>full</code> rămâne din cache.</li>
+<li><strong>Bucla serverului:</strong> extragerea pe pagina CNBC de 740 KB trebuie să ia sub 15 ms (măsurat în test). Peste, ar trebui mutată într-un worker.</li>
+</ul>
+<h3>§7 Așezarea zilei (<code>src/shared/news-mosaic.ts</code>) și coperta (<code>src/shared/news-cover.ts</code>)</h3>
+<ul>
+<li><strong>Corectura din 4 dec 2026</strong> (FD §1, citatele utilizatorului): blocurile de rânduri cu locuri „cu imagine” / „fără imagine” și casetele <code>wide</code>, <code>text</code>, <code>brief</code> dispar. Așezarea e acum cea a site-urilor de știri: știrea principală, cele mai noi lângă ea, apoi o grilă de carduri egale, în ordinea listei.</li>
+<li><strong><code>composeMosaic(items, layout)</code></strong> e o funcție pură. <code>layout</code> e <code>'wide' | 'mid' | 'phone'</code>, iar <code>mosaicLayoutFor(width)</code> dă <code>wide</code> de la 1100 px, <code>mid</code> de la 700 px, altfel <code>phone</code>. Funcția întoarce rândurile <code>{ grid, columns: { span, cells: { item, kind: 'lead' | 'headline' | 'card' }[] }[] }[]</code>. <code>MosaicItem</code> cere acum și <code>summary</code>.</li>
+<li><strong>Știrea principală</strong> (<code>leadIndex</code>): dintre primele 6 știri ale zilei (<code>LEAD_POOL</code>), fără <code>lowRelevance</code>, mai întâi cele cu <code>image</code>, apoi cele cu rezumat nevid (<code>trim</code>). Câștigă <code>impact</code> mai mare, iar la egalitate <code>publishedAt</code> mai nou. Fără niciuna, nu există știre principală.</li>
+<li><strong>Deschiderea:</strong>
+<ul>
+<li><code>wide</code>: rândul are <code>grid</code> 12, știrea principală pe <code>span</code> 8 și o coloană de <code>span</code> 4 cu următoarele 5 știri, <code>headline</code>;</li>
+<li><code>mid</code>: <code>grid</code> 3, principala pe 2 și o coloană de 1 cu următoarele 2 știri, <code>card</code>;</li>
+<li><code>phone</code>: doar principala.</li>
+</ul>
+Pe <code>wide</code> și <code>mid</code>, deschiderea există doar dacă ziua are mai mult de 5, respectiv 2 știri; altfel ziua e doar grila.</li>
+<li><strong>Grila:</strong> restul, în ordine, câte 4 (<code>wide</code>) sau 3 (<code>mid</code>) pe rând, cu <code>grid</code> egal cu numărul pe rând. Ultimul rând scurt păstrează lățimea cardurilor. Pe telefon, câte un <code>headline</code> pe rând.</li>
+<li><strong>Zilele</strong> se compun separat. Fiecare știre apare exact o dată.</li>
+<li><strong>Teste</strong> (<code>news-mosaic.test.ts</code>): deschiderea pe fiecare lățime; alegerea principalei (impact, egalitate, a 7-a nu contează); principala fără imagine, cu rezumat; doar titluri; doar <code>lowRelevance</code>; prea puține știri; zi goală; fiecare știre o dată, pe amestecuri.</li>
+<li><strong>Coperta</strong> (<code>news-cover.ts</code>):
+<ul>
+<li><code>coverHue(category)</code>: crypto <code>#F5A524</code>, stocks <code>#3D8BFD</code>, macro <code>#2EC4B6</code>, geopolitics <code>#B07CFF</code>, altfel <code>#8F9BB3</code>;</li>
+<li><code>coverCurves(id)</code>: trei curbe în cutia 320 × 180, câte un punct la 10 unități. Fiecare curbă e o sumă de două sinusuri, cu amplitudinea, frecvența și faza luate dintr-un mulberry32 pornit din FNV-1a pe unitățile UTF-16 ale id-ului. Valorile sunt rotunjite la 0,01; opacitatea e 0,55 / 0,32 / 0,18, iar grosimea 1,6 / 1,3 / 1,1;</li>
+<li>aceeași știre dă aceleași numere și în Swift (<code>NewsCoverArt</code>). Testele fixează sămânța lui <code>abc123</code> (951228933) și punctele 0 și 16 ale celor trei curbe, pe ambele platforme (<code>news-cover.test.ts</code>, <code>NewsMosaicTests.coverNumbers</code>).</li>
+</ul></li>
+<li><strong>iOS</strong> are aceeași funcție în Swift (<code>NewsMosaic.compose</code>, <code>leadIndex</code>), calculată în afara firului principal odată cu <code>NewsFeed.layout</code>, verificată pe aceleași cazuri (<code>NewsMosaicTests</code>). Rândul are în plus <code>listed</code>: un rând de listă de telefon aflat imediat sub alt rând de listă, care stă la 4 pt în loc de golul mozaicului.</li>
+</ul>
+<h3>§8 Site</h3>
+<ul>
+<li><strong><code>src/web/pages/News.tsx</code></strong> e rescris:
+<ul>
+<li>filtrele ca în design, cu aceeași stare și aceiași parametri ca acum. Pe desktop: categoriile ca file cu linie aurie, apoi intervalul, sentimentul, sursa, meniul „Simboluri” și căutarea pe un rând (sub 1180 px rândul lor trece sub file, cu căutarea întinsă). Pe telefon: categoriile ca rând de chip-uri care se derulează, intervalul și butonul „Filtre” cu numărul filtrelor active, care deschide un panou cu etichete (sentimentul cu „Oricare”, sursa, simbolurile), apoi căutarea pe toată lățimea;</li>
+<li>antetul fiecărei zile („Azi” / „Ieri” și data, cu auriu);</li>
+<li>întoarcerea din știre (navigare POP) găsește lista cum a lăsat-o: filtrele și poziția derulării se țin în modul paginii și se refac după ce se încarcă știrile; o deschidere nouă a paginii pornește de la zero;</li>
+<li><code>composeMosaic</code> cu aranjarea după lățimea containerului (<code>ResizeObserver</code>);</li>
+<li>casetele din <code>src/web/components/news/NewsTiles.tsx</code>: <code>NewsTile</code> (<code>lead</code>, <code>card</code>, <code>headline</code>), <code>ScoreBadge</code>, <code>NewsMeta</code>, <code>Picture</code>; coperta în <code>NewsCover.tsx</code> (care ține și <code>CAT_LABEL</code>, reexportat din <code>NewsTiles.tsx</code>, fără import circular);</li>
+<li><code>MosaicRows</code>: o coloană de <code>headline</code> pe ecran lat e panoul „Cele mai noi” (<code>panel</code>, linii subțiri între titluri, fiecare titlu <code>flex-1</code>, deci panoul are înălțimea principalei); altfel coloana pune casetele una sub alta, <code>flex-1</code> fiecare. Titlul are imaginea mică (96 × 72, pe telefon 104 × 78), titlul pe toată lățimea rămasă și, dedesubt (<code>mt-auto</code>), metadatele cu scorul <code>sm</code> la capăt.</li>
+</ul></li>
+<li><strong>Fiecare casetă</strong> e un <code>&lt;Link to="/news/&lt;id&gt;"&gt;</code>. Imaginile au <code>loading="lazy"</code>, <code>decoding="async"</code> și locul rezervat cu <code>aspect-ratio</code> sau mărime fixă.</li>
+<li><strong><code>Picture</code></strong> desenează mereu coperta (<code>NewsCover</code>, mărimea <code>lg</code> / <code>md</code> / <code>sm</code>). Imaginea stă deasupra, cu <code>opacity-0</code> până la <code>onLoad</code>, apoi apare în 0,2 s; la <code>onError</code> nu se mai desenează. Locul nu e niciodată gol.</li>
+<li><strong><code>NewsCover</code></strong>:
+<ul>
+<li>fondul e un gradient închis cu un <code>radial-gradient</code> în culoarea categoriei;</li>
+<li>un <code>svg</code> cu <code>viewBox</code> 320 × 180 și <code>preserveAspectRatio="none"</code> desenează caroiajul (fără el la <code>sm</code>), zona de sub prima curbă (<code>linearGradient</code> cu id din <code>useId</code>) și cele trei curbe (<code>vector-effect: non-scaling-stroke</code>);</li>
+<li>marca: logoul simbolului (<code>CoinLogo</code>) sau iconița temei (<code>topicIconOf</code>, din <code>icons.tsx</code>), pe pătratul de sticlă, plus eticheta categoriei. La <code>lg</code> stau la mijloc, la <code>md</code> în colțul stânga jos, centrate pe verticală una cu alta; la <code>sm</code> e doar marca, de 30 px;</li>
+<li>la <code>lg</code>, simbolul e în fundal: <code>font-size: min(128px, 45cqh)</code>, cu <code>container-type: size</code> pe stratul lui.</li>
+</ul></li>
+<li><strong><code>src/web/pages/NewsStory.tsx</code></strong> e pe ruta <code>/news/:id</code>:
+<ul>
+<li>știrea vine din cache-ul listei (React Query) sau din <code>GET /api/news/:id</code>;</li>
+<li>textul vine din <code>/api/news/:id/article</code>;</li>
+<li>caseta Sentiment are scorul mare cu cuvântul lui (Pozitiv / Negativ / Neutru), bara de la −1 la +1 și „De ce acest scor?” (<code>ScoreWhy</code>; pe ecran lat deschis în casetă, cu <code>inline</code>, altfel pliat). „Analizează” apare când utilizatorul are scorarea cu AI pornită și cheia furnizorului setată, iar scorul nu e deja al unui AI; răspunsul actualizează știrea și invalidează lista;</li>
+<li>„Înapoi” revine în listă (<code>navigate(-1)</code>) când știrea a fost deschisă din listă, altfel merge la <code>/news</code>; o știre care nu mai există arată „Știrea nu mai există” și legătura spre Știri;</li>
+<li>stările textului: schelet cât se citește; textul întreg cu inițiala mare; „&lt;Sursa&gt; nu oferă textul articolului fără abonament.”, „&lt;Sursa&gt; nu permite citirea automată a articolului.” sau „Textul articolului nu a putut fi citit.” cu „Reîncearcă” (<code>?fresh=1</code>) și „Deschide la sursă”; sub un text întreg, „Textul a fost citit de pe &lt;site&gt; la deschidere. Drepturile aparțin &lt;sursei&gt;.”.</li>
+</ul></li>
+<li><strong>Fonturile:</strong> Geist peste tot, nimic serif.</li>
+</ul>
+<h3>§9 iOS (<code>Sentiq.iOS</code>)</h3>
+<ul>
+<li><strong>Modele:</strong> <code>NewsItem.image: String?</code> și <code>NewsArticle</code> (stare și blocuri).</li>
+<li><strong><code>NewsFeed.layout</code></strong> calculează în afara firului principal și rândurile mozaicului (<code>NewsDay.rows</code>), pentru aranjarea paginii: <code>NewsMosaic.layout(width:)</code> dă <code>mid</code> de la 700 pt de pagină (fără margini), altfel <code>phone</code>. Când lățimea schimbă aranjarea (iPad rotit, bara laterală, Split View), <code>setMosaic</code> refă rândurile tot în afara firului principal. Lista arată scheletul până când rândurile sunt calculate pentru aranjarea curentă (<code>laidOut</code>), deci niciun cadru nu apare în aranjarea greșită. Și pagina ținută de la deschiderea trecută (FD-CACHE) se așază tot așa, la primul <code>setMosaic</code>, niciodată în <code>init</code>-ul fluxului (care rulează pe firul principal de fiecare dată când se construiește ecranul).</li>
+<li><strong><code>NewsView</code></strong> arată mozaicul într-un <code>LazyVStack</code>, un rând de mozaic pe rând de stivă, cu antete de zi („Azi” mare, data cu majuscule mici). Pe iPad, intervalul și căutarea stau pe același rând. Panoul lateral al știrii de pe iPad (FD-V6-3) dispare: ca în designul aprobat, fiecare casetă deschide ecranul știrii, pe iPhone și pe iPad.</li>
+<li><strong>Rândurile</strong> au propriul <code>Layout</code> (<code>NewsMosaicRowLayout</code>): coloanele după <code>span</code> din <code>grid</code>, toate cât cea mai înaltă. Imaginile cardurilor au înălțimea dată doar de lățime (<code>aspectRatio</code> + <code>fixedSize</code>). Cele două carduri de lângă principală (iPad) au <code>maxHeight: .infinity</code> și împart înălțimea ei. <code>NewsSplitLayout</code> și caseta lată dispar.</li>
+<li><strong>Titlul</strong> (<code>headline</code>) e un rând-card (<code>Theme.rowRadius</code>) cu o singură înălțime, 106 pt (miniatura 112 × 84 și 11 pt de margine). Miniatura e prima, apoi titlul pe cel mult 3 rânduri, la 15 pt, și, jos, metadatele cu scorul <code>sm</code>. Rândurile listei stau la 4 pt unul de altul (<code>Row.listed</code>); scheletul telefonului are aceleași rânduri.</li>
+<li><strong>Imaginile</strong> se încarcă prin <code>NewsImageCache</code>: <code>APIClient.raw(path, query:)</code> cu sesiunea, decodare direct la mărimea casetei cu ImageIO (miniatură, în trepte de 200 px) și <code>byPreparingForDisplay()</code>, totul în afara firului principal (altfel commit-ul cadrului așteaptă conversia pe firul principal: măsurat, 55–64 ms la deschiderea filei). Cache în memorie (<code>NSCache</code>, 96 MB). O imagine pe care serverul n-o are (404) se ține minte pentru sesiune. Locul imaginii e rezervat. <code>NewsPicture</code> desenează coperta (<code>NewsCover</code>) până sosește imaginea, apoi cele două trec una în alta (0,2 s). Locul nu e niciodată gol, iar sub o imagine afișată coperta nu se mai desenează. Fără imagine sau la o imagine care nu se încarcă, rămâne coperta. O imagine deja în cache apare din primul cadru al casetei (citită din <code>NSCache</code> în <code>body</code>), deci un rând derulat înapoi nu clipește.</li>
+<li><strong><code>NewsCover</code></strong> e coperta site-ului în SwiftUI:
+<ul>
+<li><code>LinearGradient</code> și <code>EllipticalGradient</code> în culoarea categoriei;</li>
+<li>un <code>Canvas</code> desenează caroiajul, zona de sub prima curbă, curbele (<code>NewsCoverArt.curves</code>, aceleași numere ca pe site) și, la <code>lg</code>, simbolul în fundal (<code>min(128, 45% din înălțime)</code>);</li>
+<li>marca: logoul sau simbolul SF al temei pe pătratul de sticlă, cu eticheta categoriei; la mijloc la <code>lg</code>, în colțul stânga jos la <code>md</code>, doar marca la <code>sm</code>.</li>
+</ul>
+Curbele se calculează în <code>body</code>: 99 de puncte pe copertă, o lucrare mică.</li>
+<li><strong>Marca știrii</strong> e logoul simbolului (al companiei în pătratul acțiunilor) sau iconița temei pe pătrat auriu. Tema se calculează după cuvinte, fără simboluri (<code>NewsTopic.plain</code>), ca pe site, o dată pe știre, în afara firului principal.</li>
+<li><strong><code>NewsStoryView</code></strong> e ecranul împins al știrii:
+<ul>
+<li>pe iPhone imaginea e sus, pe toată lățimea, sub butoanele glass (înapoi, partajare, Safari); urmează categoria, titlul și metadatele, caseta de scor cu „De ce acest scor?”, introducerea, textul, alte surse și „Deschide la sursă”;</li>
+<li>pe iPad lat, coloana din dreapta are Sentiment și Alte surse;</li>
+<li>textul e în SF Pro, cu <code>Text</code> pe paragrafe, într-un <code>LazyVStack</code>, selectabil;</li>
+<li>„Deschide la sursă” deschide <code>SafariView</code>, ca acum; la fel butonul Safari din toolbar;</li>
+<li>aranjamentul lat începe de la 820 pt de pagină: articolul (cel mult 760 pt), apoi coloana de 290 pt cu Sentiment, alte surse și „Deschide la sursă”;</li>
+<li>„Trimite la analiză” stă în caseta Sentiment; alte surse rămân panoul pliat (FD-NEWSSOURCES), iar secțiunea „Simboluri” rămâne la final, cu panourile ei;</li>
+<li>un articol citit se ține în memorie pentru sesiune (40 de știri), deci o știre redeschisă își arată textul imediat.</li>
+</ul></li>
+<li><strong>Auditul vizual</strong> (doar Debug):
+<ul>
+<li><code>-audit.news story[:n]</code> deschide a n-a știre;</li>
+<li><code>-audit.storyWide</code> forțează aranjamentul lat pe un simulator care nu se poate roti;</li>
+<li><code>-audit.newsPhone</code> forțează așezarea de telefon, la 402 pt lățime, pe simulatorul de iPad.</li>
+</ul></li>
+<li><strong>Regulile aplicației rămân:</strong> titlul în toolbar, butoane glass rotunde, fără dividere, rânduri-card, soft scroll edge.</li>
+</ul>
+<h2 id="td-tradedays">TD-TRADEDAYS — implementează FD-TRADEDAYS</h2>
+<h3>1. Serverul calculează zilele (o singură sursă pentru site și iOS)</h3>
+<ul>
+<li><strong><code>src/server/exchange/trade-days.ts</code></strong> (pur):
+<ul>
+<li><code>DaySums { trades, wins, losses, won, lost, net, used, usedUnknown, unknown }</code>;</li>
+<li><code>TradeDay = DaySums &amp; { day: 'YYYY-MM-DD'; since: number | null }</code>;</li>
+<li><code>sumsCurrency(rows)</code>: moneda comună a rândurilor sau, când sunt mai multe, <code>'USD'</code>;</li>
+<li><code>tradeDays(rows, { tz, from, to, currency, rate })</code>: <code>{ days, open }</code>.</li>
+</ul></li>
+<li><strong>Calculul lui <code>tradeDays</code>:</strong>
+<ul>
+<li><code>days</code> are o intrare pentru fiecare zi calendaristică între <code>dayKey(from, tz)</code> și <code>dayKey(to, tz)</code>, cea mai veche prima; zilele fără tranzacții au <code>trades: 0</code>;</li>
+<li>un rând închis intră în <code>dayKey(closedAt, tz)</code>; unul în afara intervalului e ignorat (nu se întâmplă, <code>mergeHistory</code> le filtrează deja);</li>
+<li><code>open</code>: sumele rândurilor deschise, sau <code>null</code> dacă nu sunt;</li>
+<li><code>since</code> = <code>from</code>, doar la prima zi și doar când <code>from</code> nu e miezul nopții ei (7z / 30z / 90z);</li>
+<li><code>rate(currency)</code>: 1 pentru moneda sumelor, altfel cursul în USD sau <code>null</code>. Un pnl fără curs crește <code>unknown</code>; o marjă fără curs crește <code>usedUnknown</code>;</li>
+<li>sumele se rotunjesc la 1e-8, pentru zgomotul din virgulă mobilă.</li>
+</ul></li>
+<li><strong><code>mergeHistory</code></strong> întoarce și <code>all</code>, toate rândurile perioadei înainte de tăierea la 2000. <code>historyOf</code> calculează zilele din <code>all</code>, deci sunt complete și când lista e scurtată.</li>
+<li><strong><code>TradeHistory</code></strong> primește:
+<ul>
+<li><code>days: TradeDay[]</code>;</li>
+<li><code>open: DaySums | null</code>;</li>
+<li><code>sumsCurrency: string</code>.</li>
+</ul></li>
+<li><strong>Cursurile:</strong> <code>usdRate</code> (Twelve Data, apoi perechea USDT) se mută înaintea lui <code>historyOf</code>. Se cere doar pentru monedele care nu sunt dolari, și doar când rândurile au mai multe monede.</li>
+<li><strong>„Toate”</strong>, prin <code>mergeAllDays(parts)</code> în <code>all-accounts.ts</code>:
+<ul>
+<li>fiecare cont are deja zilele lui, complete, în moneda lui;</li>
+<li>la mai multe monede, sumele unui cont se schimbă în USD cu cursul monedei lui; un cont fără curs trece tranzacțiile lui la <code>unknown</code> / <code>usedUnknown</code>;</li>
+<li>zilele se adună pe cheie; conturile citite cu eroare lipsesc, ca din listă (avertismentul existent).</li>
+</ul></li>
+</ul>
+<h3>2. Site</h3>
+<ul>
+<li><strong><code>src/web/components/TradeDays.tsx</code>:</strong>
+<ul>
+<li><code>DailyPnlPanel</code>: panoul „Câștig zilnic”, cu rândul de sus și cele două grafice SVG (trendul cumulat cu zona lui, barele zilnice) pe aceeași axă a zilelor. Hover-ul urmează modelul graficului din „Azi” (<code>useSize</code>, caseta lângă linie, niciodată în afara panoului). Graficul are <code>tabIndex=0</code> și se mișcă cu săgețile stânga / dreapta (Home / End: prima / ultima zi, Esc: închide caseta); o regiune <code>aria-live</code> ascunsă, mereu prezentă, spune ziua aleasă din taste, nu și pe cea de sub mouse; cât se citește istoricul, <code>DailyPnlPlaceholder</code> ține locul panoului, cu aceeași înălțime (în afară de „Azi”);</li>
+<li><code>DayHead</code>: antetul zilei, pe rândul tabelului (<code>&lt;th colSpan scope="rowgroup"&gt;</code>, antetul rândurilor din <code>&lt;tbody&gt;</code>-ul zilei) și, cu <code>compact</code>, pe cardurile de telefon. În tabel, conținutul antetului e <code>sticky left-5</code>, cu <code>max-width: calc(100cqw − 2,5rem)</code>; învelișul tabelului e <code>@container</code>. Astfel, un tabel derulat pe orizontală (12 coloane în „Toate” la 900 px) își păstrează sumele zilei în vedere.</li>
+</ul></li>
+<li><strong><code>src/web/trade-days.ts</code></strong> (pur): <code>dayChart</code> (cumulatul, zilele câștigătoare și pierzătoare, cea mai bună și cea mai slabă zi), <code>showsChart</code>, <code>niceCeil</code> / <code>chartScales</code> (pașii 1, 1,2, 1,5, 2, 2,5, 3, 4, 5, 6, 8), <code>dayWord</code> („Azi” / „Ieri”), <code>dayGroups(rows, tz)</code> (grupul „Deschise”, apoi zilele, cele mai noi întâi, din rândurile afișate).</li>
+<li><strong><code>TradeHistory.tsx</code>:</strong>
+<ul>
+<li><code>HistoryTable</code> și <code>HistoryCards</code> primesc grupurile: un <code>&lt;tbody&gt;</code> pe zi, cu rândul de antet;</li>
+<li><code>TradeHistoryPanel</code> și <code>AllTradeHistoryPanel</code> pun <code>DailyPnlPanel</code> deasupra, din aceeași interogare (aceeași cheie, deci o singură cerere);</li>
+<li><code>historyDays(h)</code> dă sumele fiecărui grup; un server fără <code>days</code> (dinainte) dă <code>null</code>: fără grafic, fără antete, rândurile într-o singură listă.</li>
+</ul></li>
+</ul>
+<h3>3. iOS</h3>
+<ul>
+<li><strong><code>TradesModels.swift</code>:</strong> <code>TradeHistory</code> primește <code>days: [TradeDay]?</code>, <code>open: DaySums?</code> și <code>sumsCurrency: String?</code>, opționale pentru serverul de dinainte; <code>TradeDay</code> își decodează sumele din același obiect JSON ca ziua.</li>
+<li><strong><code>TradeDays.swift</code></strong> (nou):
+<ul>
+<li><code>DailyPnlCard</code>: Swift Charts. Cumulatul: <code>AreaMark</code> + <code>LineMark</code>, cu <code>RuleMark</code> punctat pe 0. Ziua: <code>RectangleMark</code> de la −0,31 la +0,31 în jurul zilei (un <code>BarMark</code> cu <code>width: .ratio</code> pe un x numeric nu desena nimic), cu <code>RuleMark</code> pe 0. Etichetele scărilor au aceeași lățime pe ambele grafice, ca ele să înceapă și să se termine pe aceeași verticală;</li>
+<li>o singură selecție pentru ambele grafice: <code>chartXSelection</code> urmărește apăsarea și tragerea, iar un strat de tap (<code>proxy.value(atX:)</code>) alege ziua la o atingere scurtă; aceeași zi atinsă din nou închide caseta. Caseta e în <code>chartOverlay</code>, lângă linia zilei, pe partea cu loc;</li>
+<li>VoiceOver: legendele și ambele grafice sunt un singur element ajustabil („Câștig zilnic”), cu rezumatul perioadei ca valoare; glisarea în sus sau în jos alege ziua, iar valoarea devine textul casetei. Elementele proprii ale graficelor sunt ascunse;</li>
+<li>statisticile de sus au fiecare lățimea întreagă (spațiile dintre ele cedează); totalul se micșorează puțin la un text foarte mare; Dynamic Type e limitat la <code>xxLarge</code> în rândul lor și pe axa zilelor;</li>
+<li><code>DayHeaderView</code> pe iPhone; <code>DayHeaderRow</code> pe iPad, pe un rând de la 1000 pt de tabel (orizontal), altfel pe două rânduri pentru toate zilele (ziua, apoi sumele aliniate la dreapta);</li>
+<li><code>DailyPnlCardSkeleton</code> și <code>DayHeaderSkeleton</code> (FD-SKEL): forma cardului și a antetului cât se încarcă istoricul, cu titlul, etichetele și legendele reale și aceleași înălțimi;</li>
+<li><code>TradeDaysMath</code>: cumulatul, scările, zilele câștigătoare și pierzătoare, numele zilelor (în fusul din setări), gruparea rândurilor, rezumatul pentru VoiceOver.</li>
+</ul>
+Calculul graficului se face o dată, în <code>init</code>-ul cardului, nu în <code>body</code>; cardul primește <code>.id(h.fetchedAt)</code>, deci o citire nouă îl reface și închide caseta.</li>
+<li><strong><code>TradeHistoryView</code>:</strong>
+<ul>
+<li>cardul graficului e primul, sub alegerea perioadei (pe iPad, sub bara de unelte);</li>
+<li>apoi grupul „Deschise”, apoi zilele, fiecare cu antetul ei în locul lui <code>SectionCaption</code>;</li>
+<li>scheletul de încărcare are cardul (în afară de „Azi”) și un antet de zi, deci nimic nu se mută când vin datele;</li>
+<li>gruparea rândurilor folosește <code>closedAt</code> (cele deschise merg în grupul lor);</li>
+<li><code>-audit.tradesPhone</code> (doar DEBUG): aspectul de telefon pe simulatorul de iPad, pentru auditul vizual.</li>
+</ul></li>
+</ul>
+<h3>4. Teste</h3>
+<ul>
+<li><strong>Serverul:</strong> <code>trade-days.test.ts</code> verifică:
+<ul>
+<li>zilele din perioadă, cu cele goale și <code>since</code>;</li>
+<li>gruparea după fusul orar, aproape de miezul nopții;</li>
+<li>sumele, <code>unknown</code> și <code>usedUnknown</code>;</li>
+<li>monedele mixte și lipsa unui curs;</li>
+<li>rândurile deschise;</li>
+<li>combinarea pentru „Toate”;</li>
+<li><code>mergeHistory().all</code>.</li>
+</ul></li>
+<li><strong>Site:</strong> <code>trade-days.test.ts</code> (<code>dayGroups</code>, cumulatul, scările, <code>showsChart</code>) și testele de randare din <code>trade-history.test.ts</code> (antetele, un <code>&lt;tbody&gt;</code> pe zi, serverul fără zile).</li>
+<li><strong>iOS:</strong> <code>TradeDaysTests</code> verifică decodarea (cu zile și fără), cumulatul și scările, <code>niceCeil</code>, când apare graficul, gruparea după fusul din setări, numele zilelor și lipsurile.</li>
+</ul>
+
+<h2 id="td-chartown">TD-CHARTOWN — implementează FD-CHARTOWN</h2>
+<h3>1. Modelul (<code>src/shared/chart-own.ts</code>, <code>layouts.ts</code>)</h3>
+<ul>
+<li><code>CHART_OWN_KEYS</code>: cheile din <code>charts</code> care sunt ale fiecărui grafic: <code>showPositions</code>, <code>showLma</code>, <code>lmaHidden</code>, <code>showSlingshot</code>, <code>slingshotHidden</code>, <code>showVwap</code>, <code>vwapHidden</code>, <code>legendCollapsed</code>, <code>lmaPane</code>, <code>paneOrder</code>. Restul cheilor din <code>charts</code> (<code>symbol</code>, <code>logScale</code>, <code>listId</code>) rămân comune.</li>
+<li><code>chartOwnSchema</code> = <code>{ charts: { cele 10 chei, cu valorile implicite din <code>charts</code> }, studies: studiesSchema }</code>; <code>layoutCellSchema</code> primește <code>own: chartOwnSchema.optional()</code>.</li>
+<li>Funcțiile pure, folosite de site și oglindite în iOS:
+<ul>
+<li><code>ownOf(settings)</code>: indicatorii comuni, ca <code>own</code>;</li>
+<li><code>withOwn(settings, own)</code>: setările văzute de un grafic (cheile lui peste cele comune);</li>
+<li><code>splitOwn(patch)</code>: dintr-o schimbare de setări, partea graficului (<code>charts.&lt;cheile lui&gt;</code>, <code>studies</code>) și restul;</li>
+<li><code>mergeOwn(own, part)</code>: <code>charts</code> îmbinat, <code>studies</code> înlocuit;</li>
+<li><code>sameOwn(a, b)</code>: egalitate adâncă, fără ordinea cheilor.</li>
+</ul></li>
+<li><code>layoutSyncSchema.interval</code>: implicit <code>false</code>.</li>
+<li><code>salvageChartLayouts</code>: o aranjare care nu se citește întreagă e citită din nou fără <code>own</code>-urile care nu trec schema (graficul acela ia indicatorii comuni). Abia apoi, ca înainte, se trece la aranjarea implicită.</li>
+<li>La salvare (<code>PUT /api/settings</code>), schema rămâne strictă: un indicator nevalid e refuzat, iar formularul lui arată eroarea, ca până acum.</li>
+</ul>
+<h3>2. Serverul</h3>
+<ul>
+<li><code>chartLayouts</code> intră în <code>USER_KEYS</code> (FD-CHARTOWN §7): rămăsese globală, deci o aranjare pentru toate conturile, salvată doar de admin (celălalt cont primea 403).</li>
+<li>Migrarea 23, într-o tranzacție:
+<ol>
+<li>un rând în <code>user_settings</code> pentru fiecare admin care nu are, dacă rândul global are aranjare;</li>
+<li>aranjarea din rândul global <code>app</code> copiată la admini, unde nu au deja una;</li>
+<li><code>JSON_MODIFY(value, '$.chartLayouts.sync.interval', CAST(0 AS BIT))</code> unde e <code>true</code>.</li>
+</ol>
+Rândul global își păstrează aranjarea, dar n-o mai citește nimeni.</li>
+<li>Migrarea 24 repetă exact pașii migrării 23 (<code>CHARTOWN_MOVE</code>). Migrarea 23 a rulat pe baza reală de pe Mac, înainte de deploy. Instanța veche de pe Azure, încă pornită, a rescris apoi rândul adminului doar cu cheile ei, fără aranjare, la prima salvare a setărilor. Migrarea 24 rulează la pornirea instanței noi, după ce cea veche e oprită; unde 23 a rămas, nu schimbă nimic.</li>
+<li>Nimic de pe server nu citește indicatorii graficelor; boții și semnalele citesc <code>indicator</code>, <code>lma</code> și <code>vwapInd</code>, care rămân comune.</li>
+</ul>
+<h3>3. Site</h3>
+<ul>
+<li><code>layout-cells.ts</code>:
+<ul>
+<li><code>cellsFor(saved, urlKey, tf, sync, common)</code> dă fiecărei celule fără <code>own</code> indicatorii comuni (<code>common</code> = <code>ownOf(settings)</code>);</li>
+<li><code>resizeCells</code> copiază graficul activ cu tot cu <code>own</code>;</li>
+<li><code>withTimeframe</code> și schimbarea simbolului păstrează <code>own</code>;</li>
+<li><code>sameLayout</code> compară și <code>own</code>.</li>
+</ul></li>
+<li><code>ChartScreen</code>:
+<ul>
+<li><code>layoutRef</code> ține ultima aranjare. <code>CellCtl</code> primește <code>own</code>, <code>ownNow()</code> și <code>onOwn(part, { optimistic, extra })</code>;</li>
+<li><code>onOwn</code> salvează imediat <code>chartLayouts[mode]</code> cu celula schimbată, cu <code>extra</code> (<code>studyMemory</code>) și, pentru graficul activ, cu oglinda comună (<code>charts.&lt;cheile lui&gt;</code>, <code>studies</code>), într-o singură cerere;</li>
+<li>optimist: aranjarea se schimbă pe loc. Neoptimist (formularul unui indicator): se schimbă la răspunsul serverului, iar promisiunea îi dă formularului eroarea;</li>
+<li>efectul de salvare existent adaugă oglinda graficului activ când diferă de cea comună (la un clic pe alt grafic);</li>
+<li><code>DEFAULT_SYNC.interval = false</code>.</li>
+</ul></li>
+<li><code>Charts.tsx</code> (<code>ChartView</code>):
+<ul>
+<li><code>prefs</code> și <code>studies</code> vin din <code>withOwn(settings, cell.own)</code>;</li>
+<li><code>remember(patch)</code> trimite prin <code>splitOwn</code> partea graficului la <code>cell.onOwn</code> și restul la <code>saveSettingsPatch</code>;</li>
+<li><code>saveStudies</code> pornește de la <code>cell.ownNow().studies</code> și salvează prin <code>cell.onOwn</code>, cu <code>studyMemory</code> în <code>extra</code>;</li>
+<li>„Scoate toți indicatorii” și „Anulează” citesc tot <code>ownNow()</code>;</li>
+<li>fără <code>cell</code> (graficul din aplicația iOS veche, <code>embedded</code>), totul rămâne pe setările comune.</li>
+</ul></li>
+</ul>
+<h3>4. iOS</h3>
+<ul>
+<li><code>ChartOwn.swift</code> (nou): <code>keys</code>, <code>of(settings)</code>, <code>overlay(settings, own)</code>, <code>split(patch)</code>, <code>merge(own, part)</code> și <code>same</code>, ca pe site.</li>
+<li><code>ChartLayouts</code>:
+<ul>
+<li><code>Cell.own: JSONValue?</code>, citit și scris (un <code>own</code> care nu e obiect e ignorat);</li>
+<li><code>cells(for:…common:)</code> dă celulelor fără <code>own</code> indicatorii comuni; <code>resize</code>, <code>withTimeframe</code> și <code>withSymbol</code> îl păstrează;</li>
+<li><code>Sync.interval = false</code>.</li>
+</ul></li>
+<li><code>ChartEngine</code>:
+<ul>
+<li><code>base</code> = setările comune; <code>settings</code> = <code>overlay(base, own)</code>, deci tot motorul, <code>ChartCore</code> și foile citesc graficul lor fără alte schimbări;</li>
+<li><code>setOwn(_:)</code> recalculează doar când indicatorii diferă;</li>
+<li><code>save(patch, optimistic, raw:)</code>: cu <code>onOwn</code>, partea graficului se aplică pe loc și merge la grilă, iar restul pleacă pe drumul obișnuit. <code>raw: true</code> e salvarea grilei, care nu se mai împarte;</li>
+<li><code>onSettings</code> și <code>adopt</code> lucrează pe <code>base</code>.</li>
+</ul></li>
+<li><code>ChartGrid</code>:
+<ul>
+<li><code>apply()</code> dă fiecărui motor <code>own</code>-ul celulei lui;</li>
+<li><code>ownChanged</code> scrie <code>screen.cells[i].own</code> și salvează aranjarea, cu oglinda comună dacă graficul e activ;</li>
+<li><code>save()</code> adaugă oglinda graficului activ când diferă;</li>
+<li>în modul <code>single</code> (un grafic peste o pagină, fără <code>own</code>), o schimbare salvează setările comune ca până acum și, în plus, <code>own</code>-ul graficului activ din aranjarea salvată a dispozitivului.</li>
+</ul></li>
+</ul>
+<h3>5. Teste</h3>
+<ul>
+<li><code>chart-own.test.ts</code>: <code>ownOf</code>, <code>withOwn</code>, <code>splitOwn</code>, <code>mergeOwn</code>, <code>sameOwn</code>; schema (<code>own</code> valid, refuzat la salvare, salvat din nou la citire); <code>interval</code> implicit oprit.</li>
+<li><code>layout-cells.test.ts</code>: completarea <code>own</code>, un loc nou care copiază graficul activ, <code>own</code> păstrat la interval și la simbol, <code>sameLayout</code>.</li>
+<li>Server:
+<ul>
+<li><code>schema.test.ts</code>: migrarea 23 mută aranjarea la admin (rând creat), lasă contul fără aranjare cum era, oprește intervalul, iar a doua rulare nu schimbă nimic;</li>
+<li><code>chart-layouts.test.ts</code>: un cont obișnuit își salvează aranjarea cu indicatorii fiecărui grafic, a adminului rămâne separată, un indicator nevalid e refuzat, iar unul salvat demult care nu mai trece e scos singur.</li>
+</ul></li>
+<li>iOS: <code>ChartOwnTests</code> (overlay, split, merge, celulele cu <code>own</code>, citirea și scrierea).</li>
+<li>În browser și pe simulator: două grafice ANT, 1m și 5m, cu indicatori diferiți; reîncărcarea păstrează totul; un loc nou copiază graficul activ.</li>
+</ul>
+
+<h2 id="td-etorocrypto">TD-ETOROCRYPTO — Monede pe eToro (4 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fd-etorocrypto">FD-ETOROCRYPTO</a>.</p>
+
+<h3>§1 Moneda și instrumentul eToro (<code>src/shared/etoro-coins.ts</code>)</h3>
+<ul>
+<li><code>chartCoin(symbol)</code>: „BTC/USDT”, „BTC/USDT:USDT” și „BTC/USD” dau <code>{ coin: 'BTC' }</code>. Altă cotare (nu USDT, USDC sau USD) dă <code>null</code>.</li>
+<li><code>ETORO_COIN_ALIASES = { IOTA: 'MIOTA', LUNA: 'LUNA2' }</code> și <code>XM_SCALE = 1e6</code>.</li>
+<li><code>etoroCandidates(coin)</code>: întâi numele eToro (alias sau moneda), apoi moneda cu <code>XM</code>.</li>
+<li><code>coinOfEtoro(symbolFull)</code>: drumul invers (<code>SHIBXM</code> dă <code>{ coin: 'SHIB', scale: 1e6 }</code>, <code>MIOTA</code> dă <code>IOTA</code>), cu scara 1 altfel.</li>
+<li>Locul e în <code>shared</code>: le folosesc serverul (ordinele, portofoliul, istoricul) și site-ul.</li>
+</ul>
+
+<h3>§2 Ordinele (<code>EtoroTrader</code>, <code>trading/etoro.ts</code>)</h3>
+<ul>
+<li><code>resolve</code>: un simbol cu „/” e o monedă. Se caută în lista eToro (<code>listedNow</code>, citită cel mult o dată la 6 ore), doar printre instrumentele de tip 10, după <code>etoroCandidates</code>. Rezultatul ține și <code>crypto: true</code>, <code>scale</code> și <code>chart</code> (perechea graficului, pentru prețul de rezervă). Un simbol fără „/” merge ca până acum (căutarea eToro, apoi lista).</li>
+<li>Scara (doar la „în milioane”) se aplică la granița cu eToro:
+<ul>
+<li>prețul citit (<code>lastOf</code>) se împarte la scară;</li>
+<li>la trimitere, unitățile se împart la scară, iar prețurile (<code>triggerRate</code>, <code>limitRate</code>, <code>stopLossRate</code>, <code>takeProfitRate</code>) se înmulțesc;</li>
+<li>în pozițiile citite (<code>portfolio</code>), unitățile se înmulțesc și prețurile se împart;</li>
+<li>la închidere, <code>UnitsToDeduct</code> se împarte;</li>
+<li>la schimbarea SL/TP: nivelurile citite se împart, cele trimise se înmulțesc. Scara poziției vine din id-ul instrumentului (<code>scaleOfInstrument</code>, din lista eToro).</li>
+</ul></li>
+<li><strong>Eligibilitatea</strong> (<code>POST /api/v2/trading/info/{demo/}eligibility</code>, <code>{ instrumentIds: [id] }</code>):
+<ul>
+<li>doar pentru monede, ținută 6 ore pe cont (cheia de partajare) și instrument;</li>
+<li>e o citire: fără <code>forgetPnl</code>, cu timpul de așteptare al citirilor;</li>
+<li><code>normalize</code> refuză o monedă care nu se poate deschide, o direcție lipsă, un levier care nu e al direcției, o sumă sub minim (<code>minPositionAmount</code> al configurației; altfel <code>minPositionExposure</code>) și un MIT nepermis;</li>
+<li>o eroare la citire dă <code>null</code>, iar regulile de acum rămân.</li>
+</ul></li>
+<li><code>instrument()</code> dă, pentru o monedă, <code>leverages: { long, short }</code> din eligibilitate. Formularul arată doar acele leviere.</li>
+<li>Prețul de rezervă: <code>PriceFallback</code> primește perechea graficului, iar serviciul citește prețul unei perechi „/” ca monedă (<code>readPrice(…, 'spot', …)</code>).</li>
+</ul>
+
+<h3>§3 Portofoliul și istoricul (<code>brokers.ts</code>, eToro)</h3>
+<ul>
+<li>Un instrument de tip Crypto: simbolul e al monedei (<code>coinOfEtoro</code>), unitățile se înmulțesc cu scara, iar prețurile (intrare, acum, SL, TP, ordine) se împart. Valorile în USD (investit, PnL) rămân.</li>
+<li><code>PositionRow.crypto</code> și <code>OrderRow.crypto</code> (noi, ca <code>BalanceRow.crypto</code>) marchează rândurile monedelor.</li>
+<li>Istoricul (<code>closedTrades</code>): același simbol și aceeași scară (cantitatea, intrarea, ieșirea, SL, TP).</li>
+</ul>
+
+<h3>§4 Site</h3>
+<ul>
+<li><code>TRADING.etoro.coins = true</code> (nou în <code>PlatformTrading</code>): contul primește și monede.</li>
+<li>Formularul (<code>eligible</code>): pentru o monedă intră și conturile cu <code>coins</code>; piața e <code>stock</code> (a eToro), iar simbolul trimis e perechea graficului.</li>
+<li><code>web/chart/chart-accounts.ts</code> (nou):
+<ul>
+<li><code>holdsOnChart(account, stock)</code>: un cont de acțiuni cu <code>coins</code> intră și pe graficul unei monede;</li>
+<li><code>chartPortfolio(portfolio, stock)</code>: pe graficul unei monede, contul eToro dă doar rândurile <code>crypto</code>; pe graficul unei acțiuni, doar pe celelalte. Un exchange rămâne cum e.</li>
+<li><code>chartQuote(portfolio, stock, quote)</code>: cotarea liniilor eToro pe graficul unei monede e USD (graficul e în USDT).</li>
+</ul>
+Le folosesc <code>useTradeLines</code>, <code>useTradeEndSound</code> și nucleul iOS (<code>ios-core/trades.ts</code>, <code>trade-ends.ts</code>).</li>
+<li>Semințele formularului (închiderea unei poziții, a unei dețineri; liniile trase): pentru un rând <code>crypto</code> al eToro, simbolul rămâne perechea (<code>BTC/USD</code>), deci serverul o citește ca monedă.</li>
+<li>Tranzacții: pentru pozițiile și ordinele <code>crypto</code>, logo-ul rotund, graficul monedei (<code>/charts/BTC/USDT</code>), eticheta „Crypto” și zecimalele unei monede (SL-ul SHIB: 0,000002805).</li>
+<li>Formularul: eticheta simbolului e „Pereche” pentru o monedă pe eToro.</li>
+</ul>
+
+<h3>§5 iOS</h3>
+<ul>
+<li><code>ChartTrades.loadTrades</code> citește și portofoliile conturilor cu <code>coins</code> pe graficul unei monede. Liniile vin din nucleu (§4).</li>
+<li><code>OrderTicket.eligible</code> ca pe site. <code>PlatformTrading</code> primește <code>coins</code>, iar formularul ia levierele din <code>leverages</code>.</li>
+<li><code>ChartTrades.holdsOnChart(kind:exchange:stock:)</code>, folosit și de <code>canTrade</code>; <code>TradeEndsRead</code> primește <code>stock</code>, ca sunetele de final să ia doar rândurile graficului.</li>
+<li><code>EtoroLeverage.choices(leverages, side)</code>: levierele eToro ale părții (o listă goală: doar 1×); stepperul sare doar între ele.</li>
+<li>Semințele și Tranzacțiile: ca pe site. <code>openChart</code> deschide graficul USDT al monedei pentru un rând <code>crypto</code>.</li>
+</ul>
+
+<h3>§6 Teste</h3>
+<ul>
+<li><code>shared/etoro-coins.test.ts</code>: perechi, alias, „în milioane”, refuzuri.</li>
+<li><code>trading/brokers.test.ts</code>, eToro:
+<ul>
+<li>BTC/USDT deschis cu id-ul crypto;</li>
+<li>SHIB/USDT trimis ca SHIBxM, cu unitățile și prețurile scalate;</li>
+<li>regulile de eligibilitate respectate;</li>
+<li>închiderea și SL/TP pe o poziție „în milioane”;</li>
+<li>o eroare la eligibilitate lasă regulile de acum.</li>
+</ul></li>
+<li><code>exchange/brokers.test.ts</code>: portofoliul și istoricul cu o monedă „în milioane”.</li>
+<li><code>chart-accounts.test.ts</code>: contul eToro pe graficul unei monede, doar rândurile crypto.</li>
+<li>iOS: <code>coinChoices</code> (levierele din reguli) și suita „eToro coins” (eligibilitatea formularului, conturile pe grafic, decodarea rândurilor <code>crypto</code>), pe <code>@MainActor</code>.</li>
+</ul>
+
+<h3>§7 Verificare</h3>
+<ul>
+<li>Cheile eToro răspund „Ip not allowed” de pe Mac (rates, eligibility, ordine); local merge doar <code>/pnl</code>. Ordinele se verifică doar din Azure.</li>
+<li>Local: un server pe o schemă de test, cu <code>setFetchImpl</code> care răspunde ca eToro (lista proprie, căutarea, rates, eligibility, pnl, istoricul). Site-ul a fost verificat prin CDP în Chrome (<code>--mute-audio</code>), iar iOS pe simulatorul iPad (<code>-server.base</code> spre server). Contorul de scrieri eToro a rămas 0.</li>
+<li>După un deploy aprobat, pe Demo: BTC ~50 USD și SHIB (SHIBxM) deschise, SL/TP mutate, închise; pe Real, doar <code>eligibility</code>.</li>
+</ul>
+<h2 id="td-fix-found4dec">TD — FIX-FOUND4DEC (4 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fix-found4dec">FIX-FOUND4DEC</a>.</p>
+<ul>
+<li><strong>FIX-HISTMARGIN</strong>: în <code>TradesModels.swift</code>, <code>TradeHistoryRow.used</code> devine <code>margin</code> (marja serverului, <code>marginOf</code> din <code>trade-history.ts</code>). Îl folosesc rândul (telefon și tabel), detaliul și <code>TradeBreakdown(row)</code> (baza procentelor, ca <code>shared/trade-detail.ts</code>). Test: un rând cu marja serverului diferită de <code>|q·e|/lev</code>, și unul fără marjă.</li>
+<li><strong>FIX-ALLSKELROW</strong>: <code>SkeletonRowCard</code> primește <code>accountLine</code> (un logo de 16 pt și un text <code>.caption</code>, ca <code>RowAccount</code>). <code>TradeRowSkeleton(account:)</code> îl trece mai departe, iar scheletul istoricului pe telefon îl cere când <code>all</code>.</li>
+<li><strong>FIX-LEGENDROOM</strong>: în <code>NativeChartView.legendRow</code>, starea deschisă calculează două mărimi:
+<ul>
+<li><code>need = 44 + n·44 + 2</code>, adică eticheta minimă și butoanele;</li>
+<li><code>room = need ≤ plot − 12 ? plot − 12 : plot + scală − 12</code>.</li>
+</ul>
+Capsula primește <code>.frame(width: room, alignment: .leading)</code>: un cadru fix, transparent și fără atingeri. Eticheta e flexibilă, deci se scurtează prima. Când <code>need &gt; room</code>, butoanele stau într-un <code>ScrollView(.horizontal)</code> de lățime <code>room − 44 − 2</code>, iar eticheta e doar <code>Text(name)</code> (12 pt, o linie): eticheta întreagă are mai multe <code>Text</code>-uri și fiecare s-ar strânge la un glif. Fără măsurători (nicio buclă de așezare).</li>
+<li><strong>FIX-ETOROAVAIL</strong>: <code>OrderTicket.tsx</code>, rândul „Disponibil”: unitatea monedei de bază doar la o vânzare spot în afara eToro (<code>!platform.etoro</code>).</li>
+<li><strong>FIX-STOCKCHART</strong>: în <code>TradesView.openChart(_:account:crypto:)</code>, perechea cu „/” nu mai înseamnă monedă. Pe un cont de broker: graficul acțiunii (<code>parts.first</code>, USD), ca <code>PositionDetailView.openChart</code>.</li>
+<li><strong>FIX-ALLEMPTY</strong>: <code>allList</code> nu mai pune <code>allEmpty</code> în <code>List</code>. Când <code>all.accounts</code> e gol: un <code>ScrollView</code> cu <code>EmptyScreen</code> (<code>containerRelativeFrame</code> e stabil acolo), legătura „Istoric tranzacții” ca <code>NavigationLink</code> (<code>listLink</code> merge doar în <code>List</code>) și <code>.refreshable</code>. <code>historyLink</code> primește <code>inList</code>.</li>
+</ul>
+<h2 id="td-etorofees">TD-ETOROFEES — Comisioanele eToro (4 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fd-etorofees">FD-ETOROFEES</a>.</p>
+
+<h3>§1 Calculul (pur)</h3>
+<p><code>src/server/exchange/etoro-fees.ts</code>, nou:</p>
+<ul>
+<li><code>EtoroOpenCost</code> = <code>{ fee: number | null; taxes?: number; settlement: string | null; units: number | null }</code>.
+<ul>
+<li>Câmpurile sunt citite din <code>orders:lookup</code>: suma <code>openingData.fees</code>, suma <code>openingData.taxes</code> (separat, doar la deschidere), <code>asset.settlementType</code> și suma <code>openingData.units</code>, pe <code>positionExecutions</code>. Un <code>openingData</code> identic cu unul deja numărat (aceeași deschidere, repetată pentru fiecare bucată a unei poziții închise parțial) nu se mai adună (5 dec., FD-ETOROFEES §3).</li>
+<li><code>fee: null</code> înseamnă „ordinul nu poate fi citit” (404). Se păstrează ca să nu fie cerut din nou.</li>
+<li>Funcția care îl citește e <code>parseOpenCost(body)</code>.</li>
+</ul></li>
+<li><code>etoroTradeFees(basis, cost)</code> → <code>{ open, close } | null</code>, rotunjite la cent. <code>basis</code> = <code>{ units, openRate, closeRate, leverage, isBuy, crypto }</code>, unitățile și prețurile fiind cele ale eToro (nescalate).
+<ul>
+<li><strong>Cu ordinul citit:</strong>
+<ul>
+<li><code>share = min(1, units ÷ cost.units)</code>;</li>
+<li><code>open = (cost.fee + taxes) × share</code>;</li>
+<li>la o acțiune reală (<code>settlement</code> REAL, nu monedă), <code>close = cost.fee</code>, suma fixă, la fiecare închidere;</li>
+<li>la un CFD pe acțiuni al cărui comision (<code>cost.fee × share</code>) e, la un cent, <code>0,0015 × units × openRate</code>: <code>close = 0,0015 × units × closeRate</code>, rotunjit o dată, ca la eToro;</li>
+<li>altfel (o monedă, alt tarif), <code>close = cost.fee × share × closeRate ÷ openRate</code>.</li>
+</ul></li>
+<li><strong>Fără ordin:</strong>
+<ul>
+<li>o monedă dă <code>null</code> (necunoscut);</li>
+<li>la levier peste 1× sau short: <code>0,0015 × units × openRate</code> și <code>0,0015 × units × closeRate</code>;</li>
+<li>altfel, 1 și 1.</li>
+</ul></li>
+</ul></li>
+<li><code>etoroQuoteCosts(...)</code> și <code>etoroRuleCosts(...)</code> dau costul unui ordin de deschidere (§3).</li>
+</ul>
+
+<h3>§2 Istoricul</h3>
+<ul>
+<li><code>BrokerAdapter.closedTrades?(from, store?)</code>. <code>OpenCostStore</code> = <code>{ read(): Promise&lt;Map&lt;orderId, EtoroOpenCost&gt;&gt;; save(orderId, cost) }</code>.</li>
+<li><code>Etoro.closedTrades</code> ține pentru fiecare rând <code>orderId</code>, unitățile, prețurile, levierul și direcția.
+<ul>
+<li>După numele instrumentelor (care spun dacă e monedă), citește <code>store.read()</code>.</li>
+<li>Pentru ordinele lipsă, cel mult <code>ETORO_FEE_LOOKUPS = 30</code>, cere pe rând <code>GET /api/v2/trading/info/[demo/]orders:lookup?orderId=</code> (<code>lookupOrder</code>, cu <code>httpRequest</code>). Răspunsurile:
+<ul>
+<li>200: salvează;</li>
+<li>404: salvează <code>fee: null</code>;</li>
+<li>429: se oprește până la citirea următoare;</li>
+<li>altă eroare: trece la următorul.</li>
+</ul></li>
+<li>O eroare a magazinului nu oprește istoricul: rămâne regula.</li>
+</ul></li>
+<li>Rândul:
+<ul>
+<li><code>fee = open + close</code>, sau <code>null</code> când e necunoscut;</li>
+<li><code>funding = −overnight</code>, sau <code>null</code> la 0;</li>
+<li><code>pnl = net = netProfit − (open + close) − overnight</code>.</li>
+</ul></li>
+<li><code>AccountsService.brokerClosed</code> trece <code>this.openCosts(id)</code>. Magazinul stă în <code>market_cache</code>, cu cheia <code>etoro-open|&lt;cont&gt;|&lt;orderId&gt;</code> și valoarea JSON (<code>openCostValue</code> / <code>readOpenCost</code> din <code>etoro-fees.ts</code>, cu <code>v: OPEN_COST_VERSION</code> = 2).
+<ul>
+<li>Un rând fără versiunea 2 (scris de prima versiune, care dubla deschiderea unei poziții închise în bucăți) se ignoră la citire, deci ordinul se cere din nou și rândul se rescrie.</li>
+<li>Citirea: <code>SELECT [key], value WHERE [key] LIKE 'etoro-open|&lt;cont&gt;|%'</code>.</li>
+<li>Scrierea: <code>UPDATE … IF @@ROWCOUNT = 0 INSERT</code>.</li>
+<li>Ștergerea contului face și <code>DELETE … LIKE</code>.</li>
+<li>Nu e nevoie de migrare. O migrare rulată local pe baza reală ar opri pornirea instanței vechi din Azure, dacă aceasta ar reporni înainte de deploy.</li>
+</ul></li>
+</ul>
+
+<h3>§3 Costul înainte de trimitere</h3>
+<ul>
+<li><code>OrderPreview.costs?: OrderCosts | null</code> (<code>shared/trading.ts</code>) are câmpurile:
+<ul>
+<li><code>open</code>, <code>close</code> și <code>inPrice</code> (null în regulă);</li>
+<li><code>overnight</code> și <code>weekend</code> (null când nu se știu);</li>
+<li><code>entry</code>, <code>breakEven</code> și <code>breakEvenPct</code>;</li>
+<li><code>budget</code> și <code>quoted</code>.</li>
+</ul></li>
+<li><code>EtoroTrader.normalize</code> calculează costul la o deschidere fără erori (<code>costsOf</code>).
+<ul>
+<li>Corpul e cel al ordinului (<code>openBody</code>, scos din <code>place</code> și folosit de ambele).</li>
+<li>Cererea e <code>POST /api/v2/trading/info/[demo/]costs</code> (<code>read</code>: true).</li>
+<li>Rezultatul se ține 60 s într-un <code>Map</code> al modulului, cu cheia <code>shareKey | corp fără SL/TP</code>.</li>
+<li>La 429, cererile se opresc 20 s.</li>
+<li>La o eroare sau la un răspuns care nu e în USD, costul vine din <code>etoroRuleCosts</code>, iar la o monedă e <code>null</code>.</li>
+<li><code>etoroQuoteCosts(body, x, crypto)</code>: comisionul unei acțiuni e al regulii (<code>shareFee</code>: 0,15% din <code>exposure</code> la CFD, 1 USD la o acțiune reală), nu <code>transactionFee</code>. Răspunsul eToro dă tariful pe suma din care s-a scăzut comisionul (11,17 la 1.500 × 5; 0,92 la o acțiune reală de 616,63), iar eToro încasează tariful pe toată valoarea, peste sumă, și 1 USD la o acțiune reală (FD-ETOROFEES §3). <code>open = comision + sdrt</code>, <code>close = comision</code>; la o monedă, comisionul e <code>transactionFee</code>.</li>
+</ul></li>
+<li><strong>Calculul costului:</strong>
+<ul>
+<li><code>exposure</code> = suma × levierul (suma în USD e suma investită, ca la eToro), sau unitățile × prețul;</li>
+<li><code>entry</code> = declanșarea, limita sau prețul de acum;</li>
+<li><code>total = open + close + (inPrice ?? 0)</code>;</li>
+<li><code>breakEven = entry ± total ÷ (exposure ÷ entry)</code> și <code>breakEvenPct = ±total ÷ exposure × 100</code>.</li>
+</ul></li>
+</ul>
+
+<h3>§4 Teste</h3>
+<ul>
+<li><code>etoro-fees.test.ts</code> (nou):
+<ul>
+<li>rândurile reale din cercetare: TSLA CFD 5×, cu deschiderea 11,31 și închiderea 11,31; NVDA REAL, cu 1 și 1;</li>
+<li>o închidere parțială;</li>
+<li>o monedă fără ordin, care dă null;</li>
+<li><code>parseOpenCost</code>, cu ordinul NVDA real închis în două bucăți (deschiderea numărată o dată, 0,50 + 1 pe bucată) și două deschideri diferite numărate amândouă;</li>
+<li>taxele: doar la deschidere, împărțite ca acel comision;</li>
+<li><code>readOpenCost</code> / <code>openCostValue</code>: un rând fără versiune sau stricat se cere din nou;</li>
+<li>costul citat și cel după regulă, cu pragul de rentabilitate la long și la short; răspunsurile reale ale eToro (TSLA 11,17 → 11,25; NVDA reală 0,92 → 1; o monedă păstrează 0,92).</li>
+</ul></li>
+<li><code>brokers.test.ts</code>: istoricul eToro cu magazinul, adică ordin citit, ordin lipsă cu regula, 404 păstrat și limita de 30.</li>
+<li><code>trading/brokers.test.ts</code>: previzualizarea eToro cu costul citat, căderea pe regulă la 429 și păstrarea în cache.</li>
+</ul>
+
+<h2 id="td-oneclick">TD-ONECLICK — Ordinul dintr-un click (4 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fd-oneclick">FD-ONECLICK</a>.</p>
+
+<h3>§1 Site (<code>OrderTicket.tsx</code>)</h3>
+<ul>
+<li>Se elimină <code>step</code>, <code>result</code>, ecranul de confirmare, ecranul de rezultat și <code>backToRows</code>.</li>
+<li><strong>Verificarea pe loc:</strong>
+<ul>
+<li><code>sig = JSON.stringify(ticketBody())</code> și <code>checked = useDebounced(sig, 600)</code>;</li>
+<li><code>useQuery(['trading', cont, 'check', checked])</code> face POST pe <code>/preview</code>, cu cheia <code>keyFor(body)</code>, <code>retry: false</code> și <code>placeholderData</code> = rezultatul anterior (estompat cât <code>checked ≠ sig</code> sau cât se încarcă);</li>
+<li>pornește doar cu formularul complet (<code>complete</code>) și fără rânduri de poziții.</li>
+</ul></li>
+<li><strong>Trimiterea:</strong> <code>send = useMutation(body → POST /orders {…body, idemKey: keyFor(body)})</code>.
+<ul>
+<li>Butonul e <code>type="button"</code>, deci Enter nu trimite. Formularul are <code>onSubmit</code> cu <code>preventDefault</code>.</li>
+<li>Butonul e dezactivat de <code>!complete</code>, <code>send.isPending</code> și erorile verificării pentru <code>sig</code>-ul de acum. E ascuns după <code>UNKNOWN_OUTCOME</code> pentru același <code>sig</code>.</li>
+</ul></li>
+<li><strong>Ce urmează după trimitere</strong> (<code>onSuccess</code>):
+<ul>
+<li><code>rejected</code> → mesajul rămâne în formular;</li>
+<li>un rând al pozițiilor → <code>rowNote</code> și <code>info.refetch()</code>, sau <code>onClose</code> cu notificarea dacă <code>nothingLeft</code>;</li>
+<li>altfel → <code>notifyOrder(orderNote(...))</code> și <code>onClose()</code>.</li>
+</ul></li>
+<li>Verificarea, refuzul și eroarea trimiterii stau sub butoane: butonul nu se mișcă când apar.</li>
+<li><code>web/order-note.ts</code> (nou, pur):
+<ul>
+<li><code>orderNote(ticket, result, { symbol, sideText, last, etoro, margined })</code> → <code>{ text, bad }</code>;</li>
+<li>suma din buget: la eToro suma în USD, sau unitățile × prețul ÷ levier; la futures valoarea ÷ levier; la spot suma sau unitățile × prețul;</li>
+<li>un SL / TP nepus dă <code>bad</code>.</li>
+</ul></li>
+<li><code>web/order-toast.tsx</code> (nou): un magazin mic (<code>useSyncExternalStore</code>) și <code>OrderToastHost</code> în <code>App.tsx</code>, cu <code>Toast</code> (<code>autoHide = !bad</code>).</li>
+<li><strong>FIX-ETOROFIRST:</strong>
+<ul>
+<li><code>eligible</code> se sortează stabil cu conturile eToro (<code>coinsAt</code>) primele;</li>
+<li><code>fallback</code> = primul din lista nesortată, iar <code>initialAccount</code> nu se schimbă.</li>
+</ul></li>
+</ul>
+
+<h3>§2 iOS (<code>OrderTicket.swift</code>)</h3>
+<ul>
+<li>Se elimină <code>confirmView</code>, <code>resultView</code>, <code>backToRows</code>, <code>preview</code> și <code>result</code>.</li>
+<li><strong>Verificarea pe loc:</strong>
+<ul>
+<li><code>.task(id: checkSignature)</code>: 600 ms de pauză, apoi POST pe <code>/preview</code>;</li>
+<li><code>check</code> = <code>(sig, OrderPreview)</code>, iar <code>checkError</code> e eroarea ei;</li>
+<li><strong>Semnătura</strong> (<code>OrderTicketSheet.signature</code>) e JSON-ul formularului cu cheile sortate (<code>.sortedKeys</code>). <code>JSONEncoder</code> nu păstrează ordinea cheilor de la o codare la alta (2 variante din 200, verificat pe Mac). Fără sortare, verificarea ar părea mereu veche și butonul n-ar fi blocat de erori;</li>
+<li>o secțiune sub câmpuri (<code>checkSection</code>: de ce n-a fost plasat, erorile, avertismentele, <code>CostCard</code> cu costul eToro), estompată cât e veche.</li>
+</ul></li>
+<li><strong>Butonul de jos</strong> (<code>actionTitle</code>) trimite <code>ticketBody()</code> cu cheia și <code>notify</code>. Rândurile trimit direct.</li>
+<li><strong>După trimitere:</strong>
+<ul>
+<li>la succes: <code>OrderNotes.shared.show(text, bad)</code>, apoi <code>dismiss()</code>;</li>
+<li>la refuz sau eroare: mesajul în formular;</li>
+<li>la un rând: <code>rowNote</code> (sau, la refuz, motivul) sub rânduri, cheile noi și instrumentul citit din nou; nimic rămas: notificarea și <code>dismiss()</code>.</li>
+</ul></li>
+<li><code>OrderNotes</code> (nou, <code>@MainActor @Observable</code>) și <code>OrderToast</code>, în <code>MainShell</code>, jos:
+<ul>
+<li>pe iPhone, deasupra barei de taburi (64 pt);</li>
+<li>pe iPad, 12 pt;</li>
+<li>4 s, iar unul <code>bad</code> stă până la atingere.</li>
+</ul></li>
+<li><code>OrderNote.text(...)</code> e același calcul ca pe site.</li>
+<li><strong>FIX-ETOROFIRST:</strong> <code>eligible</code> sortează eToro primul pe un seed de monedă, iar contul implicit fără memorie rămâne primul din <code>listed</code> (lista nesortată). Pe site, <code>coinAccountsFirst</code> face același lucru.</li>
+<li>Butonul rămâne capsula aurie (<code>PrimaryCapsuleStyle</code>) la toate direcțiile, ca fostul „Confirmă și trimite”.</li>
+</ul>
+
+<h3>§3 Teste</h3>
+<ul>
+<li><code>web/order-note.test.ts</code>: textul pentru eToro long 5×, spot, futures, refuz și SL nepus.</li>
+<li>Fluxul din pagină (trimiterea directă, închiderea, notificarea, refuzul, rândurile) e verificat în Chrome și în simulatorul iPad pe un eToro Demo simulat (nu există test de randare pentru formular).</li>
+<li><code>web/components/ticket-accounts.test.ts</code>: eToro primul doar pe graficul unei monede.</li>
+<li>iOS (<code>OneClickTests</code>): <code>OrderNote</code> (același text), semnătura stabilă, costul decodat; <code>EtoroCoinsTests</code>: <code>eligible</code> cu eToro primul, <code>listed</code> în ordinea lui.</li>
+</ul>
+
 </body></html>

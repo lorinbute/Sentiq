@@ -4,9 +4,44 @@ import { isVirtual, mergeAllHistory, orderAccounts, sumPortfolios, sumStats } fr
 import type { TradeHistoryRow } from './trade-history.ts';
 
 const portfolio = (over: Omit<Partial<Portfolio>, 'totals'> & { totals?: Partial<Portfolio['totals']> }): Portfolio =>
-  ({ accountId: 1, exchange: 'kucoin', kind: 'crypto', currency: 'USDT', cash: null, asOf: null, mode: 'classic', balances: [], positions: [], orders: [], fills: [], errors: {}, stale: {}, fetchedAt: 0, ...over, totals: { spotValue: 0, unrealizedPnl: 0, futuresAvailable: null, ...over.totals } }) as Portfolio;
+  ({
+    accountId: 1,
+    exchange: 'kucoin',
+    kind: 'crypto',
+    currency: 'USDT',
+    cash: null,
+    asOf: null,
+    mode: 'classic',
+    balances: [],
+    positions: [],
+    orders: [],
+    fills: [],
+    errors: {},
+    stale: {},
+    fetchedAt: 0,
+    ...over,
+    totals: { spotValue: 0, unrealizedPnl: 0, futuresAvailable: null, ...over.totals },
+  }) as Portfolio;
 const stats = (over: Partial<TradeStats>): TradeStats =>
-  ({ period: '30d', from: 0, to: 0, supported: true, wins: 0, losses: 0, breakeven: 0, successRate: null, net: 0, netPartial: false, currency: 'USD', asOf: null, limited: false, unknownResults: 0, error: null, fetchedAt: 0, ...over }) as TradeStats;
+  ({
+    period: '30d',
+    from: 0,
+    to: 0,
+    supported: true,
+    wins: 0,
+    losses: 0,
+    breakeven: 0,
+    successRate: null,
+    net: 0,
+    netPartial: false,
+    currency: 'USD',
+    asOf: null,
+    limited: false,
+    unknownResults: 0,
+    error: null,
+    fetchedAt: 0,
+    ...over,
+  }) as TradeStats;
 const row = (key: string, closedAt: number): TradeHistoryRow => ({ key, closedAt, openedAt: closedAt - 1 }) as TradeHistoryRow;
 
 describe('FD-TRADESALL: „Toate”', () => {
@@ -55,7 +90,15 @@ describe('FD-TRADESALL: „Toate”', () => {
       9,
     );
     expect(r).toMatchObject({ supported: true, wins: 4, losses: 2, breakeven: 1, successRate: 66.7, net: 51, netPartial: false, currency: 'USD', error: null, left: [] });
-    const failed = sumStats([{ label: 'KuCoin', stats: null, error: { code: 'NETWORK', message: 'nu răspunde' }, rate: null }, { label: 'Bybit', stats: stats({ wins: 1, net: 5 }), error: null, rate: 1 }], '30d', 0, 9);
+    const failed = sumStats(
+      [
+        { label: 'KuCoin', stats: null, error: { code: 'NETWORK', message: 'nu răspunde' }, rate: null },
+        { label: 'Bybit', stats: stats({ wins: 1, net: 5 }), error: null, rate: 1 },
+      ],
+      '30d',
+      0,
+      9,
+    );
     expect(failed).toMatchObject({ wins: 1, net: 5, netPartial: true, error: null, left: ['KuCoin: nu răspunde'] });
     const none = sumStats([{ label: 'KuCoin', stats: stats({ error: { code: 'AUTH', message: 'cheia' } as TradeStats['error'] }), error: null, rate: null }], '30d', 0, 9);
     expect(none).toMatchObject({ supported: false, wins: null, net: null, error: { code: 'AUTH', message: 'cheia' } });
@@ -63,7 +106,7 @@ describe('FD-TRADESALL: „Toate”', () => {
   });
 
   it('combines the trades: the newest first, each with its account and a key unique across them; the errors on their lines', () => {
-    const base = { period: '30d' as const, from: 0, to: 0, truncated: false, supported: true, error: null, limited: false, asOf: null, fetchedAt: 0 };
+    const base = { period: '30d' as const, from: 0, to: 0, truncated: false, supported: true, error: null, limited: false, asOf: null, fetchedAt: 0, days: [], open: null, sumsCurrency: 'USDT' };
     const r = mergeAllHistory(
       [
         { accountId: 1, label: 'KuCoin', history: { ...base, rows: [row('a', 10), row('b', 30)] }, error: null },
@@ -73,12 +116,17 @@ describe('FD-TRADESALL: „Toate”', () => {
       '30d',
       0,
       9,
+      { tz: 'UTC', usd: () => null },
     );
-    expect(r.rows.map((x) => [x.key, x.accountId])).toEqual([['1:b', 1], ['2:a', 2], ['1:a', 1]]);
+    expect(r.rows.map((x) => [x.key, x.accountId])).toEqual([
+      ['1:b', 1],
+      ['2:a', 2],
+      ['1:a', 1],
+    ]);
     expect(r.error).toEqual({ code: 'EXCHANGE', message: 'eToro: parțial\nBybit: cheia' });
     expect(r.supported).toBe(true);
     // A platform's message that already starts with the account's name keeps it once.
-    const once = mergeAllHistory([{ accountId: 1, label: 'eToro', history: null, error: { code: 'AUTH', message: 'eToro: cheile nu sunt valide' } }], '30d', 0, 9);
+    const once = mergeAllHistory([{ accountId: 1, label: 'eToro', history: null, error: { code: 'AUTH', message: 'eToro: cheile nu sunt valide' } }], '30d', 0, 9, { tz: 'UTC', usd: () => null });
     expect(once.error?.message).toBe('eToro: cheile nu sunt valide');
   });
 });

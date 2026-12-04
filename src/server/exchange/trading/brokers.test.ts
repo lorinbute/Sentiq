@@ -114,10 +114,71 @@ describe('eToro (FD-TRADING)', () => {
     const p = await t.normalize(ticket({ amount: 500, amountIn: 'quote', takeProfit: 250 }));
     expect(p).toMatchObject({ errors: [], value: 500, amount: 2.5, available: 5000 });
     expect(await t.place(p)).toMatchObject({ status: 'filled', orderId: '777' });
-    const order = sent.find((s) => s.method === 'POST')!;
+    const order = sent.find((s) => s.method === 'POST' && s.url.includes('/execution/orders'))!;
     expect(order.headers['x-request-id']).toBe(KEY);
     expect(order.headers['x-api-key']).toBe('pub-123');
     expect(order.body).toEqual({ action: 'open', transaction: 'buy', instrumentId: 1001, orderType: 'mkt', leverage: 1, amount: 500, orderCurrency: 'usd', takeProfitRate: 250 });
+  });
+
+  it("FD-ETOROFEES §2: an opening's costs as eToro quotes them (kept 60 s), else the rule (a 429 pauses the asking)", async () => {
+    let limited = false;
+    const sent = serve([
+      ['GET /market-data/search', () => ({ body: search })],
+      ['GET /trading/info/real/pnl', () => ({ body: portfolio })],
+      ['GET /instruments/rates', () => ({ body: { rates: [{ instrumentId: 1001, ask: 200, date: new Date().toISOString() }] } })],
+      [
+        'POST /api/v2/trading/info/costs',
+        () =>
+          limited
+            ? { status: 429, body: {} }
+            : {
+                body: {
+                  instrumentId: 1001,
+                  symbol: 'AAPL',
+                  costs: [
+                    { costType: 'markup', value: 0, currency: 'USD' },
+                    { costType: 'marketSpread', value: 0.4, currency: 'USD' },
+                    { costType: 'transactionFee', value: 1.5, currency: 'USD' },
+                    { costType: 'overnightFee', value: 0.12, currency: 'USD' },
+                    { costType: 'overWeekendFee', value: 0.36, currency: 'USD' },
+                    { costType: 'sdrt', value: 0, currency: 'USD' },
+                  ],
+                },
+              },
+      ],
+    ]);
+    const t = new EtoroTrader({ publicKey: 'pub-123', userKey: 'usr-123' }, 'real', async () => undefined);
+    // 500 USD from the budget at 2×: a position of 1 000 USD.
+    const p = await t.normalize(ticket({ amount: 500, amountIn: 'quote', leverage: 2, stopLoss: 180 }));
+    expect(p.errors).toEqual([]);
+    expect(p.costs).toMatchObject({ open: 1.5, close: 1.5, inPrice: 0.4, overnight: 0.12, weekend: 0.36, entry: 200, budget: 500, quoted: true });
+    // 3,40 to cover on 1 000: +0,34%, at 200,68.
+    expect(p.costs?.breakEven).toBeCloseTo(200.68, 9);
+    expect(p.costs?.breakEvenPct).toBeCloseTo(0.34, 9);
+    const asked = () => sent.filter((s) => s.url.includes('/trading/info/costs'));
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0]?.body).toEqual({ action: 'open', transaction: 'buy', instrumentId: 1001, orderType: 'mkt', leverage: 2, amount: 500, orderCurrency: 'usd', stopLossRate: 180 });
+    // The same order with another stop loss: eToro's answer kept.
+    await t.normalize(ticket({ amount: 500, amountIn: 'quote', leverage: 2, stopLoss: 170 }));
+    expect(asked()).toHaveLength(1);
+    // Limited: the rule (0,15% of 1 200 each side, no spread known), and no asking for 20 s.
+    limited = true;
+    const r = await t.normalize(ticket({ amount: 600, amountIn: 'quote', leverage: 2, stopLoss: 180 }));
+    expect(r.costs).toMatchObject({ open: 1.8, close: 1.8, inPrice: null, overnight: null, quoted: false, budget: 600 });
+    expect(r.costs?.breakEvenPct).toBeCloseTo(0.3, 9);
+    expect(asked()).toHaveLength(2);
+    await t.normalize(ticket({ amount: 700, amountIn: 'quote', leverage: 2, stopLoss: 180 }));
+    expect(asked()).toHaveLength(2);
+    // A short: the price must fall; a real share (1×, long) by the rule: 1 USD each side.
+    resetEtoroCaches();
+    const short = await t.normalize(ticket({ amount: 1000, amountIn: 'quote', side: 'sell', leverage: 1, stopLoss: 220 }));
+    expect(short.costs?.breakEven).toBeLessThan(200);
+    const real = await t.normalize(ticket({ amount: 2, amountIn: 'base' }));
+    expect(real.costs).toMatchObject({ open: 1, close: 1, budget: 400, quoted: false });
+    // With an error in the form (no stop loss at 2×): no costs asked.
+    const before = asked().length;
+    expect((await t.normalize(ticket({ amount: 500, amountIn: 'quote', leverage: 2 }))).costs).toBeNull();
+    expect(asked()).toHaveLength(before);
   });
 
   it('FIX-ETOROSEARCH: the exact symbol among partial matches, past the first page; then eToro\'s own list; none: refused', async () => {
@@ -488,5 +549,192 @@ describe('changing a stop loss / take profit at the brokers (FD-ORDEREDIT)', () 
       ['DELETE', '/equity/orders/77', undefined],
       ['POST', '/equity/orders/stop', { ticker: 'AAPL_US_EQ', quantity: -5, timeValidity: 'GOOD_TILL_CANCEL', stopPrice: 185 }],
     ]);
+  });
+});
+
+describe('FD-ETOROCRYPTO: a coin at eToro', () => {
+  const listed = {
+    InstrumentDisplayDatas: [
+      { InstrumentID: 1001, SymbolFull: 'AAPL', InstrumentDisplayName: 'Apple', InstrumentTypeID: 5, ExchangeID: 4 },
+      { InstrumentID: 100000, SymbolFull: 'BTC', InstrumentDisplayName: 'Bitcoin', InstrumentTypeID: 10, ExchangeID: 8 },
+      { InstrumentID: 100018, SymbolFull: 'MIOTA', InstrumentDisplayName: 'IOTA', InstrumentTypeID: 10, ExchangeID: 8 },
+      { InstrumentID: 100259, SymbolFull: 'SHIBxM', InstrumentDisplayName: 'Shiba (in millions)', InstrumentTypeID: 10, ExchangeID: 8 },
+    ],
+  };
+  const fresh = () => new Date(Date.now() - 2_000).toISOString();
+  const rates: Record<number, number> = { 100000: 90_000, 100018: 0.25, 100259: 12.5 };
+  const both = { allowOpenPosition: true, allowMitOrders: true, allowedOrderQuantityType: 'all', minPositionExposure: 10 };
+  const configs = [
+    { settlementType: 'real', direction: 'long', leverageValues: [1], minPositionAmount: 10 },
+    { settlementType: 'cfd', direction: 'long', leverageValues: [2], minPositionAmount: 25 },
+    { settlementType: 'cfd', direction: 'short', leverageValues: [1, 2], minPositionAmount: 25 },
+  ];
+  let rules: Record<number, Record<string, unknown>> = {};
+  // A SHIBxM position: 3 units (3 000 000 SHIB) opened at 12 (0.000012 a coin), SL 10, TP 20.
+  const shib = {
+    positionID: 501,
+    instrumentID: 100259,
+    units: 3,
+    isBuy: true,
+    leverage: 1,
+    openRate: 12,
+    amount: 36,
+    stopLossRate: 10,
+    takeProfitRate: 20,
+    unrealizedPnL: { closeRate: 12.5, pnL: 1.5 },
+  };
+  const route = (extra: [string, (s: Sent) => { status?: number; body?: unknown }][] = []) =>
+    serve([
+      ['GET instrumentsmetadata', () => ({ body: listed })],
+      ['GET /trading/info/real/pnl', () => ({ body: { clientPortfolio: { credit: 1000, positions: [shib] } } })],
+      [
+        'GET /instruments/rates',
+        (x) => ({ body: { rates: (/instrumentIds=([\d,]+)/.exec(x.url)?.[1] ?? '').split(',').map((id) => ({ instrumentID: Number(id), lastExecution: rates[Number(id)] ?? 1, date: fresh() })) } }),
+      ],
+      [
+        'POST /trading/info/eligibility',
+        (x) => ({ body: { currency: 'USD', eligibilities: ((x.body as { instrumentIds: number[] }).instrumentIds ?? []).flatMap((id) => (rules[id] ? [{ instrumentId: id, ...rules[id] }] : [])) } }),
+      ],
+      ['POST /api/v2/trading/execution/orders', () => ({ body: { orderId: 900, referenceId: KEY } })],
+      ['GET /api/v2/trading/info/orders:lookup', () => ({ body: { orderId: 900, status: { id: 3 } } })],
+      ...extra,
+    ]);
+  const coin = (t: Partial<OrderTicket>) => ticket({ symbol: 'BTC/USDT', ...t });
+  beforeEach(() => {
+    rules = { 100000: { ...both, leverageConfigs: configs }, 100259: { ...both, leverageConfigs: configs }, 100018: { ...both, leverageConfigs: configs } };
+  });
+
+  it('BTC/USDT opens eToro’s BTC (its id, by amount, in USD); the form gets the leverages eToro allows on each side', async () => {
+    const sent = route();
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
+    const ins = await t.instrument('stock', 'BTC/USDT');
+    expect(ins).toMatchObject({ symbol: 'BTC', base: 'BTC', ref: '100000', last: 90_000, leverages: { long: [1, 2], short: [1, 2] } });
+    const p = await t.normalize(coin({ amount: 100, amountIn: 'quote' }));
+    expect(p).toMatchObject({ errors: [], value: 100, displaySymbol: 'BTC · Bitcoin' });
+    await t.place(p);
+    expect(sent.find((s) => s.url.endsWith('/api/v2/trading/execution/orders'))?.body).toEqual({
+      action: 'open',
+      transaction: 'buy',
+      instrumentId: 100000,
+      orderType: 'mkt',
+      leverage: 1,
+      amount: 100,
+      orderCurrency: 'usd',
+    });
+    // Neither the share search nor the market data was asked: a coin is looked up among eToro's coins.
+    expect(sent.some((s) => s.url.includes('/market-data/search'))).toBe(false);
+    // The rules are read once (kept 6 hours), as a read: on the real path.
+    expect(sent.filter((s) => s.url.includes('/eligibility')).map((s) => s.url)).toEqual(['https://public-api.etoro.com/api/v2/trading/info/eligibility']);
+  });
+
+  it('SHIB/USDT is SHIBxM: units over 1 000 000, prices times 1 000 000; read back in coins', async () => {
+    const sent = route();
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
+    const ins = await t.instrument('stock', 'SHIB/USDT');
+    expect(ins).toMatchObject({ symbol: 'SHIB', last: 0.0000125, availableBase: 3_000_000, positions: [{ id: '501', units: 3_000_000, openRate: 0.000012, invested: 36 }] });
+    const p = await t.normalize(coin({ symbol: 'SHIB/USDT', amount: 2_000_000, stopLoss: 0.00001, takeProfit: 0.00002 }));
+    expect(p).toMatchObject({ errors: [], amount: 2_000_000, value: 25, last: 0.0000125 });
+    await t.place(p);
+    expect(sent.find((s) => s.url.endsWith('/api/v2/trading/execution/orders'))?.body).toEqual({
+      action: 'open',
+      transaction: 'buy',
+      instrumentId: 100259,
+      orderType: 'mkt',
+      leverage: 1,
+      units: 2,
+      stopLossRate: 10,
+      takeProfitRate: 20,
+    });
+    // A target price and a limit are eToro's too.
+    await t.place(await t.normalize(coin({ symbol: 'SHIB/USDT', kind: 'mit', triggerPrice: 0.000012, amount: 1_000_000 })));
+    expect(sent.filter((s) => s.url.endsWith('/api/v2/trading/execution/orders')).at(-1)?.body).toMatchObject({ orderType: 'mit', triggerRate: 12, units: 1 });
+  });
+
+  it('closing part of a SHIB position sends eToro’s units; its stop loss moved as eToro’s rate', async () => {
+    const sent = route([
+      ['POST /market-close-orders/positions/501', () => ({ body: { orderForClose: { orderID: 77 } } })],
+      ['PATCH /api/v2/trading/positions/501', () => ({ status: 202, body: {} })],
+      ['GET /api/v2/market-data/instruments', () => ({ body: { results: [{ instrumentId: 100259, symbol: 'SHIBxM', type: 'Crypto' }] } })],
+      // eToro's search knows no „SHIB” (its symbol is SHIBxM).
+      ['GET /market-data/search', () => ({ body: { totalItems: 0, items: [] } })],
+    ]);
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
+    const p = await t.normalize(coin({ symbol: 'SHIB', side: 'sell', amount: 1_500_000, close: { positionIds: ['501'], units: 1_500_000 } }));
+    expect(p.errors).toEqual([]);
+    await t.place(p);
+    expect(sent.find((s) => s.url.includes('market-close-orders'))?.body).toEqual({ InstrumentId: 100259, UnitsToDeduct: 1.5 });
+    // More than held, in coins: refused.
+    expect((await t.normalize(coin({ symbol: 'SHIB', side: 'sell', amount: 4_000_000, close: { positionIds: ['501'], units: 4_000_000 } }))).errors.join(' ')).toMatch(/Poziția are 3000000 unități/);
+    const plan = await t.normalizeModify({
+      accountId: 1,
+      idemKey: KEY,
+      market: 'stock',
+      symbol: 'SHIB',
+      position: { side: 'long', ref: '501' },
+      changes: [{ what: 'sl', orderId: 'sl-501', level: 0.000011 }],
+    });
+    expect(plan.preview.errors).toEqual([]);
+    expect(plan.preview.steps).toMatchObject([{ before: { stopLoss: 0.00001, amount: 3_000_000 }, after: { stopLoss: 0.000011 } }]);
+    await t.modify(plan);
+    expect(sent.find((s) => s.method === 'PATCH')?.body).toEqual({ stopLossRate: 11 });
+  });
+
+  it('eToro’s rules: a side it does not allow, a leverage not of the side, under its minimum, MIT refused; a CFD said', async () => {
+    route();
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
+    rules[100000] = { ...both, allowMitOrders: false, leverageConfigs: configs.filter((c) => c.direction === 'long') };
+    const errs = async (x: Partial<OrderTicket>) => (await t.normalize(coin(x))).errors.join(' ');
+    expect(await errs({ side: 'sell', amount: 100, amountIn: 'quote', stopLoss: 95_000 })).toMatch(/eToro nu permite short pe BTC pe acest cont/);
+    expect(await errs({ leverage: 5, amount: 100, amountIn: 'quote', stopLoss: 80_000 })).toMatch(/BTC long se deschide cu levierul 1×, 2×/);
+    expect(await errs({ amount: 5, amountIn: 'quote' })).toMatch(/eToro cere o sumă din buget de cel puțin 10 USD pentru BTC/);
+    // 2×: 40 USD of exposure is 20 from the account, under the 25 of a 2× position.
+    expect(await errs({ leverage: 2, amount: 40, amountIn: 'quote', stopLoss: 80_000 })).toMatch(/cel puțin 25 USD/);
+    expect(await errs({ kind: 'mit', triggerPrice: 85_000, amount: 100, amountIn: 'quote' })).toMatch(/nu primește ordine la un preț țintă pe BTC/);
+    const cfd = await t.normalize(coin({ leverage: 2, amount: 100, amountIn: 'quote', stopLoss: 80_000 }));
+    expect(cfd.errors).toEqual([]);
+    expect(cfd.warnings.join(' ')).toMatch(/BTC cu levier 2× e un CFD: nu deții moneda/);
+    // Not open now at eToro.
+    rules[100018] = { ...both, allowOpenPosition: false, leverageConfigs: configs };
+    expect(await errs({ symbol: 'IOTA/USDT', amount: 100, amountIn: 'quote' })).toMatch(/eToro nu permite acum deschiderea unei poziții pe IOTA/);
+  });
+
+  it('only an amount (or only units): the other converted at the price now, said; the rules unread: the usual ones', async () => {
+    const sent = route();
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
+    rules[100000] = { ...both, allowedOrderQuantityType: 'amountOnly', leverageConfigs: configs };
+    const p = await t.normalize(coin({ amount: 0.002 }));
+    expect(p.warnings.join(' ')).toMatch(/eToro primește doar o sumă: se trimit 180 USD/);
+    await t.place(p);
+    expect(sent.filter((s) => s.url.endsWith('/api/v2/trading/execution/orders')).at(-1)?.body).toMatchObject({ amount: 180, orderCurrency: 'usd' });
+    // eToro does not answer the rules: 5× passes here (eToro refuses it with its reason), no CFD sentence.
+    resetEtoroCaches();
+    serve([
+      ['GET instrumentsmetadata', () => ({ body: listed })],
+      ['GET /trading/info/real/pnl', () => ({ body: { clientPortfolio: { credit: 1000, positions: [] } } })],
+      ['GET /instruments/rates', () => ({ body: { rates: [{ instrumentID: 100000, lastExecution: 90_000, date: fresh() }] } })],
+      ['POST /trading/info/eligibility', () => ({ status: 500 })],
+    ]);
+    const t2 = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
+    const q = await t2.normalize(coin({ leverage: 5, amount: 100, amountIn: 'quote', stopLoss: 80_000 }));
+    expect(q.errors).toEqual([]);
+    expect(q.warnings.join(' ')).not.toMatch(/CFD/);
+    expect((await t2.instrument('stock', 'BTC/USDT')).leverages).toBeUndefined();
+  });
+
+  it('the pair decides: another quote refused, a coin eToro lacks refused (no share looked for); IOTA is MIOTA; AAPL/USD a share', async () => {
+    const sent = route([
+      [
+        'GET /market-data/search',
+        () => ({ body: { items: [{ instrumentId: 1001, internalSymbolFull: 'AAPL', displayname: 'Apple', internalAssetClassName: 'Stocks', internalExchangeName: 'Nasdaq' }] } }),
+      ],
+    ]);
+    const t = new EtoroTrader({ publicKey: 'p', userKey: 'u' }, 'real', async () => undefined);
+    await expect(t.normalize(coin({ symbol: 'BTC/EUR' }))).rejects.toThrow('eToro tranzacționează BTC în USD, nu în EUR: deschide graficul BTC/USDT.');
+    await expect(t.normalize(coin({ symbol: 'XYZ/USDT' }))).rejects.toThrow('eToro nu are moneda XYZ.');
+    expect(sent.some((s) => s.url.includes('/market-data/search'))).toBe(false);
+    expect((await t.instrument('stock', 'IOTA/USDT')).ref).toBe('100018');
+    expect((await t.instrument('stock', 'AAPL/USD')).ref).toBe('1001');
+    // A plain coin (a position's row: SHIB) is the coin too.
+    expect((await t.instrument('stock', 'SHIB')).ref).toBe('100259');
   });
 });

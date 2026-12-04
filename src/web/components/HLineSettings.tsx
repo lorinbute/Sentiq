@@ -1,12 +1,15 @@
 // The settings of one horizontal line (FD-HLINE §4): TradingView's Style, Text, Coordinates and Visibility, one under
 // the other in the side panel. Every change shows on the chart at once (preview); "Salvează" keeps it, "Anulează" (or
 // closing the panel) puts back what was saved.
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { clsx } from 'clsx';
 import { Bold, Italic } from 'lucide-react';
 import { HLINE_DEFAULT_STYLE, HLINE_H_ALIGNS, HLINE_TEXT_SIZES, HLINE_UNIT_IDS, HLINE_UNITS, HLINE_V_ALIGNS, hlineSchema, styleOf, type HLine, type HLineStyle, type HLineUnit } from '../../shared/hlines.ts';
 import { errorMessage } from '../api.ts';
+import { overlayRoot } from '../chart/fullscreen.ts';
 import { ColorPicker } from './ColorPicker.tsx';
+import { Modal } from './Modal.tsx';
 
 const V_RO: Record<HLine['vAlign'], string> = { top: 'Sus', middle: 'Mijloc', bottom: 'Jos' };
 const H_RO: Record<HLine['hAlign'], string> = { left: 'Stânga', center: 'Centru', right: 'Dreapta' };
@@ -70,6 +73,10 @@ export function HLineSettings({
   const [priceText, setPriceText] = useState(line.price.toFixed(precision));
   const [busy, setBusy] = useState<'save' | 'delete' | 'template' | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  // FIX-FSCONFIRM: „Șterge linia” asks in the page's own window, not the browser's confirm(): in full screen Safari shows
+  // that one on the window behind (nothing seen) while the page waits for it (nothing works).
+  const [asking, setAsking] = useState(false);
+  const stopAsking = useCallback(() => setAsking(false), []);
   const problem = useMemo(() => problemOf(draft), [draft]);
   // The line dragged on the chart while its panel is open: the form takes the new price.
   useEffect(() => {
@@ -250,13 +257,36 @@ export function HLineSettings({
           type="button"
           className="btn ml-auto text-bear hover:border-bear"
           disabled={busy !== null}
-          onClick={() => {
-            if (window.confirm('Ștergi linia de pe grafic?')) void run('delete', onDelete, 'Linia a fost ștearsă.');
-          }}
+          onClick={() => setAsking(true)}
         >
           Șterge linia
         </button>
       </div>
+      {/* In the element in full screen when there is one (nothing outside it shows then), else on the page. */}
+      {asking &&
+        createPortal(
+          <Modal title="Șterge linia" width={420} onClose={stopAsking}>
+            <div className="flex flex-col gap-3.5 text-[13px]">
+              <p>Ștergi linia de pe grafic?</p>
+              <div className="grid grid-cols-2 gap-2 sm:flex">
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setAsking(false);
+                    void run('delete', onDelete, 'Linia a fost ștearsă.');
+                  }}
+                >
+                  Șterge linia
+                </button>
+                <button type="button" className="btn" onClick={stopAsking}>
+                  Renunță
+                </button>
+              </div>
+            </div>
+          </Modal>,
+          overlayRoot(),
+        )}
     </form>
   );
 }

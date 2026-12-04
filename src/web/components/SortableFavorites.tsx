@@ -42,16 +42,23 @@ export function FavoritesDnd({
   layout,
   reorder,
   label = (id) => id,
+  onHold,
   children,
 }: {
   ids: string[];
   layout: 'wrap' | 'rows';
-  reorder: ListReorder;
+  reorder: Pick<ListReorder, 'save' | 'isError' | 'error'>;
   label?: (id: string) => string;
+  /**
+   * FD-TVLAYOUT §4: a finger held on an item and let go without moving (the drag began, nothing moved): its menu, as a
+   * right click's.
+   */
+  onHold?: (id: string) => void;
   children: (order: FavoriteOrder) => ReactNode;
 }) {
   const [live, setLive] = useState('');
   const dragEndedAt = useRef(0);
+  const dragStartedAt = useRef(0);
   // The latest order, also between a move and the next render (several quick Alt + → presses add up).
   const latest = useRef(ids);
   const shown = useRef(ids);
@@ -77,6 +84,11 @@ export function FavoritesDnd({
   const move = useCallback((id: string, delta: number) => commit(id, (list) => list.indexOf(id) + delta), [commit]);
   const onDragEnd = (e: DragEndEvent) => {
     dragEndedAt.current = Date.now();
+    // Held about half a second in all (the drag starts after 250 ms), as a long press opens a menu on iOS.
+    if (onHold && Math.hypot(e.delta.x, e.delta.y) < 6 && Date.now() - dragStartedAt.current >= 250 && typeof TouchEvent !== 'undefined' && e.activatorEvent instanceof TouchEvent) {
+      onHold(String(e.active.id));
+      return;
+    }
     const over = e.over;
     if (over) commit(String(e.active.id), (list) => list.indexOf(String(over.id)));
   };
@@ -98,6 +110,7 @@ export function FavoritesDnd({
     <DndContext
       sensors={sensors}
       collisionDetection={closestCenter}
+      onDragStart={() => (dragStartedAt.current = Date.now())}
       onDragEnd={onDragEnd}
       onDragCancel={() => (dragEndedAt.current = Date.now())}
       modifiers={layout === 'rows' ? [verticalOnly] : undefined}

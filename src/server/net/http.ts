@@ -1,6 +1,7 @@
 // Outbound HTTP with timeouts, a response-size cap and conditional requests.
 import { USER_AGENT } from '../config.ts';
 import { BrotliRefused, plainFetch } from './plain-fetch.ts';
+import { PrivateAddressError } from './public-url.ts';
 
 export class HttpError extends Error {
   readonly status: number;
@@ -18,6 +19,8 @@ export interface FetchTextOptions {
   headers?: Record<string, string>;
   etag?: string | null;
   lastModified?: string | null;
+  /** TD-NEWSMAG §5: an address from someone else's content: public internet hosts only (each redirect too). */
+  publicOnly?: boolean;
 }
 
 export interface FetchTextResult {
@@ -36,7 +39,8 @@ let hook: FetchFn | null = null;
  * FIX-BROTLI: outside content (feeds, pages, calendars) comes through `plainFetch`, which never decodes Brotli; the APIs
  * of known services (brokers, e-mail, market data) keep Node's fetch.
  */
-const contentFetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }): Promise<Response> => (hook ? hook(url, { ...init, redirect: 'follow' }) : plainFetch(url, init));
+const contentFetch = (url: string, init: { headers: Record<string, string>; signal: AbortSignal; publicOnly?: boolean }): Promise<Response> =>
+  hook ? hook(url, { headers: init.headers, signal: init.signal, redirect: 'follow' }) : plainFetch(url, init);
 const apiFetch: FetchFn = (...args) => (hook ?? fetch)(...args);
 
 /** Test hook: replace the network layer (both ways out). */
@@ -51,9 +55,10 @@ export async function fetchText(url: string, opts: FetchTextOptions = {}): Promi
   if (opts.lastModified) headers['If-Modified-Since'] = opts.lastModified;
   let res: Response;
   try {
-    res = await contentFetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    res = await contentFetch(url, { headers, signal: AbortSignal.timeout(timeoutMs), publicOnly: opts.publicOnly });
   } catch (err) {
     if (err instanceof BrotliRefused) throw new HttpError('BROTLI', err.message);
+    if (err instanceof PrivateAddressError || (err as NodeJS.ErrnoException).code === 'EPRIVATE') throw new HttpError('PRIVATE', 'Adresă internă');
     const e = err as Error & { cause?: { code?: string } };
     if (e.name === 'TimeoutError' || e.name === 'AbortError') throw new HttpError('TIMEOUT', `Niciun răspuns în ${Math.round(timeoutMs / 1000)} s`);
     throw new HttpError('NETWORK', e.cause?.code ? `${e.message} (${e.cause.code})` : e.message);
@@ -189,4 +194,31 @@ export async function httpRequest(url: string, opts: { method?: string; headers?
     throw new HttpError('NETWORK', e.message);
   }
   return { status: res.status, headers: res.headers, body };
+}
+
+/**
+ * TD-NEWSMAG §5: a picture from someone else's content: through `plainFetch`, public internet hosts only (each redirect
+ * too), capped; the status is returned, never thrown.
+ */
+export async function publicBytes(url: string, opts: { headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number } = {}): Promise<{ status: number; type: string; bytes: Uint8Array }> {
+  const { timeoutMs = 10_000, maxBytes = 6 * 1024 * 1024 } = opts;
+  try {
+    const res = await contentFetch(url, { headers: { 'User-Agent': USER_AGENT, ...opts.headers }, signal: AbortSignal.timeout(timeoutMs), publicOnly: true });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return { status: res.status, type: res.headers.get('content-type') ?? '', bytes: new Uint8Array(0) };
+    }
+    if (Number(res.headers.get('content-length') ?? 0) > maxBytes) {
+      await res.body?.cancel();
+      throw new HttpError('TOO_LARGE', 'Imagine prea mare', res.status);
+    }
+    return { status: res.status, type: res.headers.get('content-type') ?? '', bytes: await readBytes(res, maxBytes) };
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    if (err instanceof PrivateAddressError || (err as NodeJS.ErrnoException).code === 'EPRIVATE') throw new HttpError('PRIVATE', 'Adresă internă');
+    if (err instanceof BrotliRefused) throw new HttpError('BROTLI', err.message);
+    const e = err as Error & { cause?: { code?: string } };
+    if (e.name === 'TimeoutError' || e.name === 'AbortError') throw new HttpError('TIMEOUT', `Niciun răspuns în ${Math.round(timeoutMs / 1000)} s`);
+    throw new HttpError('NETWORK', e.cause?.code ? `${e.message} (${e.cause.code})` : e.message);
+  }
 }

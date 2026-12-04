@@ -23,12 +23,47 @@ describe('the schema', () => {
 
   it('FIX-SOURCES: migration 15 turns the built-in FXStreet off (refused from Azure), and only it', async () => {
     const db = await testDb();
-    await db.run("INSERT INTO sources(id, name, url, category, enabled, weight, builtin) VALUES ('fxstreet', 'FXStreet', 'https://www.fxstreet.com/rss/news', 'macro', 1, 0.8, 1), ('fed', 'Federal Reserve', 'https://www.federalreserve.gov/feeds/press_all.xml', 'macro', 1, 1.3, 1)");
+    await db.run(
+      "INSERT INTO sources(id, name, url, category, enabled, weight, builtin) VALUES ('fxstreet', 'FXStreet', 'https://www.fxstreet.com/rss/news', 'macro', 1, 0.8, 1), ('fed', 'Federal Reserve', 'https://www.federalreserve.gov/feeds/press_all.xml', 'macro', 1, 1.3, 1)",
+    );
     for (const batch of MIGRATIONS[14]!) await db.run(batch);
     expect(await db.all('SELECT id, enabled FROM sources ORDER BY id')).toEqual([
       { id: 'fed', enabled: 1 },
       { id: 'fxstreet', enabled: 0 },
     ]);
+  });
+
+  it('FD-CHARTOWN: migrations 23 and 24 move the global layouts to the admin (a row made if missing) and turns the interval sync off', async () => {
+    const db = await testDb();
+    const layouts = {
+      wide: { id: '4-1', cells: [{ symbol: 'stock:ANT', tf: '1m' }], active: 0 },
+      phone: { id: '1-1', cells: [], active: 0 },
+      sync: { symbol: false, interval: true, crosshair: false, time: false },
+    };
+    await db.run("UPDATE settings SET value = ? WHERE [key] = 'app'; IF @@ROWCOUNT = 0 INSERT INTO settings([key], value) VALUES ('app', ?)", [
+      JSON.stringify({ chartLayouts: layouts, market: { defaultTf: '1h' } }),
+      JSON.stringify({ chartLayouts: layouts, market: { defaultTf: '1h' } }),
+    ]);
+    await db.run("INSERT INTO users(email, name, role, created_at) VALUES ('b@example.com', 'B', 'user', 1), ('c@example.com', 'C', 'user', 1)");
+    // User 2 has no layout of their own; user 3 one with the interval on (an older client's), kept but for the interval.
+    const own3 = { chartLayouts: { wide: { id: '2-1', cells: [], active: 0 }, sync: { symbol: true, interval: true } }, charts: { showLma: false } };
+    await db.run('INSERT INTO user_settings(user_id, value) VALUES (2, ?), (3, ?)', ['{"market":{"defaultTf":"5m"}}', JSON.stringify(own3)]);
+    for (const batch of MIGRATIONS[22]!) await db.run(batch);
+    const rows = await db.all<{ user_id: number; value: string }>('SELECT user_id, value FROM user_settings ORDER BY user_id');
+    const v = Object.fromEntries(rows.map((r) => [r.user_id, JSON.parse(r.value) as Record<string, unknown>]));
+    expect(v[1]).toEqual({ chartLayouts: { ...layouts, sync: { ...layouts.sync, interval: false } } });
+    expect(v[2]).toEqual({ market: { defaultTf: '5m' } });
+    expect(v[3]).toEqual({ ...own3, chartLayouts: { ...own3.chartLayouts, sync: { symbol: true, interval: false } } });
+    // An admin row with a layout of its own keeps it; run again (migration 24 is the same), nothing changes.
+    const before = rows.map((r) => r.value);
+    expect(MIGRATIONS[23]).toEqual(MIGRATIONS[22]);
+    for (const batch of MIGRATIONS[23]!) await db.run(batch);
+    expect((await db.all<{ value: string }>('SELECT value FROM user_settings ORDER BY user_id')).map((r) => r.value)).toEqual(before);
+    // What happened on 4 Dec: the old instance wrote the admin's row again without the layouts after 23; 24 brings them.
+    await db.run('UPDATE user_settings SET value = ? WHERE user_id = 1', ['{"market":{"defaultTf":"1h"}}']);
+    for (const batch of MIGRATIONS[23]!) await db.run(batch);
+    const admin = JSON.parse((await db.get<{ value: string }>('SELECT value FROM user_settings WHERE user_id = 1'))!.value) as Record<string, unknown>;
+    expect(admin).toEqual({ market: { defaultTf: '1h' }, chartLayouts: { ...layouts, sync: { ...layouts.sync, interval: false } } });
   });
 
   it('TABLES names every table of the schema', async () => {

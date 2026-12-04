@@ -22,8 +22,10 @@ import { isImportFailure } from './stale.ts';
 import { useScrollLock } from './scroll-lock.ts';
 import { usePresence } from './presence.ts';
 import { TodayPage } from './pages/Today.tsx';
+import { OrderToastHost } from './components/OrderToast.tsx';
 
 const NewsPage = lazy(() => import('./pages/News.tsx'));
+const NewsStoryPage = lazy(() => import('./pages/NewsStory.tsx'));
 const CalendarPage = lazy(() => import('./pages/Calendar.tsx'));
 const EconomyPage = lazy(() => import('./pages/Economy.tsx'));
 const ChartsPage = lazy(() => import('./pages/Charts.tsx'));
@@ -356,6 +358,8 @@ function SignedInApp({ user }: { user: PublicUser }) {
             <Routes>
               <Route path="/" element={<TodayPage />} />
               <Route path="/news" element={<NewsPage />} />
+              {/* FD-NEWSMAG §5: a story opened in Sentiq. */}
+              <Route path="/news/:id" element={<NewsStoryPage />} />
               <Route path="/calendar" element={<CalendarPage />} />
               <Route path="/economy" element={<EconomyPage />} />
               <Route path="/charts" element={<ChartsPage />} />
@@ -381,6 +385,8 @@ function SignedInApp({ user }: { user: PublicUser }) {
         </ErrorBoundary>
       </main>
       <CommandPalette open={search} onClose={closeSearch} pages={[...forRole(NAV, user), ...forRole(ACCOUNT_PAGES, user), ...forRole(SEARCH_PAGES, user)]} />
+      {/* FD-ONECLICK: the word after an order sent from the form (which closes at once). */}
+      <OrderToastHost />
       {summary && (
         // Its own boundary: a window that cannot load (an old tab after an update) must not blank the app.
         <ErrorBoundary resetKey={location.pathname} fallback={(err) => <SummaryFailed error={err} onClose={closeSummary} />}>

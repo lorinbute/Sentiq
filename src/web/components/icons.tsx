@@ -179,6 +179,12 @@ export const TOPIC_LABEL: Record<NewsTopic, string> = {
  * The icon of a news item: the coin's logo for a story about a coin, otherwise its topic in a small tile
  * (`boxed`) or bare.
  */
+/** FD-NEWSMAG §1.1: the icon of a story's topic (its cover's), by its words, without its symbols. */
+export function topicIconOf(title: string, summary: string | null | undefined, category: string): LucideIcon {
+  const topic = newsTopic(title, summary, category, []);
+  return TOPIC_ICON[topic === 'coin' ? 'crypto' : topic][0];
+}
+
 export function TopicIcon({
   title,
   summary,
@@ -186,6 +192,8 @@ export function TopicIcon({
   coins,
   size = 16,
   boxed = false,
+  tinted = false,
+  box: boxSize,
   stocks,
 }: {
   title: string;
@@ -194,6 +202,9 @@ export function TopicIcon({
   coins?: readonly string[];
   size?: number;
   boxed?: boolean;
+  /** FD-NEWSMAG §2: the topic's icon in gold on a gold-tinted square of `box` pixels (the news magazine's mark). */
+  tinted?: boolean;
+  box?: number;
   /** Watchlist stocks: their tag shows the company badge instead of a coin logo. */
   stocks?: ReadonlySet<string>;
 }) {
@@ -208,6 +219,14 @@ export function TopicIcon({
     );
   }
   const [Icon, tone] = TOPIC_ICON[topic === 'coin' ? 'crypto' : topic];
+  if (tinted) {
+    const side = boxSize ?? Math.round(size * 1.6);
+    return (
+      <span className="inline-flex shrink-0 items-center justify-center rounded-[28%] bg-accent/12 text-accent" style={{ width: side, height: side }} title={TOPIC_LABEL[topic === 'coin' ? 'crypto' : topic]} aria-hidden>
+        <Icon size={size} strokeWidth={2.2} aria-hidden />
+      </span>
+    );
+  }
   return (
     <span
       className={clsx('inline-flex shrink-0 items-center justify-center', boxed && 'rounded-[9px] bg-panel-2', tone)}

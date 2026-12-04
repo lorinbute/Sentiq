@@ -2,7 +2,7 @@
 // session's VWAP and its bands, the LONG / SHORT signals, their TAKE PROFIT / STOP LOSS / EXIT labels, the levels with
 // their labels and the TP/SL table, built as Slingshot's (FD-STYLEUNIFY: every element its colour, width, style, size).
 import { z } from 'zod';
-import { PINE_BLUE, PINE_LINE_STYLES, PINE_RED, SIGNAL_SIZE_NAMES, ONE_SIDE_MESSAGE, type PineLineStyle } from './params.ts';
+import { PINE_BLUE, PINE_LINE_STYLES, PINE_RED, SIGNAL_SIZE_NAMES, type PineLineStyle } from './params.ts';
 
 /** FD-DENAMES: "[DE]" for Dusty Enterprise. */
 export const VWAP_IND_TITLE = '[DE] VWAP';
@@ -108,7 +108,9 @@ const vwapIndObject = z.object({
   shortSlLabelSize: size,
 });
 
-export const vwapIndParamsSchema = vwapIndObject.refine((p) => p.showLong || p.showShort, { path: ['showShort'], message: ONE_SIDE_MESSAGE });
+// FIX-VWAPSIDES: Long Signals and Short Signals may both be off (only the VWAP and its bands then). The rule "at least
+// one" was Slingshot's (its Pine script stops with an error); this indicator has no original to follow.
+export const vwapIndParamsSchema = vwapIndObject;
 
 export type VwapIndParams = z.infer<typeof vwapIndParamsSchema>;
 

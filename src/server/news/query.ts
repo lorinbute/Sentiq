@@ -1,5 +1,6 @@
 // News listing with filters (FD §2.2). Filters affect only what is shown, never the daily sentiment.
 import { stocksOf, type SymbolKinds } from './symbol-kinds.ts';
+import { imagePath } from './news-image.ts';
 import type { FilterIndexId } from '../../shared/stock-indices.ts';
 import { stockScopeSql, type StockScope } from './stock-scope.ts';
 import { z } from 'zod';
@@ -22,6 +23,8 @@ export const newsQuerySchema = z.object({
   source: z.string().max(80).optional(),
   sentiment: z.enum(['positive', 'neutral', 'negative', 'pending']).optional(),
   q: z.string().trim().max(100).optional(),
+  /** One story by its id (GET /api/news/:id), the other filters left out. */
+  id: z.string().max(64).optional(),
   cursor: z
     .string()
     .regex(/^\d+:[0-9a-f]{40}$/)
@@ -55,6 +58,8 @@ export interface NewsItemDto {
   sentiment: { score: number; label: string; engine: string; meta: unknown; reason: string | null } | null;
   clusterId: string;
   related: { id: string; title: string; url: string | null; source: string; publishedAt: number }[];
+  /** FD-NEWSMAG §4: where the client loads the story's picture (through Sentiq); one of its story's others' if it has none. */
+  image: string | null;
 }
 
 export interface NewsPage {
@@ -87,6 +92,7 @@ interface Row {
   sentiment_reason: string | null;
   cluster_id: string;
   coins: string | null;
+  image_url: string | null;
 }
 
 const safeJson = (s: string | null, fallback: unknown): unknown => {
@@ -131,6 +137,7 @@ export async function queryNews(
   known: Omit<SymbolKinds, 'watch'> = { members: null, isCoin: () => true },
 ): Promise<NewsPage> {
   const { from, to } = rangeBounds(q.range, tz, now);
+  const one = q.id !== undefined;
   const watched = await db.all<{ coin: string; kind: string }>('SELECT coin, kind FROM watchlist WHERE user_id = ? ORDER BY position, coin', [userId]);
   const favorites = watched.map((r) => r.coin);
   // FD-NEWSKIND: which symbols are companies', the user's own favourites first.
@@ -139,8 +146,9 @@ export async function queryNews(
   if (q.favorites) coins = coins.length ? coins.filter((c) => favorites.includes(c)) : favorites;
   // The score shown: the user's AI's where it gave one (a.score), else the common one.
   const own = (col: string, common: string) => (ownAi ? `COALESCE(a.${col}, n.${common})` : `n.${common}`);
-  const where: string[] = ['s.enabled = 1', 'n.published_at >= ?', 'n.published_at < ?'];
-  const params: (string | number)[] = [from, to];
+  // GET /api/news/:id (FD-NEWSMAG §5): one story, whenever it was published.
+  const where: string[] = one ? ['s.enabled = 1', 'n.id = ?'] : ['s.enabled = 1', 'n.published_at >= ?', 'n.published_at < ?'];
+  const params: (string | number)[] = one ? [q.id as string] : [from, to];
   const stockScope = stock ? { indices: stock.indices } : null;
   if (q.favorites && coins.length === 0) return { items: [], nextCursor: null, range: { from, to }, favorites, stockScope };
   if (coins.length) {
@@ -183,7 +191,7 @@ export async function queryNews(
             ${own('score', 'sentiment')} AS sentiment, ${own('label', 'sentiment_label')} AS sentiment_label,
             ${ownAi ? 'CASE WHEN a.score IS NOT NULL THEN a.engine ELSE n.sentiment_engine END' : 'n.sentiment_engine'} AS sentiment_engine,
             ${ownAi ? 'CASE WHEN a.score IS NOT NULL THEN NULL ELSE n.sentiment_meta END' : 'n.sentiment_meta'} AS sentiment_meta,
-            ${ownAi ? 'CASE WHEN a.score IS NOT NULL THEN a.reason END' : 'NULL'} AS sentiment_reason, n.cluster_id,
+            ${ownAi ? 'CASE WHEN a.score IS NOT NULL THEN a.reason END' : 'NULL'} AS sentiment_reason, n.cluster_id, n.image_url,
             (SELECT STRING_AGG(coin, ',') FROM news_coins c WHERE c.news_id = n.id AND c.coin NOT LIKE N'#%') AS coins
      FROM news n JOIN sources s ON s.id = n.source_id${ownAi ? ' LEFT JOIN news_ai_scores a ON a.news_id = n.id AND a.user_id = ?' : ''}
      WHERE ${where.join(' AND ')}
@@ -196,9 +204,11 @@ export async function queryNews(
   // Group the page by story: keep the newest item, attach the others (from any source) as `related`.
   const clusterIds = [...new Set(page.map((r) => r.cluster_id))];
   const members = new Map<string, NewsItemDto['related']>();
+  /** A picture of each story (its newest one with a picture): for an item without its own. */
+  const pictures = new Map<string, string>();
   if (clusterIds.length) {
-    const all = await db.all<{ id: string; title: string; url: string | null; source_name: string; published_at: number; cluster_id: string }>(
-      `SELECT n.id, n.title, n.url, s.name AS source_name, n.published_at, n.cluster_id
+    const all = await db.all<{ id: string; title: string; url: string | null; source_name: string; published_at: number; cluster_id: string; image_url: string | null }>(
+      `SELECT n.id, n.title, n.url, s.name AS source_name, n.published_at, n.cluster_id, n.image_url
        FROM news n JOIN sources s ON s.id = n.source_id
        WHERE s.enabled = 1 AND n.cluster_id IN (SELECT value COLLATE ${BIN} FROM OPENJSON(?))
        ORDER BY n.published_at DESC, n.id DESC`,
@@ -208,6 +218,7 @@ export async function queryNews(
       const list = members.get(m.cluster_id) ?? [];
       list.push({ id: m.id, title: m.title, url: m.url, source: m.source_name, publishedAt: m.published_at });
       members.set(m.cluster_id, list);
+      if (m.image_url && !pictures.has(m.cluster_id)) pictures.set(m.cluster_id, imagePath(m.id, m.image_url)!);
     }
   }
   const seen = new Set<string>();
@@ -237,6 +248,7 @@ export async function queryNews(
           : null,
       clusterId: r.cluster_id,
       related: (members.get(r.cluster_id) ?? []).filter((m) => m.id !== r.id),
+      image: imagePath(r.id, r.image_url) ?? pictures.get(r.cluster_id) ?? null,
     });
   }
   const last = page.at(-1);

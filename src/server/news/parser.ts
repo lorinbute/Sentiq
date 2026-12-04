@@ -1,5 +1,6 @@
 // RSS 2.0 / RSS 1.0 (RDF) / Atom parser producing plain-text items.
 import { XMLParser } from 'fast-xml-parser';
+import { feedItemImage } from './news-image.ts';
 import { parseFeedDate, safeHttpUrl, toPlainText } from './normalize.ts';
 
 export interface ParsedItem {
@@ -8,6 +9,8 @@ export interface ParsedItem {
   title: string;
   summary: string;
   publishedAt: number | null;
+  /** FD-NEWSMAG §4: the picture the feed gives the item (absent: the reader of a page found none). */
+  image?: string | null;
 }
 
 export class FeedParseError extends Error {
@@ -110,12 +113,15 @@ export function parseFeed(xml: string): ParsedItem[] {
     const guidRaw = textOf(field(it, 'guid', 'id', '@_rdf:about'));
     const summaryRaw = textOf(field(it, 'description', 'summary', 'content:encoded', 'content', 'dc:description'));
     const dateRaw = textOf(field(it, 'pubDate', 'published', 'updated', 'dc:date', 'pubdate'));
+    const safeLink = safeHttpUrl(link);
+    const htmlParts = ['content:encoded', 'description', 'content', 'summary'].map((n) => textOf(it[n]));
     out.push({
       guid: guidRaw ? guidRaw.trim().slice(0, 500) : null,
-      link: safeHttpUrl(link),
+      link: safeLink,
       title,
       summary: toPlainText(summaryRaw, 600),
       publishedAt: parseFeedDate(dateRaw),
+      image: feedItemImage(it, htmlParts, safeLink),
     });
   }
   return out;

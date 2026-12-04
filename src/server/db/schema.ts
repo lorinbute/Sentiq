@@ -30,8 +30,10 @@ export const TABLES = [
   'earn_results',
   'job_state',
   'job_lease',
+  'watch_list_sections',
   'watch_list_items',
   'watch_lists',
+  'chart_drawings',
   'watchlist',
   'cost_basis',
   'paper_trades',
@@ -56,12 +58,43 @@ export const TABLES = [
 ] as const;
 
 /** Tables whose `id` is an IDENTITY column. */
-export const IDENTITY_TABLES = new Set(['users', 'calendar_custom', 'exchange_accounts', 'passkeys', 'account_requests', 'trade_log', 'watch_lists', 'bots', 'bot_trades', 'bot_events', 'paper_positions', 'paper_orders', 'paper_trades', 'push_devices', 'trade_watches']);
+export const IDENTITY_TABLES = new Set([
+  'users',
+  'calendar_custom',
+  'exchange_accounts',
+  'passkeys',
+  'account_requests',
+  'trade_log',
+  'watch_lists',
+  'watch_list_sections',
+  'bots',
+  'bot_trades',
+  'bot_events',
+  'paper_positions',
+  'paper_orders',
+  'paper_trades',
+  'push_devices',
+  'trade_watches',
+]);
 
 /** The admin (id 1) every new database starts with, without e-mail or password (FD-USERS §3). */
 export const SEED_ADMIN = `SET IDENTITY_INSERT users ON;
 INSERT INTO users (id, email, name, role, email_verified_at, created_at) VALUES (1, NULL, N'', N'admin', ${NOW_MS}, ${NOW_MS});
 SET IDENTITY_INSERT users OFF`;
+
+/** FD-CHARTOWN: the layouts moved from the global row to the admins' rows, and the interval sync off (migrations 23, 24). */
+const CHARTOWN_MOVE: string[] = [
+  `INSERT INTO user_settings(user_id, value)
+     SELECT u.id, '{}' FROM users u
+      WHERE u.role = 'admin' AND NOT EXISTS (SELECT 1 FROM user_settings s WHERE s.user_id = u.id)
+        AND EXISTS (SELECT 1 FROM settings g WHERE g.[key] = 'app' AND ISJSON(g.value) = 1 AND JSON_QUERY(g.value, '$.chartLayouts') IS NOT NULL);`,
+  `UPDATE s SET value = JSON_MODIFY(s.value, '$.chartLayouts', JSON_QUERY(g.value, '$.chartLayouts'))
+     FROM user_settings s JOIN users u ON u.id = s.user_id CROSS JOIN settings g
+    WHERE u.role = 'admin' AND g.[key] = 'app' AND ISJSON(g.value) = 1 AND ISJSON(s.value) = 1
+      AND JSON_QUERY(g.value, '$.chartLayouts') IS NOT NULL AND JSON_QUERY(s.value, '$.chartLayouts') IS NULL;`,
+  `UPDATE user_settings SET value = JSON_MODIFY(value, '$.chartLayouts.sync.interval', CAST(0 AS BIT))
+     WHERE ISJSON(value) = 1 AND JSON_VALUE(value, '$.chartLayouts.sync.interval') = 'true';`,
+];
 
 export const MIGRATIONS: string[][] = [
   // 1 — FD-AZURE: the SQLite schema at version 8, in T-SQL; job_lease (TD-AZURE §6).
@@ -702,6 +735,40 @@ export const MIGRATIONS: string[][] = [
     `DELETE i FROM watch_list_items i JOIN watch_lists l ON l.id = i.list_id JOIN watchlist w ON w.user_id = l.user_id AND w.coin = i.coin WHERE w.kind IN (N'forex', N'commodity');`,
     `DELETE FROM watchlist WHERE kind IN (N'forex', N'commodity');`,
   ],
+  // FD-TVLAYOUT (3 Dec 2026): a list's section titles, placed in the same order as its symbols (one space of positions:
+  // a section sits before the symbols after it), folded or not; and each user's drawings of a chart's symbol (all of
+  // them in one row: a brush stroke can hold thousands of points, too much for the settings read on every page).
+  [
+    `CREATE TABLE watch_list_sections (
+      id INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+      list_id INT NOT NULL REFERENCES watch_lists(id) ON DELETE CASCADE,
+      title ${t(40)} NOT NULL,
+      position INT NOT NULL,
+      collapsed BIT NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL
+    );
+    CREATE INDEX watch_list_sections_list ON watch_list_sections(list_id, position);`,
+    `CREATE TABLE chart_drawings (
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      symbol ${t(64)} NOT NULL,
+      data ${t('MAX')} NOT NULL,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (user_id, symbol)
+    );`,
+  ],
+  // FD-NEWSMAG (4 Dec 2026): a story's picture (the address at its source: the feed's, else its page's og:image) and
+  // when its page was read for one (with or without a result: not read again).
+  [`ALTER TABLE news ADD image_url ${t('MAX')} NULL, image_checked_at BIGINT NULL;`],
+  // FD-CHARTOWN (4 Dec 2026). (1) The layouts were saved in the global row (one for every account, the admin's): they
+  // become each account's (the user: „A fiecărui cont, a ta mutată”), so the global row's go to the admins' rows (one
+  // made if missing); the other accounts start from a single chart. (2) §3: the interval sync was on by default (my
+  // choice, not anyone's); the user: „nu vreau ca toate graficele să își actualizeze time frame-ul în același timp”.
+  // Off once where it is on; the charts keep their intervals.
+  CHARTOWN_MOVE,
+  // The same again (4 Dec 2026): migration 23 ran on the real database from this Mac before the deploy, and the old
+  // instance still running on Azure wrote the admin's row again with its own keys only (no layouts) at the next save.
+  // This one runs when the new instance starts, after the old one has stopped; where 23 held, it changes nothing.
+  CHARTOWN_MOVE,
 ];
 
 const VERSION_TABLE = "OBJECT_ID(QUOTENAME(SCHEMA_NAME()) + N'.schema_version', N'U')";

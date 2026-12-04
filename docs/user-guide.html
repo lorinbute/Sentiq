@@ -430,7 +430,10 @@ Strategia implicită schimbă și rezumatul zilei (favoritele, cu semnalele ei).
 <li>intrarea, SL-ul, TP-ul, ieșirea și de ce s-a închis (take profit, stop loss, lichidare…);</li>
 <li>PnL-ul net, în sumă și procent din marjă;</li>
 <li>data și ora intrării și a ieșirii.</li>
-<li><strong>Un click pe rând</strong> (o atingere în aplicație) deschide tranzacția: câștigul net după comision, sus; apoi profitul brut, comisionul (suma și rata lui din valoarea tranzacționată), finanțarea la futures și netul, fiecare cu procentul din suma luată din buget. Comisionul se vede la boți, la Paper, la KuCoin futures și la eToro (comisioanele de peste noapte; PnL-ul eToro e cel de după ele); unde platforma nu-l dă, scrie „necunoscut”.</li>
+<li><strong>Un click pe rând</strong> (o atingere în aplicație) deschide tranzacția: câștigul net după comision, sus; apoi profitul brut, comisionul (suma și rata lui din valoarea tranzacționată), finanțarea la futures și netul, fiecare cu procentul din suma luată din buget. Comisionul se vede la boți, la Paper, la KuCoin futures și la eToro.<ul>
+<li>La eToro, comisionul e cel de deschidere (citit din ordinul care a deschis poziția) plus cel de închidere (calculat cu același tarif, pentru că eToro nu-l spune nicăieri). Taxa overnight apare la finanțare, iar PnL-ul e cel de după toate.</li>
+<li>Unde platforma nu dă comisionul, scrie „necunoscut”.</li>
+</ul></li>
 </ul>
 </li>
 <li><strong>Ce apare în istoric:</strong><ul>
@@ -697,9 +700,22 @@ Strategia implicită schimbă și rezumatul zilei (favoritele, cu semnalele ei).
 <li>la futures: levierul, marja, reduce-only, TP / SL.</li>
 </ul>
 </li>
-<li><strong>„Verifică ordinul”:</strong> Sentiq rotunjește la pașii pieței și verifică minimele, direcția stop-ului și soldul.</li>
-<li><strong>Fereastra de confirmare</strong> arată exact ce pleacă: cantitatea rotunjită (și în contracte la futures), prețurile, valoarea, marja, plus avertismentele.</li>
-<li>Ordinul pleacă doar la <strong>„Confirmă și trimite”</strong>. Un dublu click sau o reîncercare a aceluiași formular nu face două ordine.</li>
+<li><strong>Verificarea pe loc:</strong> cât completezi, Sentiq verifică formularul în fundal. Rotunjește la pașii pieței și verifică minimele, direcția stop-ului și soldul. Sub butoane apar erorile (roșu), avertismentele (galben) și, la eToro, costul.</li>
+<li><strong>Costul eToro</strong>, la o deschidere:<ul>
+<li>comisionul la deschidere și la închidere;</li>
+<li>spread-ul din preț;</li>
+<li>prețul la care poziția își acoperă costurile;</li>
+<li>taxa overnight.</li>
+</ul>
+Fără răspuns de la eToro, costul e estimat după tariful lui.</li>
+<li><strong>Ordinul dintr-un click:</strong> butonul („Cumpără”, „Vinde”, „Long”, „Short”, „Închide poziția”) trimite ordinul pe loc, fără fereastră de confirmare.<ul>
+<li>Trimis, formularul se închide și jos apare o notificare cu simbolul, direcția, suma din buget, levierul și starea.</li>
+<li>Un ordin refuzat lasă formularul deschis, cu motivul.</li>
+<li>Un SL / TP care nu s-a putut pune dă o notificare roșie, care stă până o închizi.</li>
+<li>Butonul e inactiv cât formularul are erori.</li>
+<li>Enter nu trimite nimic.</li>
+<li>Un dublu click sau o reîncercare a aceluiași formular nu face două ordine.</li>
+</ul></li>
 <li><strong>„Anulează”</strong> pe un ordin deschis.</li>
 <li><strong>Modificarea ordinelor și a SL / TP:</strong><ul>
 <li><strong>„SL / TP”</strong> pe o poziție (și pe o deținere eToro dintr-o singură poziție, sau o deținere crypto care are deja ordine SL / TP): mută un stop loss / take profit, adaugă unul care lipsește (futures și eToro) sau șterge-l. Sub fiecare câmp vezi PnL-ul la noul nivel, cel de dinainte și diferența.</li>

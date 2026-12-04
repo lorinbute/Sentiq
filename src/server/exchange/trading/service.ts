@@ -27,8 +27,11 @@ const LOG_LIMIT = 50;
 const PENDING_STALE_MS = 2 * 60_000;
 
 export type TradingAccess = NonNullable<Awaited<ReturnType<AccountsService['tradingAccess']>>>;
-/** FIX-ETOROSTALE: a symbol's price from the market data, for a platform whose own is not fresh (eToro). */
-export type PriceFallback = (symbol: string) => Promise<number | null>;
+/**
+ * FIX-ETOROSTALE: a symbol's price from the market data, for a platform whose own is not fresh (eToro). FD-ETOROCRYPTO:
+ * `spot`, a coin's pair (BTC/USDT) on the user's price source.
+ */
+export type PriceFallback = (symbol: string, market?: 'stock' | 'spot') => Promise<number | null>;
 export type TraderFactory = (a: TradingAccess, log: Logger, fallback?: PriceFallback) => Trader;
 
 export const defaultTraderFactory: TraderFactory = (a, log, fallback) => {
@@ -184,7 +187,7 @@ export class TradingService {
     if (cached && cached.clients === a.clients && JSON.stringify(cached.creds) === JSON.stringify(a.creds)) return cached.trader;
     const quotes = this.quotes;
     // A share's quote, at any hour.
-    const fallback: PriceFallback | undefined = quotes ? (symbol) => readPrice(quotes, a.userId, 'stock', symbol, false).then((p) => (p === 'closed' ? null : p)) : undefined;
+    const fallback: PriceFallback | undefined = quotes ? (symbol, market = 'stock') => readPrice(quotes, a.userId, market, symbol, false).then((p) => (p === 'closed' ? null : p)) : undefined;
     const trader = this.factory(a, this.log, fallback);
     this.traders.set(a.id, { trader, clients: a.clients, creds: a.creds });
     return trader;

@@ -1,0 +1,251 @@
+<!doctype html><html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Grafice TradingView — continuare</title><style>body{font:15px/1.55 -apple-system,system-ui,sans-serif;max-width:1000px;margin:32px auto;padding:0 16px;color:#222;background:#fff}
+code{font-size:13px;background:#f3f1ec;padding:1px 4px;border-radius:3px}
+pre{background:#f3f1ec;padding:10px 12px;border-radius:6px;overflow:auto}pre code{background:none;padding:0}
+table{border-collapse:collapse;margin:10px 0}th,td{border:1px solid #ddd;padding:4px 8px;text-align:left;vertical-align:top}th{background:#f6f5f2}
+blockquote{margin:12px 0;padding:2px 14px;border-left:3px solid #ddd;color:#555}
+h1{font-size:26px}h2{font-size:21px;margin-top:28px}h3{font-size:17px;margin-top:22px}a{color:#2b5bd7}
+@media (prefers-color-scheme:dark){body{background:#111;color:#e8e8e8}code,pre{background:#2a2a2a}th{background:#1c1c1c}th,td{border-color:#333}blockquote{border-color:#333;color:#aaa}a{color:#8ab4ff}}</style></head><body>
+<h1>Grafice ca TradingView — fișier de continuare</h1>
+<blockquote><p>Scris pe 3 dec. 2026, înainte de un restart cerut de utilizator. La repornire, citește-l tot, apoi continuă de la <a href="#unde">„Unde am rămas”</a>. Totul în română, inclusiv gândirea vizibilă.</p></blockquote>
+
+<h2>1. Cererea (3 dec. 2026, cuvintele utilizatorului)</h2>
+<blockquote>
+<p>„La fel ca pe TradingView, vreau să dau click dreapta pe un item din listă când mă uit la grafic sau în managementul listelor din setări și să mi apară un meniu contextual. Meniu contextual care să îmi permită să adaug o secțiune deasupra sau sub itemul pe care am dat click sau long press, dacă vorbim de iOS. Și secțiunea este ca un section header care cumva separă elementele sau le grupează. Îmi spune că următoarele de jos fac parte dintr-o secțiune sau categorie sau grupare. Exact ca la TradingView. În plus, lista de urmărire afișată pe grafic în iOS și pe site să fie exact ca la TradingView ca styling.”</p>
+<p>„Graficul este deja ca TradingView, așa că vreau și lista să fie exact la fel. De fapt, vreau să faci tot ecranul ăla să arate ca TradingView.”</p>
+<p>„În panoul din stânga va fi o listă de instrumente, pentru că va trebui să adăugăm instrumente, cum ar fi să pot să trasez niște linii, niște trend lines, să pot să desenez, să încercuiesc, să fac highlight, să pot să scriu niște text dacă vreau, să pot să măsor și să șterg toate desenele mele.”</p>
+<p>„Partea de sus, primul rând, îl afișez așa cum este acolo, încep cu simbolul, după care time frame-ul, după care buton de indicatori, tranzacții, bots și așa mai departe ce avem noi, după care va fi un buton de layout setup care permite selectarea unor layout-uri. Layout-urile în TradingView permit afișarea a două simboluri, trei sau a patrua, până la 16 simboluri pe un singur ecran. Noi trebuie să suportăm nouă simboluri maxim pe ecran […]”</p>
+<p>„Și o să vreau și acest buton care deschide un popover care mă lasă să selectez layout-ul. Când am selectat layout-ul, automat preîncarci graficele care sunt în plus cu același simbol și apoi eu pot să modific simbolul selectând graficul din layout, adică dând click efectiv pe grafic și când am dat click pe grafic se actualizează simbolul în partea de sus de header și mă lasă să selectez de acolo sau din lista de urmărire din dreapta.”</p>
+<p>„Deci încerci să grupezi logic funcțiile noastre cu designul din TradingView.”</p>
+<p>„Și faci asta și pentru site, și pentru iOS. Pentru site va trebui să-mi afișezi înainte, deci vreau să rulezi o variantă locală, să-mi spui când este gata, să-mi dai URL-ul, să mă uit și eu ca să văd că este ok, ca să-ți dau OK-ul.”</p>
+</blockquote>
+
+<h3>Capturile TradingView (originalele, durabile)</h3>
+<ul>
+<li>Ecranul întreg: <code>/Users/lorinbute/Downloads/Captură de ecran din 2026-12-03 la 11.59.34.png</code> (2932×1912).</li>
+<li>Popover-ul de aranjări + „Sync in layout”: <code>/Users/lorinbute/Downloads/Captură de ecran din 2026-12-03 la 12.01.51.png</code>. Popover-ul e la x 2090–2932, y 230–1720 (pixeli originali).</li>
+</ul>
+
+<h3>Ce arată captura ecranului TradingView</h3>
+<ul>
+<li><strong>Rândul de sus (unul singur):</strong>
+<ul>
+<li>căutarea simbolului (ANT) cu butonul de comparare și „+”;</li>
+<li>intervalele 30s, 1m, 5m, 15m, 30m, 1h, 2h, 4h, D, W, M, plus un chevron;</li>
+<li>tipul de lumânare, indicatori (iconiță + chevron), șabloane (S L E O), alerte, replay, undo / redo;</li>
+<li>butonul de aranjare (un pătrat), numele layout-ului „TRADING / Save”, Trade, Upgrade.</li>
+</ul></li>
+<li><strong>Bara verticală din stânga:</strong>
+<ul>
+<li>cursor, linie (trend), linii orizontale, unelte Gann/Fib, poziții, pensulă, text, favorite (inimă);</li>
+<li>măsurare, lupă, magnet, creion cu lacăt, lacăt, ochi (ascunde desenele), coș (șterge tot);</li>
+<li>jos, o stea.</li>
+</ul></li>
+<li><strong>Graficul:</strong>
+<ul>
+<li>legenda din stânga sus: logo, „ANT · 5 · NASDAQ”, chipurile Pre-market, Indicative data, Vol;</li>
+<li>axa prețului în dreapta; eticheta prețului cu numărătoarea inversă;</li>
+<li>jos: axa timpului, apoi bara 1D, 5D, All, calendar, ora, ETH, ADJ, iar sub ea bara „Paper Trading” pliabilă.</li>
+</ul></li>
+<li><strong>Lista din dreapta:</strong>
+<ul>
+<li>sus: numele listei într-un dropdown cu chenar („TRADING ˅”), apoi +, ⤢, ⋯;</li>
+<li>antetul de coloane: Symbol, Last, Chg, Chg%, Ext;</li>
+<li>secțiuni pliabile cu chevron și titlu mic, gri, cu majuscule: INDEXES &amp; FUNDS, STOCKS, CRYPTO;</li>
+<li>rândurile au logo rotund, simbol, punct de stare (portocaliu = în afara ședinței) și prețuri colorate verde / roșu;</li>
+<li>rândul deschis are un chenar alb rotunjit;</li>
+<li>jos, panoul simbolului ales (logo, ANT, ⊞, ✎, ⋯).</li>
+</ul></li>
+<li><strong>Bara îngustă din extrema dreaptă:</strong> iconițe pentru listă, alerte, object tree, apoi idei, știri, notificări, chat, ajutor.</li>
+</ul>
+
+<h3 id="layouts">Aranjările din popover (citite mărit), până la 9 grafice</h3>
+<p>Notație: <code>cols[…]</code> = coloane de la stânga la dreapta, <code>rows[…]</code> = rânduri de sus în jos, <code>c</code> = un grafic, <code>2c</code> = o celulă cu pondere 2. Total pentru 1–9: 46 de aranjări.</p>
+<table>
+<tr><th>N</th><th>Aranjările, în ordinea din popover</th></tr>
+<tr><td>1</td><td>c</td></tr>
+<tr><td>2</td><td>cols[c,c] · rows[c,c]</td></tr>
+<tr><td>3</td><td>cols[c,c,c] · rows[c,c,c] · cols[c, rows[c,c]] · cols[rows[c,c], c] · rows[cols[c,c], c] · rows[c, cols[c,c]]</td></tr>
+<tr><td>4</td><td>2×2 · rows×4 · cols×4 · cols[c, rows[c,c,c]] · cols[rows[c,c,c], c] · rows[c, cols[c,c,c]] · rows[cols[c,c,c], c] · cols[c, c, rows[c,c]] (dreapta mai lată) · cols[rows[c,c], c, c] · rows[cols[c,c], c, c] (sus mai înalt)</td></tr>
+<tr><td>5</td><td>rows[c, cols×4] · cols×5 · rows×5 · cols[c, rows×4] · cols[rows×4, c] · rows[cols×2, cols×3] · rows[cols×3, cols×2] · rows[cols×4, c] · cols[c, c, rows×3] · cols[rows×3, c, c]</td></tr>
+<tr><td>6</td><td>rows[cols×3, cols×3] · cols×6 · rows×6 · rows[cols×2, cols×2, cols×2] · rows[cols×2, cols×4] · rows[cols×4, cols×2]</td></tr>
+<tr><td>7</td><td>rows[cols×4, cols×3] · cols×7 · cols[c, rows×6]</td></tr>
+<tr><td>8</td><td>rows[cols×4, cols×4] · rows[cols×2 ×4 rânduri] (2 coloane × 4 rânduri) · cols×8 · rows×8</td></tr>
+<tr><td>9</td><td>3×3 · rows[cols×5, cols×4] · cols×9 · rows×9</td></tr>
+</table>
+<p><strong>Sync in layout</strong> (sub aranjări, comutatoare): Symbol (off), Interval (on), Crosshair (off), Time (off), Date range (off). „Date range” sincronizează bara de jos 1D / 5D / All, pe care noi nu o avem.</p>
+
+<h2>2. Reguli permanente de respectat</h2>
+<ul>
+<li>Totul în română, inclusiv gândirea vizibilă. Utilizatorul s-a plâns de șase ori.</li>
+<li><strong>Nu rula comenzi care așteaptă inputul sau aprobarea utilizatorului.</strong></li>
+<li>Fără commit, fără <code>git add</code> / <code>git rm</code>. Fără agenți sau workflow-uri.</li>
+<li><strong>Deploy:</strong>
+<ul>
+<li>doar la cerere explicită; întâi întreb, cu costul (site oprit ~3 min, boții nesupravegheați);</li>
+<li>niciun deploy și nicio ofertă de deploy în ședința SUA (16:30–23:00 RO; pre-market de la 11:00);</li>
+<li>testele lente <em>după</em> deploy, în fundal; niciodată nu-l fac pe utilizator să aștepte după teste. Review atent până la încredere mare.</li>
+</ul></li>
+<li><strong>Siguranță:</strong>
+<ul>
+<li>nu tipări și nu decripta cheile API ale utilizatorilor; niciodată ordine reale;</li>
+<li>DB-ul de producție doar cu SELECT, prin <code>$S/prodread/*.ts</code>; logurile prin <code>$S/logs/d01/getapp.py</code>.</li>
+</ul></li>
+<li><strong>Mod de lucru:</strong>
+<ul>
+<li>problemele găsite pe drum: le listez cu dovezi și o propunere, apoi întreb. Exact cât s-a cerut; fără decizii proprii de comportament;</li>
+<li>documentele sunt în HTML;</li>
+<li>pentru o funcție nouă: FD/TD cu toate cazurile limită → implementare → runde de review până la zero probleme, scrise în <code>docs/review-log.html</code> → oprirea serverelor locale la final.</li>
+</ul></li>
+<li><strong>Simulatoare (cel mult 2):</strong>
+<ul>
+<li>87B5EEF0-DDB8-4548-BC38-7E8BC59A5821 (iPhone 18 Pro Max) și 7DC53031-7639-4645-9811-923315E4F604 (iPad Pro 11);</li>
+<li>nu tasta niciodată coduri sau parole; Face ID prin <code>notifyutil -p com.apple.BiometricKit_Sim.pearl.match</code>; blocarea aplicației ocolită per lansare cu <code>-appLock.enabled '&lt;false/&gt;'</code>;</li>
+<li>alerta „Verificare cont Apple” se închide doar cu „Nu acum”.</li>
+</ul></li>
+<li><strong>Servere locale:</strong>
+<ul>
+<li>serverul de test pe o schemă de test: <code>AUDIT_WEB=$S/webdist node $S/ios/audit/server.ts $S 4317</code> (oprit cu SIGTERM; își șterge schema);</li>
+<li>serverul local pe date reale (pentru URL-ul cerut de utilizator): <code>SENTIQ_DISABLE_JOBS=1 NODE_USE_ENV_PROXY=1 node src/server/main.ts</code> pe portul 4317. Migrațiile rulează pe DB-ul real; producția nu trebuie să repornească până la deploy.</li>
+</ul></li>
+<li><strong>Build-uri:</strong> în scratchpad, niciodată în <code>dist/</code> cât timp rulează un server local. Scratchpad-ul vechi: <code>/private/tmp/claude-501/-Users-lorinbute-Documents-Development-GitHub-Sentiq/64a96f6a-f882-420b-b84f-713ef951058d/scratchpad</code> (poate dispărea la restart).</li>
+<li><strong>Design iOS:</strong>
+<ul>
+<li>reguli în memoria <code>ios-ui-rules-serento</code>: pe iPad niciodată butoane pe toată lățimea; o stare goală la mijlocul ecranului, cu butonul ei;</li>
+<li>iPad nu e un iPhone întins; ștergerea se face prin swipe; meniu contextual la apăsare lungă.</li>
+</ul></li>
+</ul>
+
+<h2>3. Ce s-a terminat înainte (nimic deschis)</h2>
+<ul>
+<li>FIX-PADBUTTONS și FIX-EMPTYCENTER (iOS): implementate, teste 265/265, verificate pe iPad și iPhone, documentate în <code>Sentiq.iOS/docs</code> (PROGRESS, v8 FD/TD).
+<ul>
+<li>Doar build din Xcode (⌘R) de făcut de utilizator; nu trebuie deploy pe server.</li>
+<li>Simulatoarele și serverul de audit sunt oprite.</li>
+</ul></li>
+<li>Deploy-urile anterioare: f397918d, f882e2ba, 6d2675a1 (FIX-VOLFLAT, ultimul; id-ul „vechi” pentru deploy-ul următor).</li>
+</ul>
+
+<h2>4. Ce am aflat din cod până acum</h2>
+<h3>Web</h3>
+<ul>
+<li><code>src/web/pages/Charts.tsx</code> (2048 rânduri):
+<ul>
+<li><code>ChartsPage</code> citește simbolul din URL: <code>/charts/BASE/QUOTE</code>, <code>/charts/s/TICKER</code> (stock), <code>/charts/i/SPX</code>;</li>
+<li><code>ChartView({symbol, stock, index})</code> e un singur grafic cu tot: candles (refresh 5 s, plus coada live la 1 s pentru acțiuni intraday), Slingshot / LMA / [DE] VWAP / studii, liniile tranzacțiilor și ale boților (drag + confirmare), liniile orizontale ale utilizatorului (HLine), meniul contextual al graficului (<code>ChartMenu</code>), setările graficului;</li>
+<li>antetul: simbol mare + preț + chip variație + sursă; rândul de butoane: segmentul de intervale, AI, Tranzacționează, Pozițiile mele, Bot, Indicatori, Ecran complet, butonul listei;</li>
+<li>sub grafic: tabelele „Semnale Slingshot” și „Alerte”;</li>
+<li>modul <code>embedded</code> (FD-IOSCHART) ascunde antetul și tabelele.</li>
+</ul></li>
+<li>Intervalul e <strong>global</strong>: <code>settings.market.defaultTf</code>, schimbat cu <code>remember({market:{defaultTf}})</code>. Indicatorii sunt și ei globali, în settings: <code>studies</code>, <code>indicator</code>, <code>lma</code>, <code>vwapInd</code>, <code>charts.showSlingshot/showLma/showVwap…</code>.</li>
+<li>Liniile orizontale ale utilizatorului: <code>settings.chartLines[savedSymbol]</code> (<code>src/shared/hlines.ts</code>: <code>HLine</code>, <code>HLINE_MAX</code>, stiluri), editate în <code>HLineSettings</code>, desenate prin <code>CandleChart</code> (<code>hlines</code>, <code>onAddHLine</code>, <code>onMoveHLine</code>, <code>onOpenHLine</code>). Acesta e modelul existent pentru desene: per simbol, pe toate intervalele.</li>
+<li>Lista din grafic: <code>src/web/components/Watchlist.tsx</code>.
+<ul>
+<li>conține: alegerea listei (select), căutarea, coloanele Simbol / Ultimul / Var / Var%, drag pentru reordonare (<code>FavoritesDnd</code>, <code>SortableFavorite</code>), prețurile prin <code>usePriceRows</code>;</li>
+<li>pe telefon e un panou din dreapta (<code>ListDrawer</code>); lățimea și vizibilitatea în <code>chart/watchlist-prefs.ts</code> (localStorage).</li>
+</ul></li>
+<li>Gestionarea listelor: <code>src/web/pages/Watchlists.tsx</code> (599 de rânduri).</li>
+<li>Cotația unei acțiuni (<code>StockQuote</code> în <code>src/server/market/stocks.ts:413</code>): last, change, changePct, status, <code>session</code> ('pre' | 'regular' | 'post' | 'night'), delayed.
+<ul>
+<li>Coloana „Ext” din TradingView (variația în afara ședinței) cere încă o informație: prețul / variația extended separat de ședință. De verificat ce dă CNBC (FD-EXTHOURS).</li>
+</ul></li>
+</ul>
+<h3>Server și DB</h3>
+<ul>
+<li>Tabelele <code>watch_lists</code> (id, user_id, name, position, created_at) și <code>watch_list_items</code> (list_id, coin, position, added_at, PK(list_id, coin)); migrația 9 din <code>src/server/db/schema.ts</code>. Registrul <code>watchlist</code> ține simbolurile (kind, aliases, name).</li>
+<li><code>src/server/watchlists/service.ts</code>: <code>WatchListView {id, name, coins[]}</code>, <code>WatchView {lists, items}</code>, MAX_WATCHED = 50, MAX_LISTS = 20.</li>
+<li>Secțiunile nu există încă. Ele cer un element nou în ordinea listei: fie un rând de tip „secțiune” cu titlu, fie un tabel separat cu poziție. De ales în TD.</li>
+</ul>
+<h3>iOS (de citit la faza B)</h3>
+<ul>
+<li>Sentiq.iOS/App/Sentiq:
+<ul>
+<li><code>Features/Charts</code>: <code>ChartScreen</code>, <code>ChartsView</code>, <code>Native/ChartEngineNative.swift</code>, <code>NativeChartEngine.swift</code>, <code>LiveTail.swift</code>; ChartCore.js construit cu <code>scripts/build-core.sh</code>;</li>
+<li><code>WatchlistsView</code>, <code>WatchCards</code>, <code>WatchSheets</code>, <code>WatchModel</code>; shell-ul iPad: <code>Features/Shell/MainShell.swift</code>.</li>
+</ul></li>
+</ul>
+
+<h2>5. Planul</h2>
+<h3>Întrebări pentru utilizator, înainte de FD (nepuse încă)</h3>
+<ol>
+<li><strong>Indicatorii în aranjare.</strong> Fiecare grafic cu indicatorii lui (ca TradingView) sau aceiași pe toate (ca acum)? Recomand aceiași pe toate: indicatorii sunt globali în setări, iar boții și semnalele se bazează pe ei.</li>
+<li><strong>iPhone.</strong> Aranjări multiple pe iPhone? Recomand: pe iPhone un singur grafic, iar aranjările pe site și pe iPad.</li>
+<li><strong>Tabelele „Semnale Slingshot” și „Alerte”</strong> (azi sub grafic; TradingView ocupă tot ecranul). Recomand: panouri în bara îngustă din dreapta, ca TradingView (iconițe Listă / Semnale / Alerte). Alternativă: un panou jos pliabil, ca „Paper Trading”.</li>
+</ol>
+<p><strong>Răspunsurile utilizatorului (3 dec. 2026):</strong></p>
+<ol>
+<li>Indicatorii: <strong>aceiași pe toate graficele</strong> (comuni, ca acum).</li>
+<li>iPhone: <strong>și pe iPhone, cel mult 2–4 grafice</strong> (doar aranjările de 2, 3 și 4); site-ul și iPad-ul au toate cele 46.</li>
+<li>Semnale și Alerte: <strong>panouri în dreapta</strong>, ca TradingView: o bară îngustă cu iconițe în extrema dreaptă (Listă, Semnale, Alerte); fiecare deschide panoul ei în locul listei.</li>
+</ol>
+<p>Decizii luate fără întrebare (le spun utilizatorului):</p>
+<ul>
+<li>desenele sunt per simbol, pe toate intervalele, pe server, comune pentru site și iOS, ca liniile orizontale de acum;</li>
+<li>sincronizarea are Simbol / Interval / Cursor / Timp; „Date range” nu există la noi (nu avem bara 1D / 5D / All), deci nu o pun;</li>
+<li>aranjarea (tipul, simbolul și intervalul fiecărui grafic, sync-urile, graficul activ) se salvează pe server;</li>
+<li>o secțiune se poate și redenumi și șterge (meniul ei contextual): altfel secțiunile n-ar putea fi gestionate.</li>
+</ul>
+<h3>Faza A — site (local, pentru OK-ul utilizatorului)</h3>
+<ol>
+<li>FD + TD (HTML, în <code>docs/functional-design.html</code> și <code>docs/technical-design.html</code>; un nume propus: FD-TVLAYOUT), cu toate cazurile limită.
+<ul>
+<li>Cazuri limită: celula activă, simboluri indisponibile, intervale lipsă pe o sursă, cotele Twelve Data cu 9 grafice de acțiuni, cererile la 5 s / 1 s înmulțite cu 9, ecran îngust, ecran complet.</li>
+<li>Conflicte de verificat: tranzacții, boți, liniile tranzacțiilor pe fiecare grafic, modul <code>embedded</code> pentru iOS, <code>defaultTf</code> folosit și în altă parte.</li>
+</ul></li>
+<li>Server:
+<ul>
+<li>secțiunile în liste: migrație nouă, API pentru adăugare deasupra / dedesubt, redenumire, ștergere, mutare prin drag, plierea salvată;</li>
+<li>aranjarea în settings;</li>
+<li>desenele: tabel separat sau settings; pensula are multe puncte, deci probabil un tabel <code>chart_drawings</code>.</li>
+</ul></li>
+<li>Web, pagina de grafic refăcută:
+<ul>
+<li>rândul de sus (simbolul cu căutare, intervalele, Indicatori, AI, Tranzacționează, Pozițiile mele, Bot, butonul de aranjare cu popover-ul celor 46 de aranjări și sync-urile, ecran complet);</li>
+<li>bara de desen din stânga (cursor, linie / trend line, linie orizontală, pensulă, cerc, highlight, text, măsurare, șterge tot);</li>
+<li>grila de grafice (clic pe un grafic îl face activ; antetul și lista lucrează pe el);</li>
+<li>lista din dreapta în stil TradingView (Symbol / Last / Chg / Chg% / Ext, secțiuni pliabile, meniul contextual la clic dreapta);</li>
+<li>bara îngustă cu panouri.</li>
+</ul></li>
+<li>Același meniu contextual și aceleași secțiuni în <code>/watchlists</code>.</li>
+<li>Desenele în renderer (<code>src/web/chart/CandleChart.tsx</code>, <code>primitives.ts</code>): selectare, mutare, editare (culoare, grosime), ștergere.</li>
+<li>Teste rapide pe fișierele atinse, review în runde, apoi serverul local pe date reale și URL-ul către utilizator (<code>http://localhost:4317/charts</code>). Așteaptă OK-ul.</li>
+</ol>
+<h3>Faza B — iOS, după OK-ul pe site</h3>
+<ul>
+<li>Același ecran pe iPad: bara de desen, rândul de sus, grila, lista în stil TradingView, meniul contextual la apăsare lungă.</li>
+<li>Pe iPhone, după răspunsul la întrebarea 2.</li>
+<li>Secțiunile în <code>WatchlistsView</code>. Docs v8 / v9 FD/TD în <code>Sentiq.iOS/docs</code>.</li>
+</ul>
+
+<h2 id="unde">6. Unde am rămas</h2>
+<p>Actualizat pe 3 dec. 2026, după primul restart.</p>
+<h3>Gata</h3>
+<ul>
+<li>[x] FD-TVLAYOUT în <code>docs/functional-design.html</code> și TD-TVLAYOUT în <code>docs/technical-design.html</code>. De corectat: §9 din FD și fraza din TD despre ordinea trimisă doar cu simboluri (<code>{coins}</code>). Implementarea face <b>regrupare</b>: fiecare simbol rămâne în secțiunea lui. Numărul migrației din TD („22”) e de verificat.</li>
+<li>[x] Server, secțiunile:
+  <ul>
+  <li>tabelul <code>watch_list_sections</code>, cu migrația nouă la finalul <code>MIGRATIONS</code> în <code>src/server/db/schema.ts</code>;</li>
+  <li>în <code>src/server/watchlists/service.ts</code>: <code>mergeEntries</code>, <code>regroup</code>, <code>sectionTitle</code>, <code>addSection</code>, <code>updateSection</code>, <code>removeSection</code>, <code>orderEntries</code>; <code>WatchListView.sections</code>;</li>
+  <li>rutele: <code>POST /api/watchlists/:id/sections</code>, <code>PUT</code> și <code>DELETE /api/watchlists/:id/sections/:sid</code>; <code>PUT …/items/order</code> acceptă <code>{entries}</code> (cu <code>"section:&lt;id&gt;"</code>) sau <code>{coins}</code>.</li>
+  </ul></li>
+<li>[x] Server, desenele: tabelul <code>chart_drawings</code>; <code>src/shared/drawings.ts</code> (schema); <code>src/server/watchlists/drawings.ts</code> (<code>DrawingService</code>, în context); <code>GET /api/drawings?symbol=</code> și <code>PUT /api/drawings</code>.</li>
+<li>[x] Cotația acțiunilor: <code>regular</code> și <code>ext</code> în <code>StockQuote</code> (pentru coloanele Last / Chg / Chg% / Ext); <code>ext-hours.test.ts</code> actualizat.</li>
+<li>[x] Aranjările: <code>src/shared/layouts.ts</code> (cele 46, <code>cellRects</code>, <code>resizeCells</code>, schema <code>chartLayouts {wide, phone, sync}</code>, <code>salvageChartLayouts</code>); cheia <code>chartLayouts</code> în <code>src/shared/settings.ts</code> și recuperarea ei în <code>src/server/settings.ts</code>. <code>CHART_SYMBOL_RE</code> s-a mutat în <code>layouts.ts</code> (re-exportat din <code>settings.ts</code>).</li>
+<li>[x] Panoul din dreapta: <code>panel: 'list' | 'signals' | 'alerts'</code> în <code>src/web/chart/watchlist-prefs.ts</code> (+ test).</li>
+<li>[x] Teste rapide: <code>src/shared/layouts.test.ts</code>, <code>src/server/watchlists/sections.test.ts</code>, <code>src/shared/drawings.test.ts</code>, <code>ext-hours.test.ts</code>: 35/35. <code>tsc</code> curat.</li>
+</ul>
+<h3>Faza A, site: gata și publicată (3 dec. 2026)</h3>
+<ul>
+<li>[x] Ecranul: <code>src/web/pages/ChartScreen.tsx</code> (rândul de sus cu partea din dreapta fixă, bara de desen, grila 1–9 / 1–4 pe telefon, graficul activ, panoul Listă / Semnale / Alerte, ecranul complet); <code>ChartView</code> ca celulă (<code>cell: CellCtl</code>, sloturi prin <code>createPortal</code>); <code>LayoutPicker.tsx</code> (popover <code>fixed</code>); <code>sync.ts</code>.</li>
+<li>[x] Desenele: <code>drawings.ts</code>, <code>drawings-layer.ts</code>, <code>ChartDrawings.tsx</code>, <code>useDrawings.ts</code>; coșul cu „Anulează”.</li>
+<li>[x] Lista ca TradingView (<code>Watchlist.tsx</code>) și secțiunile în <code>Watchlists.tsx</code>: <code>watch-order.ts</code>, <code>watch-sections.ts</code>, <code>WatchSections.tsx</code>.</li>
+<li>[x] Teste rapide 46/46 (plus <code>watch-order</code>, <code>layout-cells</code>, <code>drawings</code>); verificat în Chrome fără sunet pe o schemă de test (<code>scratchpad/audit/server.ts</code>, port 4318, capturi în <code>scratchpad/audit/*.png</code>).</li>
+<li>[x] OK-ul utilizatorului pe <code>http://localhost:4317/charts</code>, apoi deploy la cererea lui: 0be9acb6, aplicația oprită 11:52:39–11:55:43 UTC, producția servește <code>index-DmewGn73.js</code>.</li>
+<li>[x] FD (§1 rândul de sus, §3 coșul, §4 titlul secțiunii) și TD („Web”) aduse la implementare.</li>
+<li>[x] <code>cancelQueries</code> în <code>useSectionActions.patchList</code> (o citire pe drum putea întoarce lista veche peste o schimbare): redeploy la cerere, 5b097ddb, oprit 11:58:30–12:01:21 UTC, producția servește <code>index-CiO1cVGU.js</code>.</li>
+</ul>
+<h3>De făcut: faza B, iOS</h3>
+<ul>
+<li>[ ] iPad ca site-ul (aranjări, unelte, panou), iPhone cel mult 4 grafice; secțiunile cu apăsare lungă în listă și în Liste; FD/TD iOS; design aprobat înainte de cod (regula iOS).</li>
+</ul>
+<p>Servere: serverul local pe date reale e oprit. Serverul de test de pe 4318 (schema de test) se oprește cu SIGTERM, care șterge schema.</p>
+</body></html>

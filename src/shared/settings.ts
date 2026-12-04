@@ -5,11 +5,13 @@ import { lmaParamsSchema } from './indicator/lma-params.ts';
 import { vwapIndParamsSchema } from './indicator/vwap-params.ts';
 import { TIMEFRAMES } from './time.ts';
 import { AI_MODEL_RE, AI_PROVIDERS, type AiProvider } from './ai.ts';
-import { STUDY_MAX, studiesSchema, studyFavoritesSchema, studyMemorySchema } from './studies.ts';
+import { studiesSchema, studyFavoritesSchema, studyMemorySchema } from './studies.ts';
 import { orderTicketMemorySchema } from './trading.ts';
 import { stockNewsSchema } from './stock-indices.ts';
 import { chartLinesSchemaFor, hlineStyleSchema } from './hlines.ts';
 import { chartStyleSchema } from './chart-style.ts';
+import { CHART_SYMBOL_RE, chartLayoutsSchema } from './layouts.ts';
+import { chartOwnPrefsShape } from './chart-own.ts';
 
 /** The exchanges crypto prices can come from (FD-MARKETSRC §1: Kraken and Coinbase lack the pairs and the history). */
 export const MARKET_EXCHANGES = ['kucoin', 'binance', 'bybit', 'okx', 'bitget'] as const;
@@ -32,7 +34,7 @@ export const CALENDAR_CURRENCIES = ['USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'A
 export const CANDLE_COUNTS = [1500, 3000, 5000] as const;
 
 /** The pair of a crypto chart ("BTC/USDT"), since FD-SENTIQ a stock ("stock:AAPL"), since FD-INDICES an index ("index:SPX"). */
-export const CHART_SYMBOL_RE = /^(?:[A-Z0-9][A-Z0-9._-]{0,29}\/[A-Z0-9]{1,15}|stock:[A-Z][A-Z0-9.-]{0,9}|index:[A-Z]{2,6})$/;
+export { CHART_SYMBOL_RE };
 
 export const settingsSchema = z.object({
   timezone: z.string().min(1).max(64).default('UTC'),
@@ -82,28 +84,8 @@ export const settingsSchema = z.object({
   charts: z
     .object({
       symbol: z.union([z.literal(''), z.string().regex(CHART_SYMBOL_RE)]).default(''),
-      showPositions: z.boolean().default(true),
-      showLma: z.boolean().default(true),
-      /** Slingshot drawn on the chart (FD-CHARTFAV §1); the panels below the chart stay. */
-      showSlingshot: z.boolean().default(true),
-      /** On the chart but not drawn, hidden with the legend's eye (FD-PREMIUMHIDE). */
-      slingshotHidden: z.boolean().default(false),
-      lmaHidden: z.boolean().default(false),
-      /** FD-VWAPIND: [DE] VWAP on the chart (added from the Premium list), and hidden with the legend's eye. */
-      showVwap: z.boolean().default(false),
-      vwapHidden: z.boolean().default(false),
-      /** The price pane's list of indicators folded under the status line; they stay drawn (FD-LEGENDCOLLAPSE). */
-      legendCollapsed: z.boolean().default(false),
-      /** Share of the chart height given to the LMA pane. */
-      lmaPane: z.number().min(0.1).max(0.7).default(0.25),
-      /**
-       * The panes below the price in the order set with the legend's ↑ / ↓ (FD-PANEORDER): 'lma' and the uids of the
-       * indicators with a pane of their own; the ones not listed follow in the default order. Empty: never moved.
-       */
-      paneOrder: z
-        .array(z.string().regex(/^(lma|[a-z0-9]{6,24})$/))
-        .max(STUDY_MAX + 1)
-        .default([]),
+      /** FD-CHARTOWN: the indicators and „Pozițiile mele”: the active chart's (each chart of a layout has its own). */
+      ...chartOwnPrefsShape,
       /** The price scale is logarithmic ("L" under it, FD-CHARTTV §4). */
       logScale: z.boolean().default(false),
       /** The watch list the symbol panel shows (FD-WATCHLISTS §4); null, or one deleted since: the first. */
@@ -129,6 +111,11 @@ export const settingsSchema = z.object({
   hlineTemplate: hlineStyleSchema.nullable().default(null),
   /** How the chart looks (FD-CHARTSETTINGS); a key of its own, like `studies`. */
   chartStyle: chartStyleSchema.prefault({}),
+  /**
+   * FD-TVLAYOUT §2: the Charts screen's layouts (wide screens and the iPad; phones) with each chart's symbol and
+   * timeframe, and the sync switches. A key of its own: a layout that no longer parses falls back alone.
+   */
+  chartLayouts: chartLayoutsSchema.prefault({}),
   /**
    * Tranzacții (FD-TRADESALL): „Toate” with the virtual accounts too (eToro Virtual, Paper Trading; off: the real money
    * only), and the accounts' order in the menu (those not named after, as they were added).

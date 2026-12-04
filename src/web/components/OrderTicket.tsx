@@ -1,12 +1,31 @@
-// The order form (FD-TRADING §2–§3): fill in, "Verifică ordinul" (the server rounds and checks it), the confirmation
-// with exactly what leaves, "Confirmă și trimite", the result. Opened from Tranzacții (new order, sell a holding,
-// close a position) and from a chart. One key per version of the form: sending the same form twice places one order.
+// The order form (FD-TRADING §2–§3, FD-ONECLICK): fill in; the server checks it as it is filled in (its rounding, the
+// platform's rules, eToro's costs: under the buttons); the button sends it at once; sent, the form closes and a word
+// says so. Opened from Tranzacții (new order, sell a holding, close a position) and from a chart. One key per version
+// of the form: sending the same form twice places one order.
 import { isFxRate } from '../../shared/fx.ts';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
-import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
-import { TRADING, ORDER_KIND_RO, ETORO_LEVERAGES, isDemoEnv, snapEtoroLeverage, type InstrumentInfo, type OrderKind, type OrderPreview, type OrderResult, type OrderSide, type OrderTicket as Ticket, type TicketPrefs, type ClosablePosition, type TradeMarket, type TradeSymbol, type TradingCaps } from '../../shared/trading.ts';
+import { Loader2 } from 'lucide-react';
+import {
+  TRADING,
+  ORDER_KIND_RO,
+  etoroLeverageChoices,
+  isDemoEnv,
+  snapLeverageTo,
+  type InstrumentInfo,
+  type OrderCosts,
+  type OrderKind,
+  type OrderPreview,
+  type OrderResult,
+  type OrderSide,
+  type OrderTicket as Ticket,
+  type TicketPrefs,
+  type ClosablePosition,
+  type TradeMarket,
+  type TradeSymbol,
+  type TradingCaps,
+} from '../../shared/trading.ts';
 import { api, ApiError, errorMessage } from '../api.ts';
 import { saveSettingsPatch } from '../chart/prefs.ts';
 import { useSettings } from '../hooks.ts';
@@ -16,6 +35,8 @@ import { fmtMoney, fmtPct, fmtPlain } from '../format.ts';
 import { Modal } from './Modal.tsx';
 import { ProviderLogo } from './ProviderLogo.tsx';
 import { settlePortfolio } from '../portfolio-settle.ts';
+import { orderNote, SENT_STATES } from '../order-note.ts';
+import { notifyOrder } from './OrderToast.tsx';
 
 export const TRADING_KEY = ['trading'] as const;
 export const TRADING_LOG_KEY = ['trading', 'log'] as const;
@@ -67,15 +88,47 @@ const parseNum = (s: string): number | undefined => {
   return s.trim() !== '' && Number.isFinite(v) ? v : undefined;
 };
 const plain = (v: number | null | undefined, d = 8) => (v === null || v === undefined || !Number.isFinite(v) ? '—' : String(Number(v.toFixed(d))));
-const STATUS_RO: Record<OrderResult['status'], string> = {
-  filled: 'executat',
-  open: 'deschis (în carte)',
-  sent: 'trimis',
-  pending: 'primit, în așteptare',
-  cancelled: 'anulat',
-  rejected: 'refuzat',
-  unknown: 'necunoscut',
+/** FD-ONECLICK: why an order that came back was not placed (its state, and the platform's word). */
+const NOT_PLACED: Partial<Record<OrderResult['status'], string>> = {
+  rejected: 'Ordinul a fost refuzat',
+  cancelled: 'Ordinul a fost anulat (nu s-a executat)',
+  unknown: 'Nu știm sigur dacă ordinul a ajuns: verifică ordinele deschise înainte să-l trimiți din nou',
 };
+
+/** FD-ETOROFEES §2: an eToro opening's costs, under the form's buttons (its rule's estimate said so). */
+function CostLines({ c, fx }: { c: OrderCosts; fx: boolean }) {
+  const fees = c.open + c.close;
+  return (
+    <div className="flex flex-col gap-0.5 rounded-[10px] border border-line bg-panel-2 px-3 py-2.5 text-[12.5px] text-muted">
+      <p>
+        <span className="text-text">Cost eToro{c.quoted ? '' : ' (estimat)'}:</span> <span className="num text-text">{fmtMoney(c.open, 'USD')}</span> la deschidere +{' '}
+        <span className="num text-text">~{fmtMoney(c.close, 'USD')}</span> la închidere = <span className="num text-text">{fmtMoney(fees, 'USD')}</span>
+        {c.budget > 0 && (
+          <>
+            {' '}
+            (<span className="num">{fmtPct((fees / c.budget) * 100, 2, false)}</span> din suma din buget)
+          </>
+        )}
+      </p>
+      <p>
+        {c.inPrice !== null ? (
+          <>
+            În preț (spread): <span className="num text-text">{fmtMoney(c.inPrice, 'USD')}</span> ·{' '}
+          </>
+        ) : null}
+        Prag de rentabilitate: <span className="num text-text">{fmtPlain(c.breakEven, 8, fx)}</span> <span className="num">({fmtPct(c.breakEvenPct)})</span>
+        {c.inPrice === null ? ' · fără spread' : ''}
+      </p>
+      {(c.overnight !== null || c.weekend !== null) && (
+        <p>
+          Overnight: {c.overnight !== null && <span className="num text-text">{fmtMoney(c.overnight, 'USD')}/noapte</span>}
+          {c.overnight !== null && c.weekend !== null ? ' · ' : ''}
+          {c.weekend !== null && <span className="num text-text">{fmtMoney(c.weekend, 'USD')} weekend</span>}
+        </p>
+      )}
+    </div>
+  );
+}
 
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -131,19 +184,40 @@ export function DemoBadge({ env }: { env: string }) {
 /** FD-PAPER: an account's environment after its name: „ (PAPER)” (Paper Trading, Alpaca Paper), „ (DEMO)”. */
 export const envSuffix = (env: string): string => (isDemoEnv(env) ? (env === 'paper' ? ' (PAPER)' : ' (DEMO)') : '');
 
+/**
+ * FD-ETOROCRYPTO: a broker that also trades coins (eToro) takes a coin's form (opened from its chart, its pair given): it
+ * trades the coin in USD; a form that closes stays with its own account.
+ */
+export const coinsAt = (exchange: string, seed: Pick<TicketSeed, 'kind' | 'symbol' | 'close' | 'reduceOnly'>): boolean =>
+  seed.kind === 'crypto' && !seed.close && !seed.reduceOnly && !!seed.symbol?.includes('/') && TRADING[exchange as keyof typeof TRADING]?.coins === true;
+
+/**
+ * FIX-ETOROFIRST: the form's accounts in their order, with the brokers that trade the seed's coin (eToro) first (on a
+ * coin's chart); the others in their order.
+ */
+export function coinAccountsFirst<T extends { exchange: string }>(list: readonly T[], seed: Pick<TicketSeed, 'kind' | 'symbol' | 'close' | 'reduceOnly'>): T[] {
+  return [...list].sort((a, b) => Number(coinsAt(b.exchange, seed)) - Number(coinsAt(a.exchange, seed)));
+}
+
 export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () => void }) {
   const qc = useQueryClient();
   const caps = useTradingCaps();
-  const eligible = useMemo(
-    () => (caps.data?.accounts ?? []).filter((a) => a.enabled && a.markets.length > 0 && (!seed.kind || a.kind === seed.kind) && (!seed.market || a.markets.includes(seed.market))),
-    [caps.data, seed.kind, seed.market],
+  const listed = useMemo(
+    () =>
+      (caps.data?.accounts ?? []).filter(
+        (a) => a.enabled && a.markets.length > 0 && (((!seed.kind || a.kind === seed.kind) && (!seed.market || a.markets.includes(seed.market))) || coinsAt(a.exchange, seed)),
+      ),
+    [caps.data, seed],
   );
+  // FIX-ETOROFIRST: on a coin's chart, the brokers that trade coins (eToro) first in the list; the form still opens on
+  // the coins' last account, else on the first exchange (as before).
+  const eligible = useMemo(() => coinAccountsFirst(listed, seed), [listed, seed]);
   // FD-TICKETMEMORY: the account and the choices kept from the last forms (not the symbol, the amount or the prices).
   const memory = useSettings().data?.orderTicket;
   /** "Închide" on a position: the market and the side are the position's (and the memory is left alone). */
   const closing = isClosing(seed);
   const [accountId, setAccountId] = useState<number | null>(() => initialAccount(memory, seed, eligible.map((a) => a.accountId)));
-  const account = eligible.find((a) => a.accountId === (accountId ?? initialAccount(memory, seed, eligible.map((a) => a.accountId)))) ?? eligible[0] ?? null;
+  const account = eligible.find((a) => a.accountId === (accountId ?? initialAccount(memory, seed, eligible.map((a) => a.accountId)))) ?? listed[0] ?? null;
   const platform = account ? TRADING[account.exchange as keyof typeof TRADING] : null;
   const stocks = account?.kind === 'stocks';
   // The choices of the account the form opens on, when the accounts and the settings are already known.
@@ -168,7 +242,8 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
   const [sl, setSl] = useState(seed.stopLoss !== undefined ? String(seed.stopLoss) : '');
   const [extendedHours, setExtendedHours] = useState(first.extendedHours ?? false);
   const [closeUnits, setCloseUnits] = useState(seed.close?.units !== undefined ? String(seed.close.units) : '');
-  const [step, setStep] = useState<'form' | 'confirm' | 'result'>('form');
+  /** FD-ONECLICK §3: the last row's sale, said under the rows (the form stays on them). */
+  const [rowNote, setRowNote] = useState<{ text: string; bad: boolean } | null>(null);
   // Another account picked in the form, or the accounts / settings known only now: that account's choices, once.
   const appliedFor = useRef<number | null>(account && memory ? account.accountId : null);
   useEffect(() => {
@@ -192,8 +267,6 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
     appliedFor.current = account.accountId;
     if (!closing) void saveSettingsPatch(qc, ticketPatch(account.accountId, prefs)).catch(() => undefined);
   };
-  const [preview, setPreview] = useState<OrderPreview | null>(null);
-  const [result, setResult] = useState<OrderResult | null>(null);
 
   // The pairs of a crypto market (searchable); a broker's symbol is typed.
   const symbols = useQuery({
@@ -241,9 +314,13 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
   // A value only where the platform takes one (Trading 212: shares only), whatever was chosen on another account.
   const amountIn: 'base' | 'quote' = platform?.amountIn.includes(amountInSel) ? amountInSel : 'base';
   const tpsl = (margined && !reduceOnly && platform?.futures?.tpsl !== 'none' && (platform?.futures?.tpsl !== 'after-market' || kind === 'market')) || !!platform?.etoro || !!platform?.alpaca;
+  // FD-ETOROCRYPTO: on a coin, the leverages eToro allows this account on the side chosen.
+  const etoroLevs = etoroLeverageChoices(ins, side);
 
   // FD-ETOROROWS: eToro positions as rows, each with its own "Vinde" and an optional number of units to sell.
   const posRows = useMemo(() => (seed.close && ins?.positions ? closeRows(ins.positions, seed.close.positionIds) : null), [ins?.positions, seed.close]);
+  // FD-ONECLICK §3: a close's positions still being read: no button yet (it would close them all at once; the rows come).
+  const readingRows = !!seed.close && symbolOk && !ins && !info.isError;
   // FD-HEDGEALL: a short is closed by buying it back, not sold: its rows say "Închide".
   const shortsOnly = !!posRows?.length && posRows.every((r) => !r.isBuy);
   const [rowUnits, setRowUnits] = useState<Record<string, string>>({});
@@ -262,7 +339,9 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
     ...(platform && platform.tif.length > 1 && kind !== 'market' ? { tif } : {}),
     // A reduce-only order closes: it neither sets the leverage nor attaches TP / SL.
     // FIX-ETOROLEV3: on eToro the leverage shown (a remembered one eToro refuses: the largest it accepts under it).
-    ...(showsLeverage && !(margined && reduceOnly) && parseNum(leverage) !== undefined ? { leverage: platform?.etoro && !margined ? snapEtoroLeverage(Math.round(parseNum(leverage) as number)) : Math.round(parseNum(leverage) as number) } : {}),
+    ...(showsLeverage && !(margined && reduceOnly) && parseNum(leverage) !== undefined
+      ? { leverage: platform?.etoro && !margined ? snapLeverageTo(etoroLevs, Math.round(parseNum(leverage) as number)) : Math.round(parseNum(leverage) as number) }
+      : {}),
     ...(margined && platform?.futures?.marginModes ? { marginMode } : {}),
     ...(margined && reduceOnly ? { reduceOnly: true } : {}),
     ...(tpsl && parseNum(tp) !== undefined ? { takeProfit: parseNum(tp) } : {}),
@@ -295,29 +374,48 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
       void qc.invalidateQueries({ queryKey: TRADING_KEY });
     }
   };
-  const check = useMutation({
-    mutationFn: (body: Omit<Ticket, 'idemKey'> | void) => {
-      const b = body ?? ticketBody();
-      return api.post<OrderPreview>(`/api/trading/${account!.accountId}/preview`, { ...b, idemKey: keyFor(b) });
-    },
-    onSuccess: (p) => {
-      setPreview(p);
-      setStep('confirm');
-      // The account an order was made on is the one the chart's "Tranzacționează" opens on next time.
-      if (account && !closing && memory?.lastAccount[account.kind] !== account.accountId) void saveSettingsPatch(qc, accountPatch(account.kind, account.accountId)).catch(() => undefined);
-    },
-    onError: onTradingError,
-  });
+  /** The account an order was made on is the one the chart's "Tranzacționează" opens on next time. */
+  const rememberAccount = () => {
+    // FD-ETOROCRYPTO: an eToro account picked for a coin is the coin's last account (not the shares').
+    const assetKind = coinsAt(account?.exchange ?? '', seed) ? 'crypto' : account?.kind;
+    if (account && assetKind && !closing && memory?.lastAccount[assetKind] !== account.accountId) void saveSettingsPatch(qc, accountPatch(assetKind, account.accountId)).catch(() => undefined);
+  };
+  const needsPrice = ['limit', 'stop_limit', 'limit_ioc'].includes(kind);
+  const needsTrigger = ['stop', 'stop_limit', 'mit'].includes(kind);
+  // FD-ONECLICK §1: the form as it would leave, once complete (the symbol known, the sum and the prices its kind needs);
+  // the rows of positions are sent each on its own.
+  const complete =
+    !!account &&
+    !!platform &&
+    !posRows &&
+    !readingRows &&
+    symbolOk &&
+    typed === symbol.trim() &&
+    (!!seed.close || (parseNum(amount) ?? 0) > 0) &&
+    (!needsPrice || parseNum(price) !== undefined) &&
+    (!needsTrigger || parseNum(trigger) !== undefined);
+  const sig = complete ? JSON.stringify(ticketBody()) : '';
   const send = useMutation({
-    mutationFn: () => api.post<OrderResult>(`/api/trading/${account!.accountId}/orders`, { ...preview!.ticket, idemKey: preview!.ticket.idemKey }),
-    onSuccess: (r) => {
-      // FIX-CLOSEDONE: the whole position sold: nothing left to do here (the page reads the portfolio again).
-      if ((closing || seed.closing) && preview && nothingLeft(r.status, preview.ticket, posRows, seed.close?.positionIds ?? null, seed.closing ? (seed.amount ?? null) : null)) {
-        onClose();
+    mutationFn: (b: Omit<Ticket, 'idemKey'>) => api.post<OrderResult>(`/api/trading/${b.accountId}/orders`, { ...b, idemKey: keyFor(b) }),
+    onSuccess: (r, b) => {
+      // Not placed (refused, cancelled, unknown): said in the form, which stays open.
+      if (!SENT_STATES.includes(r.status)) return;
+      rememberAccount();
+      const row = !!posRows && !!b.close;
+      const label = row ? (shortsOnlyRef.current ? 'Închide' : 'Vinde') : actionRef.current;
+      const note = orderNote(b, r, { symbol: typed, sideText: label, last: ins?.last ?? null, currency: quote ?? 'USD', base, etoro: !!platform?.etoro, margined });
+      // FD-ONECLICK §3: a row's sale: the rows read again, the form stays on them; nothing left: it closes.
+      if (row && !nothingLeft(r.status, b, posRows, seed.close?.positionIds ?? null, null)) {
+        const pos = posRows?.find((p) => p.id === b.close?.positionIds[0]);
+        setRowNote({ text: `${pos ? `Poziția din ${openedDay(pos)}` : 'Poziția'}: ${r.message ?? note.text}`, bad: note.bad });
+        // The same row and units sold again are a new order, not the one just sent.
+        keys.current.clear();
+        setRowUnits({});
+        void info.refetch();
         return;
       }
-      setResult(r);
-      setStep('result');
+      notifyOrder(note);
+      onClose();
     },
     onError: onTradingError,
     onSettled: () => {
@@ -325,6 +423,36 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
       void qc.invalidateQueries({ queryKey: TRADING_LOG_KEY });
     },
   });
+  // FD-ONECLICK §1: checked by the server 0.6 s after the last change (the result kept, dimmed, until the next one).
+  const checked = useDebounced(sig, 600);
+  const live = useQuery({
+    queryKey: ['trading', account?.accountId, 'check', checked],
+    queryFn: () => {
+      const b = JSON.parse(checked) as Omit<Ticket, 'idemKey'>;
+      return api.post<OrderPreview>(`/api/trading/${b.accountId}/preview`, { ...b, idemKey: keyFor(b) });
+    },
+    enabled: checked !== '' && !send.isPending,
+    retry: false,
+    staleTime: 15_000,
+    gcTime: 60_000,
+    placeholderData: keepPreviousData,
+  });
+  const liveError = live.error;
+  useEffect(() => {
+    if (liveError) onTradingError(liveError);
+  }, [liveError]);
+  /** The check is the form's as it is now (not an older version's, nor one still coming). */
+  const fresh = sig !== '' && checked === sig && !live.isPlaceholderData && !live.isFetching;
+  const preview = live.data ?? null;
+  const sentSig = send.variables && !(posRows && send.variables.close) ? JSON.stringify(send.variables) : null;
+  const sendErr = sentSig === sig ? send.error : null;
+  const unknown = sendErr instanceof ApiError && sendErr.code === 'UNKNOWN_OUTCOME';
+  const notPlaced = sentSig === sig && send.data && !SENT_STATES.includes(send.data.status) ? send.data : null;
+  const blocked = fresh && ((preview?.errors.length ?? 0) > 0 || (live.error instanceof ApiError && live.error.status < 500));
+  // The button's word and the rows' (kept for the word after the order: the form is gone by then).
+  const actionRef = useRef('');
+  const shortsOnlyRef = useRef(shortsOnly);
+  shortsOnlyRef.current = shortsOnly;
 
   /** A share of what is free: the quote to buy with (futures: margin × leverage), the asset to sell. */
   const fill = (part: number) => {
@@ -351,22 +479,10 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
   };
 
   const locked = send.isPending;
-  /** After a row's sale: the list read again (the position sold leaves it), to sell another one. */
-  const backToRows = () => {
-    // A new round of sales: the same row and units sold again are a new order, not the one just sent.
-    keys.current.clear();
-    send.reset();
-    check.reset();
-    setPreview(null);
-    setResult(null);
-    setRowUnits({});
-    setStep('form');
-    void info.refetch();
-  };
   const title = (
     <span className="inline-flex items-center gap-2">
       {account && <ProviderLogo id={account.exchange} size={20} />}
-      {step === 'result' ? 'Ordin trimis' : step === 'confirm' ? 'Confirmă ordinul' : (seed.title ?? 'Ordin nou')}
+      {seed.title ?? 'Ordin nou'}
       {account && <DemoBadge env={account.env} />}
     </span>
   );
@@ -383,142 +499,6 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
     );
   }
 
-  if (step === 'result' && result) {
-    const ok = result.status !== 'rejected';
-    return (
-      <Modal title={title} onClose={onClose}>
-        <div className="flex flex-col gap-3 text-[13.5px]">
-          <p className="inline-flex items-center gap-2">
-            {ok ? <CheckCircle2 size={18} className="text-bull" aria-hidden /> : <AlertTriangle size={18} className="text-bear" aria-hidden />}
-            <span>
-              Ordinul e <strong>{STATUS_RO[result.status]}</strong>
-              {result.orderId ? <span className="text-muted"> · ID {result.orderId}</span> : null}
-            </span>
-          </p>
-          {result.message && <p className="text-muted">{result.message}</p>}
-          {result.followUps.map((f) => (
-            <p key={f.what} className={f.ok ? 'text-bull' : 'text-bear'}>
-              {f.what === 'stop-loss' ? 'Stop loss' : 'Take profit'}: {f.ok ? `plasat${f.orderId ? ` (ID ${f.orderId})` : ''}` : `NU a fost plasat: ${f.message ?? ''}. Poziția e deschisă: pune-l din nou.`}
-            </p>
-          ))}
-          <div className="flex gap-2 pt-1">
-            {posRows && (
-              <button className="btn" onClick={backToRows}>
-                Înapoi la poziții
-              </button>
-            )}
-            <button className="btn btn-primary" onClick={onClose}>
-              Închide
-            </button>
-          </div>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (step === 'confirm' && preview) {
-    const p = preview;
-    const long = p.ticket.side === 'buy';
-    // FD-KUCOINHEDGE: in hedge mode a reduce-only order closes one of the two positions, named.
-    const hedgeOrder = futures && p.positionMode === 'hedge';
-    // A reduce-only order closes (all or part of) the position: said so, not "Short" / "Long".
-    const sideRo = p.ticket.close
-      ? 'Închidere'
-      : p.ticket.reduceOnly
-        ? hedgeOrder
-          ? `Închide ${long ? 'short' : 'long'}`
-          : `Închidere (${long ? 'cumpărare' : 'vânzare'})`
-        : futures
-          ? long
-            ? 'Long'
-            : 'Short'
-          : platform.etoro && !long
-            ? 'Short'
-            : long
-              ? 'Cumpărare'
-              : 'Vânzare';
-    const rows: [string, React.ReactNode][] = [
-      ['Cont', `${account.label}${envSuffix(p.env)}`],
-      ['Instrument', p.displaySymbol],
-      ['Direcție', <span className={long && !p.ticket.close ? 'text-bull' : 'text-bear'}>{sideRo}</span>],
-      ...(hedgeOrder ? [['Mod poziții', 'hedge (long și short separate)'] as [string, React.ReactNode]] : []),
-      ['Tip', ORDER_KIND_RO[p.ticket.kind]],
-      ['Cantitate', `${fmtPlain(p.amount)} ${base}${p.contracts !== null && p.contracts !== p.amount ? ` (${fmtPlain(p.contracts)} contracte)` : ''}`],
-    ];
-    if (p.price !== null) rows.push(['Preț limită', `${fmtPlain(p.price, 8, fx)} ${quote}`]);
-    if (p.triggerPrice !== null) rows.push(['Preț de declanșare', `${fmtPlain(p.triggerPrice, 8, fx)} ${quote}`]);
-    if (p.last !== null) rows.push(['Prețul de acum', `${fmtPlain(p.last, 8, fx)} ${quote}`]);
-    rows.push(['Valoare estimată', p.value !== null ? `${fmtPlain(p.value, 2)} ${p.currency}` : '—']);
-    if (p.ticket.leverage && (margined || platform.etoro)) rows.push(['Levier', `${p.ticket.leverage}×${p.ticket.marginMode ? `, marjă ${p.ticket.marginMode}` : ''}`]);
-    if (p.margin !== null) rows.push(['Marjă', `${fmtPlain(p.margin, 2)} ${p.currency}`]);
-    if (p.ticket.takeProfit) rows.push(['Take profit', fmtPlain(p.ticket.takeProfit, 8, fx)]);
-    if (p.ticket.stopLoss) rows.push(['Stop loss', fmtPlain(p.ticket.stopLoss, 8, fx)]);
-    if (p.ticket.reduceOnly) rows.push(['Reduce-only', 'da']);
-    // FD-ETOROROWS: the position(s) closing, with their P/L now (for a whole sale).
-    const closing = posRows?.filter((r) => p.ticket.close?.positionIds.includes(r.id)) ?? [];
-    if (closing.length) {
-      rows.push([closing.length === 1 ? 'Poziție' : 'Poziții', closing.map((r) => `${openedDay(r)} (${fmtPlain(r.units, 6)} unități @ ${fmtPlain(r.openRate, 4, fx)})`).join(', ')]);
-      const pnl = closing.every((r) => r.pnl !== null) ? closing.reduce((t, r) => t + (r.pnl as number), 0) : null;
-      if (pnl !== null && p.ticket.close?.units === undefined) rows.push(['Profit / pierdere (nerealizat)', <span className={pnl >= 0 ? 'text-bull' : 'text-bear'}>{signedUsd(pnl)}</span>]);
-    }
-    if (p.available !== null) rows.push(['Disponibil', `${fmtPlain(p.available, 4)} ${p.ticket.side === 'sell' && !margined && !p.ticket.close ? base : p.currency}`]);
-    const sendErr = send.error;
-    const unknown = sendErr instanceof ApiError && sendErr.code === 'UNKNOWN_OUTCOME';
-    return (
-      <Modal title={title} onClose={onClose} locked={locked}>
-        <div className="flex flex-col gap-3.5 text-[13.5px]">
-          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5">
-            {rows.map(([k, v]) => (
-              <div key={k} className="contents">
-                <dt className="text-faint">{k}</dt>
-                <dd className="num text-text">{v}</dd>
-              </div>
-            ))}
-          </dl>
-          {p.warnings.length > 0 && (
-            <ul className="flex flex-col gap-1 rounded-[10px] border border-warn/40 bg-warn/[0.06] px-3 py-2.5 text-[12.5px]">
-              {p.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          )}
-          {p.errors.length > 0 && (
-            <ul role="alert" className="flex flex-col gap-1 rounded-[10px] border border-bear/40 bg-bear/[0.07] px-3 py-2.5 text-[12.5px]">
-              {p.errors.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          )}
-          {sendErr && (
-            <div role="alert" className={clsx('rounded-[10px] border px-3 py-2.5 text-[12.5px]', unknown ? 'border-warn/50 bg-warn/[0.08]' : 'border-bear/40 bg-bear/[0.07]')}>
-              {errorMessage(sendErr)}
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2 pt-1">
-            {p.errors.length === 0 && !unknown && (
-              <button className={clsx('btn', long && !p.ticket.close ? 'btn-primary' : 'btn-danger')} onClick={() => send.mutate()} disabled={send.isPending}>
-                {send.isPending && <Loader2 size={15} className="animate-spin" aria-hidden />}
-                Confirmă și trimite
-              </button>
-            )}
-            <button
-              className="btn"
-              onClick={() => {
-                // The last send's error belongs to that check: a changed form is checked (and confirmed) afresh. The
-                // same form sent again still gets "unknown" from the server (its key stays bound).
-                send.reset();
-                setStep('form');
-              }}
-              disabled={send.isPending}
-            >
-              Înapoi
-            </button>
-          </div>
-        </div>
-      </Modal>
-    );
-  }
-
   // FD-KUCOINHEDGE: in hedge mode a buy opens the long and a sell the short; reduce-only, each closes the other side.
   const hedge = futures && ins?.positionMode === 'hedge';
   const sideLabels: [OrderSide, string][] = futures
@@ -530,17 +510,22 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
       : paper
         ? [['buy', 'Cumpără / Long'], ['sell', 'Vinde / Short']]
         : [['buy', 'Cumpără'], ['sell', 'Vinde']];
-  const needsPrice = ['limit', 'stop_limit', 'limit_ioc'].includes(kind);
-  const needsTrigger = ['stop', 'stop_limit', 'mit'].includes(kind);
+  // FD-ONECLICK §2: the button says what it does (and sends it).
+  const sideText = sideLabels.find(([v]) => v === side)?.[1] ?? '';
+  const nClose = seed.close?.positionIds.length ?? 0;
+  const action = seed.close
+    ? `Închide ${nClose > 1 ? 'pozițiile' : 'poziția'}`
+    : closing && !hedge
+      ? 'Închide poziția'
+      : margined && reduceOnly && !hedge
+        ? `${side === 'buy' ? 'Cumpără' : 'Vinde'} (reduce-only)`
+        : sideText;
+  actionRef.current = action;
+  const opening = !seed.close && !closing && !(margined && reduceOnly);
   return (
-    <Modal title={title} onClose={onClose} width={posRows ? 900 : 600}>
-      <form
-        className="flex flex-col gap-3.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          check.mutate();
-        }}
-      >
+    <Modal title={title} onClose={onClose} width={posRows ? 900 : 600} locked={locked}>
+      {/* FD-ONECLICK: Enter sends nothing (only the button does). */}
+      <form className="flex flex-col gap-3.5" onSubmit={(e) => e.preventDefault()}>
         <div className={clsx('grid grid-cols-1 gap-3', closing && !stocks ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
           {closing || eligible.length === 1 ? (
             <ReadOnly label="Cont">
@@ -601,8 +586,24 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
           )}
         </div>
         {!closing && (
-          <Field label={stocks ? 'Simbol (ex. AAPL)' : 'Pereche'} hint={info.isError ? errorMessage(info.error) : ins?.name ?? (stocks || platform.paper ? undefined : symbol && !symbolSet.has(symbol.trim()) && symbols.data ? 'Alege o pereche din listă.' : undefined)}>
-            <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} list={stocks ? undefined : `ticket-symbols-${account.accountId}-${mkt}`} placeholder={stocks ? 'AAPL' : futures ? 'BTC/USDT:USDT' : 'BTC/USDT'} autoComplete="off" spellCheck={false} className="num" required />
+          <Field
+            label={stocks && !coinsAt(account.exchange, seed) ? 'Simbol (ex. AAPL)' : 'Pereche'}
+            hint={
+              info.isError
+                ? errorMessage(info.error)
+                : (ins?.name ?? (stocks || platform.paper ? undefined : symbol && !symbolSet.has(symbol.trim()) && symbols.data ? 'Alege o pereche din listă.' : undefined))
+            }
+          >
+            <input
+              value={symbol}
+              onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+              list={stocks ? undefined : `ticket-symbols-${account.accountId}-${mkt}`}
+              placeholder={stocks ? 'AAPL' : futures ? 'BTC/USDT:USDT' : 'BTC/USDT'}
+              autoComplete="off"
+              spellCheck={false}
+              className="num"
+              required
+            />
             {!stocks && (
               <datalist id={`ticket-symbols-${account.accountId}-${mkt}`}>
                 {(symbols.data ?? []).slice(0, 3000).map((s) => (
@@ -680,7 +681,7 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
                       const pct = pnlPct(r);
                       const typed = rowUnits[r.id] ?? '';
                       const problem = rowUnitsProblem(typed, r.units);
-                      const busy = check.isPending && check.variables?.close?.positionIds[0] === r.id;
+                      const busy = send.isPending && send.variables?.close?.positionIds[0] === r.id;
                       return (
                         <tr key={r.id} className="hover:bg-hover">
                           <td className="px-3 py-2 text-muted">{openedDay(r)}</td>
@@ -704,7 +705,7 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
                             />
                           </td>
                           <td className="px-3 py-2 text-right">
-                            <button type="button" className="btn btn-danger h-8 px-3 text-[12.5px]" disabled={problem !== null || check.isPending} onClick={() => check.mutate(rowBody(r))}>
+                            <button type="button" className="btn btn-danger h-8 px-3 text-[12.5px]" disabled={problem !== null || send.isPending} onClick={() => send.mutate(rowBody(r))}>
                               {busy && <Loader2 size={14} className="animate-spin" aria-hidden />}
                               {shortsOnly ? 'Închide' : 'Vinde'}
                             </button>
@@ -716,7 +717,22 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
                 </table>
               </div>
             )}
-            <p className="text-[12px] text-faint">{shortsOnly ? '„De închis” gol = toată poziția. Fiecare închidere are o confirmare.' : '„De vândut” gol = toată poziția. Fiecare vânzare are o confirmare.'}</p>
+            <p className="text-[12px] text-faint">{shortsOnly ? '„De închis” gol = toată poziția. „Închide” trimite închiderea pe loc.' : '„De vândut” gol = toată poziția. „Vinde” trimite vânzarea pe loc.'}</p>
+            {/* FD-ONECLICK §3: the last row's sale (sent at once), or why it was not: under the rows (they never move). */}
+            {send.isError && send.variables?.close ? (
+              <div role="alert" className="rounded-[10px] border border-bear/40 bg-bear/[0.07] px-3 py-2 text-[12.5px]">
+                {errorMessage(send.error)}
+              </div>
+            ) : send.data && send.variables?.close && !SENT_STATES.includes(send.data.status) ? (
+              <div role="alert" className="rounded-[10px] border border-bear/40 bg-bear/[0.07] px-3 py-2 text-[12.5px]">
+                {NOT_PLACED[send.data.status] ?? 'Ordinul nu a fost plasat'}
+                {send.data.message ? `: ${send.data.message}` : '.'}
+              </div>
+            ) : rowNote ? (
+              <p role="status" className={clsx('rounded-[10px] border px-3 py-2 text-[12.5px]', rowNote.bad ? 'border-bear/40 bg-bear/[0.07] text-bear' : 'border-bull/40 bg-bull/[0.07] text-bull')}>
+                {rowNote.text}
+              </p>
+            ) : null}
           </div>
         ) : seed.close ? (
           <Field
@@ -826,16 +842,16 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
                 {showsLeverage &&
                   !(margined && reduceOnly) &&
                   (platform.etoro && !margined ? (
-                    // FIX-ETOROLEV3: eToro accepts 1×, 2× or 5×.
+                    // FIX-ETOROLEV3: eToro accepts 1×, 2× or 5× (FD-ETOROCRYPTO: a coin, the ones it allows).
                     <Field label="Levier">
                       <select
-                        value={String(snapEtoroLeverage(parseNum(leverage) ?? 1))}
+                        value={String(snapLeverageTo(etoroLevs, parseNum(leverage) ?? 1))}
                         onChange={(e) => {
                           setLeverage(e.target.value);
                           keep({ leverage: Number(e.target.value) });
                         }}
                       >
-                        {ETORO_LEVERAGES.map((l) => (
+                        {etoroLevs.map((l) => (
                           <option key={l} value={String(l)}>
                             {l}×
                           </option>
@@ -934,23 +950,68 @@ export function OrderTicket({ seed, onClose }: { seed: TicketSeed; onClose: () =
             </div>
           </>
         )}
-        {check.error && (
-          <div role="alert" className="rounded-[10px] border border-bear/40 bg-bear/[0.07] px-3 py-2.5 text-[13px]">
-            {errorMessage(check.error)}
-          </div>
-        )}
         <div className="flex flex-wrap gap-2 pt-1">
-          {/* The rows have their own "Vinde" (FD-ETOROROWS). */}
-          {!posRows && (
-            <button className="btn btn-primary" disabled={check.isPending || !symbol.trim() || (!seed.close && !(parseNum(amount) ?? 0))}>
-              {check.isPending && <Loader2 size={15} className="animate-spin" aria-hidden />}
-              Verifică ordinul
+          {/* FD-ONECLICK §2: sends at once (the rows have their own "Vinde", FD-ETOROROWS). An order whose arrival is not
+              known: no button for that form (its key stays bound; a changed form is a new order). */}
+          {!posRows && !readingRows && !unknown && (
+            <button
+              type="button"
+              className={clsx('btn', side === 'buy' && opening ? 'btn-primary' : 'btn-danger')}
+              disabled={!complete || send.isPending || blocked}
+              onClick={() => send.mutate(ticketBody())}
+            >
+              {send.isPending && <Loader2 size={15} className="animate-spin" aria-hidden />}
+              {action}
             </button>
           )}
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose} disabled={locked}>
             Renunță
           </button>
         </div>
+        {/* FD-ONECLICK §1: under the buttons (they never move): why the order was not placed, the check of the form as
+            it is (dimmed while it is an older version's): its errors, its warnings and eToro's costs. */}
+        {!posRows && (sendErr || notPlaced || preview || live.error) && (
+          <div aria-live="polite" className="flex flex-col gap-2">
+            {sendErr && (
+              <div role="alert" className={clsx('rounded-[10px] border px-3 py-2.5 text-[12.5px]', unknown ? 'border-warn/50 bg-warn/[0.08]' : 'border-bear/40 bg-bear/[0.07]')}>
+                {errorMessage(sendErr)}
+              </div>
+            )}
+            {notPlaced && (
+              <div role="alert" className={clsx('rounded-[10px] border px-3 py-2.5 text-[12.5px]', notPlaced.status === 'unknown' ? 'border-warn/50 bg-warn/[0.08]' : 'border-bear/40 bg-bear/[0.07]')}>
+                {NOT_PLACED[notPlaced.status] ?? 'Ordinul nu a fost plasat'}
+                {notPlaced.message ? `: ${notPlaced.message}` : '.'}
+              </div>
+            )}
+            <div className={clsx('flex flex-col gap-2 transition-opacity', !fresh && 'opacity-50')}>
+              {live.error && !live.isPlaceholderData ? (
+                <div role="alert" className="rounded-[10px] border border-bear/40 bg-bear/[0.07] px-3 py-2.5 text-[12.5px]">
+                  {errorMessage(live.error)}
+                </div>
+              ) : (
+                preview && (
+                  <>
+                    {preview.errors.length > 0 && (
+                      <ul role="alert" className="flex flex-col gap-1 rounded-[10px] border border-bear/40 bg-bear/[0.07] px-3 py-2.5 text-[12.5px]">
+                        {preview.errors.map((w) => (
+                          <li key={w}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {preview.warnings.length > 0 && (
+                      <ul className="flex flex-col gap-1 rounded-[10px] border border-warn/40 bg-warn/[0.06] px-3 py-2.5 text-[12.5px]">
+                        {preview.warnings.map((w) => (
+                          <li key={w}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {opening && preview.costs && <CostLines c={preview.costs} fx={fx} />}
+                  </>
+                )
+              )}
+            </div>
+          </div>
+        )}
       </form>
     </Modal>
   );

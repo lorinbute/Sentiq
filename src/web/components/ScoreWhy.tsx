@@ -11,15 +11,16 @@ export function aiNameOf(engine: string): string {
   return /^(claude|openai|gemini):/.test(engine) ? engineLabel(engine).replace(/ \(.*$/, '') : 'AI';
 }
 
-/** Closed at first; `why` null shows only `children` (the item's details are gone). */
-export function ScoreWhy({ why, children }: { why: Why | null; children?: ReactNode }) {
+/**
+ * Closed at first; `why` null shows only `children` (the item's details are gone). `inline` (FD-NEWSMAG §5, the story's
+ * Sentiment box on a wide screen): the details shown, without the „De ce acest scor?” that opens them.
+ */
+export function ScoreWhy({ why, children, inline = false }: { why: Why | null; children?: ReactNode; inline?: boolean }) {
   const meta = why?.meta as Meta;
   // Who gave the importance: the AI that scored the item.
   const aiName = why ? aiNameOf(why.engine) : 'AI';
-  return (
-    <details className="text-[12px] text-faint">
-      <summary className="cursor-pointer transition-colors hover:text-accent">De ce acest scor?</summary>
-      <div className="mt-1.5 space-y-0.5">
+  const details = (
+      <div className={inline ? 'space-y-1' : 'mt-1.5 space-y-0.5'}>
         {why && (
           <>
             {/* FD-WHYPLAIN §3: the AI's own reason first, when it gave one. */}
@@ -49,6 +50,12 @@ export function ScoreWhy({ why, children }: { why: Why | null; children?: ReactN
         )}
         {children}
       </div>
+  );
+  if (inline) return <div className="text-[12.5px] text-faint">{details}</div>;
+  return (
+    <details className="text-[12px] text-faint">
+      <summary className="cursor-pointer transition-colors hover:text-accent">De ce acest scor?</summary>
+      {details}
     </details>
   );
 }

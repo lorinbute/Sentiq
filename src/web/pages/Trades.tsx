@@ -518,7 +518,7 @@ function PortfolioPanels({
             </thead>
             <tbody>
               {p.positions.map((pos, i) => {
-                const d = digits(pos.entryPrice ?? pos.markPrice, false, pos.symbol);
+                const d = digits(pos.entryPrice ?? pos.markPrice, pos.crypto, pos.symbol);
                 const [base, quoteFull] = pos.symbol.split('/');
                 return (
                   // eToro keeps every position apart (FD-HEDGEALL): two shorts on one instrument are two rows.
@@ -530,8 +530,9 @@ function PortfolioPanels({
                           table cell's minimum width, so the column came out 18 px too narrow and a futures symbol ran over the
                           margin mode: the logo keeps its size (`max-w-none`) and neither part shrinks or breaks. */}
                       <span className="flex items-center gap-x-1.5">
-                        <Link to={stocks ? chartOf(base ?? '') : `/charts/${base}/${(quoteFull ?? 'USDT').split(':')[0]}`} className="inline-flex shrink-0 items-center gap-2 font-semibold whitespace-nowrap text-text">
-                          {base && <CoinLogo coin={base} size={18} badge={stocks} square={stocks} className="max-w-none" />}
+                        {/* FD-ETOROCRYPTO: a coin at a broker (eToro): its logo and its chart, as a coin's. */}
+                        <Link to={stocks ? chartOf(base ?? '', pos.crypto) : `/charts/${base}/${(quoteFull ?? 'USDT').split(':')[0]}`} className="inline-flex shrink-0 items-center gap-2 font-semibold whitespace-nowrap text-text">
+                          {base && <CoinLogo coin={base} size={18} badge={stocks && !pos.crypto} square={stocks && !pos.crypto} className="max-w-none" />}
                           {stocks ? base : pos.symbol}
                         </Link>
                         {pos.marginMode && <span className="shrink-0 text-[12px] leading-none whitespace-nowrap text-faint">{pos.marginMode}</span>}
@@ -732,11 +733,11 @@ function PortfolioPanels({
                 <tr key={`${o.market}-${o.id}`}>
                   <td className="font-semibold">
                     <span className="flex items-center gap-2">
-                      <CoinLogo coin={o.symbol.split('/')[0] ?? o.symbol} size={18} badge={stocks} square={stocks} />
+                      <CoinLogo coin={o.symbol.split('/')[0] ?? o.symbol} size={18} badge={stocks && !o.crypto} square={stocks && !o.crypto} />
                       {stocks ? o.symbol.split('/')[0] : o.symbol}
                     </span>
                   </td>
-                  <td className="text-muted">{stocks ? (o.market === 'spot' || paperAcc ? 'Acțiuni' : 'Levier / short') : paperAcc ? (o.symbol.includes(':') ? 'Futures' : 'Spot') : o.market === 'spot' ? 'Spot' : 'Futures'}</td>
+                  <td className="text-muted">{stocks ? (o.market === 'spot' || paperAcc ? (o.crypto ? 'Crypto' : 'Acțiuni') : 'Levier / short') : paperAcc ? (o.symbol.includes(':') ? 'Futures' : 'Spot') : o.market === 'spot' ? 'Spot' : 'Futures'}</td>
                   <td>
                     {o.type}
                     {o.reduceOnly && <span className="ml-1 text-[12px] text-faint">reduce-only</span>}
@@ -746,8 +747,8 @@ function PortfolioPanels({
                     {/* FD-KUCOINHEDGE: in hedge mode, the position the order opens or closes. */}
                     {o.positionSide && <span className="ml-1 text-[12px] text-faint">{o.positionSide}</span>}
                   </td>
-                  <td className="num text-right">{fmtPrice(o.price, digits(o.price, false, o.symbol))}</td>
-                  <td className="num text-right">{o.triggerPrice ? fmtPrice(o.triggerPrice, digits(o.triggerPrice, false, o.symbol)) : '—'}</td>
+                  <td className="num text-right">{fmtPrice(o.price, digits(o.price, o.crypto, o.symbol))}</td>
+                  <td className="num text-right">{o.triggerPrice ? fmtPrice(o.triggerPrice, digits(o.triggerPrice, o.crypto, o.symbol)) : '—'}</td>
                   <td className="num text-right">
                     {fmtNum(o.amount, 8)}
                     {o.filled ? <div className="text-[11.5px] text-faint">{fmtNum(o.filled, 8)} executat</div> : null}

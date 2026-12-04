@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { SettingsView } from '../shared/settings.ts';
 import type { AccountInfo, CalendarResponse, MarketSourceInfo, StocksInfo, WatchItem, WatchView } from '../shared/api-types.ts';
 import { api, qs } from './api.ts';
+import { isSectionKey, withOrder } from './watch-order.ts';
 
 /** The signed-in user's own account (Security; the passkeys the trading switch can confirm with, FD-TRADEUNLOCK). */
 export const ACCOUNT_KEY = ['account'] as const;
@@ -113,19 +114,21 @@ export function useReorderList(listId: number | null): ListReorder {
   const m = useMutation({
     mutationKey,
     scope: { id: `watchlist-order-${listId}` },
-    mutationFn: (coins: string[]) => api.put<WatchView>(`/api/watchlists/${listId}/items/order`, { coins }),
+    // FD-TVLAYOUT: with sections, the whole order ("section:<id>" for a title); else the symbols, as before.
+    mutationFn: (keys: string[]) => api.put<WatchView>(`/api/watchlists/${listId}/items/order`, keys.some(isSectionKey) ? { entries: keys } : { coins: keys }),
     // While a later move is still waiting, its order (already shown) stays on screen.
     onSuccess: (data) => {
       if (qc.isMutating({ mutationKey }) <= 1) apply(data, false);
     },
     onError: () => void qc.invalidateQueries({ queryKey: WATCHLISTS_KEY }),
   });
-  const save = (coins: string[]) => {
+  const save = (keys: string[]) => {
     if (listId === null) return;
     void qc.cancelQueries({ queryKey: WATCHLISTS_KEY });
     const prev = qc.getQueryData<WatchView>(WATCHLISTS_KEY);
-    if (prev) qc.setQueryData<WatchView>(WATCHLISTS_KEY, { ...prev, lists: prev.lists.map((l) => (l.id === listId ? { ...l, coins: orderCoins(l.coins, coins) } : l)) });
-    m.mutate(coins);
+    const entries = keys.some(isSectionKey);
+    if (prev) qc.setQueryData<WatchView>(WATCHLISTS_KEY, { ...prev, lists: prev.lists.map((l) => (l.id === listId ? (entries ? withOrder(l, keys) : { ...l, coins: orderCoins(l.coins, keys) }) : l)) });
+    m.mutate(keys);
   };
   return { save, isError: m.isError, error: m.error };
 }

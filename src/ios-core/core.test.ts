@@ -119,4 +119,31 @@ describe('the iOS chart engine', () => {
     // Another coin's holding is not the chart's.
     expect(ask<{ ended: boolean }>('tradeEnds', { op: 'read', accountId: 3, at: 140_000, portfolio: p(0.3), base: 'SOL' }).value?.ended).toBe(false);
   });
+
+  it('the coin sound with several charts (FD-TVLAYOUT): each chart watches on its own, another chart\u2019s start or symbol never hides an end', () => {
+    const p = (eth: number, sol: number) => ({
+      accountId: 3,
+      positions: [],
+      orders: [],
+      errors: {},
+      stale: {},
+      balances: [
+        { asset: 'ETH', total: eth, value: eth * 3400 },
+        { asset: 'SOL', total: sol, value: sol * 150 },
+      ],
+    });
+    const read = (watch: string, base: string, at: number, eth: number, sol: number) =>
+      ask<{ ended: boolean }>('tradeEnds', { op: 'read', accountId: 3, at, portfolio: p(eth, sol), base, watch }).value?.ended;
+    ask('tradeEnds', { op: 'start', now: 1_000, watch: 'a' });
+    ask('tradeEnds', { op: 'start', now: 1_000, watch: 'b' });
+    expect(read('a', 'ETH', 2_000, 0.42, 5)).toBe(false);
+    expect(read('b', 'SOL', 3_000, 0.42, 5)).toBe(false);
+    // The ETH chart's trade ends; the SOL chart reads first: its reading never takes the ETH chart's place.
+    expect(read('b', 'SOL', 20_000, 0, 5)).toBe(false);
+    expect(read('a', 'ETH', 22_000, 0, 5)).toBe(true);
+    // Another chart starting again: this one's watch goes on.
+    ask('tradeEnds', { op: 'start', now: 30_000, watch: 'b' });
+    expect(read('a', 'ETH', 32_000, 0.5, 5)).toBe(false);
+    expect(read('a', 'ETH', 42_000, 0, 5)).toBe(true);
+  });
 });

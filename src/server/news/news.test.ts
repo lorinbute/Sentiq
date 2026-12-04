@@ -41,6 +41,7 @@ describe('parseFeed', () => {
       title: 'Federal Reserve Board announces & approves',
       summary: 'Hello world ’s',
       publishedAt: Date.parse('2026-10-09T14:00:00Z'),
+      image: null,
     });
   });
 

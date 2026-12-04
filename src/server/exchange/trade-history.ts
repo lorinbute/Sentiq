@@ -3,6 +3,7 @@
 import type { Position } from 'ccxt';
 import type { ErrorCode } from './accounts.ts';
 import type { ClosedTrade } from './brokers.ts';
+import type { DaySums, TradeDay } from './trade-days.ts';
 import { closedAt, keyOf, netResult, settleOf, type StatsPeriod } from './trade-stats.ts';
 
 /** Spot / futures (crypto), shares, a CFD (eToro, with leverage or short), a coin at a broker, another derivative. */
@@ -68,6 +69,15 @@ export interface TradeHistory {
   /** IBKR Flex: the account's data ends at the close of this day. */
   asOf: number | null;
   fetchedAt: number;
+  /**
+   * FD-TRADEDAYS: every calendar day of the period (the oldest first), each with its closed trades counted, from all
+   * the trades read (also when `rows` was cut short).
+   */
+  days: TradeDay[];
+  /** FD-TRADEDAYS: the open trades' sums; null: none open. */
+  open: DaySums | null;
+  /** FD-TRADEDAYS: the currency of `days` and `open`. */
+  sumsCurrency: string;
 }
 
 export const HISTORY_MAX_ROWS = 2000;
@@ -267,9 +277,17 @@ function byRecency(a: TradeHistoryRow, b: TradeHistoryRow): number {
  * is on the same symbol, market and side and opened while the bot held that trade (its close, when the platform gives
  * no opening time): a bot's spot trade never hides a futures position. `bot` may reach before `from` (a bot's close
  * just before the period hides a platform's just after). Only the trades closed in [from, to] and the open ones are
- * kept, at most HISTORY_MAX_ROWS (`bot` may hold one more, to tell that there were more).
+ * kept, at most HISTORY_MAX_ROWS (`bot` may hold one more, to tell that there were more); `all`: every one kept
+ * before that cut (FD-TRADEDAYS counts its days from them).
  */
-export function mergeHistory(bot: TradeHistoryRow[], account: TradeHistoryRow[], from: number, to: number, now: number, share = false): { rows: TradeHistoryRow[]; truncated: boolean } {
+export function mergeHistory(
+  bot: TradeHistoryRow[],
+  account: TradeHistoryRow[],
+  from: number,
+  to: number,
+  now: number,
+  share = false,
+): { rows: TradeHistoryRow[]; truncated: boolean; all: TradeHistoryRow[] } {
   const held = bot.map((b) => ({
     key: symbolKey(b.symbol, share),
     market: b.market,
@@ -284,7 +302,7 @@ export function mergeHistory(bot: TradeHistoryRow[], account: TradeHistoryRow[],
   };
   const inPeriod = (r: TradeHistoryRow) => r.open || (r.closedAt !== null && r.closedAt >= from && r.closedAt <= to);
   const all = [...bot.filter(inPeriod), ...account.filter((a) => inPeriod(a) && !isBots(a))].sort(byRecency);
-  return { rows: all.slice(0, HISTORY_MAX_ROWS), truncated: all.length > HISTORY_MAX_ROWS };
+  return { rows: all.slice(0, HISTORY_MAX_ROWS), truncated: all.length > HISTORY_MAX_ROWS, all };
 }
 
 // ---------------------------------------------------------------- FIX-TRADESOLD: what Sentiq sent
@@ -342,7 +360,11 @@ export function journalEntry(r: JournalRow): JournalEntry | null {
     const t = obj(detail.ticket);
     if (!t) return null;
     // An SL / TP sent as an order of its own after the entry (Binance) counts only if it was placed.
-    const failed = new Set(list(obj(detail.result)?.followUps).filter((f) => f.ok === false).map((f) => String(f.what)));
+    const failed = new Set(
+      list(obj(detail.result)?.followUps)
+        .filter((f) => f.ok === false)
+        .map((f) => String(f.what)),
+    );
     const lev = positive(t.leverage) ?? positive(r.leverage);
     const sl = failed.has('stop-loss') ? null : positive(t.stopLoss);
     const tp = failed.has('take-profit') ? null : positive(t.takeProfit);
@@ -368,7 +390,7 @@ export function journalEntry(r: JournalRow): JournalEntry | null {
     if (!kind || !results.some((x) => x.change === index && x.ok === true)) return;
     const after = obj(st.after) ?? {};
     const value = st.removes === true ? null : (positive(after.triggerPrice) ?? positive(kind === 'sl' ? after.stopLoss : after.takeProfit) ?? positive(after.price));
-    const ref = typeof st.orderId === 'string' ? /^(?:sl|tp)-(.+)$/.exec(st.orderId)?.[1] ?? null : null;
+    const ref = typeof st.orderId === 'string' ? (/^(?:sl|tp)-(.+)$/.exec(st.orderId)?.[1] ?? null) : null;
     changes.push({ kind, side: typeof st.side === 'string' ? st.side : null, value, position: ref });
   });
   if (!changes.length) return null;

@@ -50,6 +50,10 @@ import { bandOf, defaultSpacing, keepShift, loadBand, loadRoom, loadZoom, roomMo
 import { THEME_EVENT, themeColors } from '../theme.ts';
 import { DEFAULT_CHART_STYLE, type ChartLineStyle, type ChartStyle } from '../../shared/chart-style.ts';
 import { useMediaQuery } from '../media.ts';
+import type { Drawing } from '../../shared/drawings.ts';
+import { ChartDrawings, type DrawingGate, type DrawTool } from './ChartDrawings.tsx';
+import type { ChartSyncProps, SyncEvent } from './sync.ts';
+import { logicalToTime, timeToLogical } from './drawings.ts';
 
 const STYLE_OF: Record<ChartLineStyle, LineStyle> = { solid: LineStyle.Solid, dashed: LineStyle.LargeDashed, dotted: LineStyle.Dotted };
 
@@ -235,6 +239,17 @@ interface Props {
   onSettings?: () => void;
   /** The context menu (a right click on the chart), at the pointer, with the price there. */
   onContextMenu?: (at: { x: number; y: number; price: number | null }) => void;
+  /** FD-TVLAYOUT §3: the left bar's tool, the symbol's drawings and their save (without it, no drawings). */
+  drawTool?: DrawTool;
+  drawings?: readonly Drawing[];
+  onDrawings?: (next: Drawing[]) => void;
+  /** A drawing done (the tool goes back to the cursor), and a message (a limit reached). */
+  onToolDone?: () => void;
+  onDrawNote?: (text: string) => void;
+  /** The active chart of the grid (it answers the keyboard); true for a chart on its own. */
+  activeChart?: boolean;
+  /** FD-TVLAYOUT §2: the cursor and the time shared with the grid's other charts. */
+  sync?: ChartSyncProps;
 }
 
 /** FD-CHARTTV §4: the "A" / "L" buttons, lit (white, as in TradingView) or not; their strip's height, px. */
@@ -573,8 +588,30 @@ export function CandleChart({
   previewing = false,
   onSettings,
   onContextMenu,
+  drawTool = 'cursor',
+  drawings,
+  onDrawings,
+  onToolDone,
+  onDrawNote,
+  activeChart = true,
+  sync,
 }: Props) {
   const host = useRef<HTMLDivElement>(null);
+  /** FD-TVLAYOUT §3: the drawings take a press first (ChartDrawings sets it). */
+  const drawingGate = useRef<DrawingGate | null>(null);
+  // FD-TVLAYOUT §3: set as this chart goes (its layout cleanups run before its children's): the drawings' layer then
+  // stays on the series, which goes with the chart. Taken off first, the library would draw once more after the chart
+  // is gone ("Object is disposed").
+  const chartGoing = useRef(false);
+  useLayoutEffect(() => {
+    chartGoing.current = false;
+    return () => {
+      chartGoing.current = true;
+    };
+  }, []);
+  const times = useMemo(() => candles.map((c) => c.t), [candles]);
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
   /** FD-CHARTSETTINGS: the settings now, for what reads them later (the theme switching, the chart created). */
   const lookRef = useRef(look);
   lookRef.current = look;
@@ -656,6 +693,8 @@ export function CandleChart({
   onVisibleRef.current = onVisibleRange;
   const candlesRef = useRef(candles);
   candlesRef.current = candles;
+  const tfMsRef = useRef(tfMs);
+  tfMsRef.current = tfMs;
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rangeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [boxes, setBoxes] = useState<Boxes>({ panes: {}, plotWidth: 0 });
@@ -1708,6 +1747,13 @@ export function CandleChart({
       const touch = e.pointerType === 'touch';
       // FD-TRADEUI: a trade's box first: its × is a button, its body the line itself.
       const box = s.labels.hit(x, y - main.top);
+      // FD-TVLAYOUT §3: a press that draws, or that takes a drawing, is the drawings' (a trade's box stays above them).
+      if (drawingGate.current?.(e, { x, y: y - main.top }, box !== null)) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (touch) touchGrab = true;
+        return;
+      }
       if (box?.part === 'close' && tradeHandlers.current.onLineAction) {
         active = { kind: 'action', id: box.id, startX: x, startY: y, moved: false, touch, grab: false, pointerId: e.pointerId, price: null };
         // The chart neither scrolls nor clicks under it.
@@ -1946,6 +1992,75 @@ export function CandleChart({
     return () => cancelAnimationFrame(raf);
   }, [overlaysKey, chartApi]);
 
+  // FD-TVLAYOUT §2: the cursor and the time scale shared with the grid's other charts. The chart under the pointer tells;
+  // the others follow (a chart moved by the others tells nothing back).
+  const syncBus = sync?.bus;
+  useEffect(() => {
+    const chart = chartApi;
+    const el = host.current;
+    if (!chart || !el || !syncBus) return;
+    let over = false;
+    const enter = () => (over = true);
+    const leave = () => (over = false);
+    el.addEventListener('pointerenter', enter);
+    el.addEventListener('pointerleave', leave);
+    const onCross = (p: MouseEventParams<Time>) => {
+      const sp = syncRef.current;
+      if (!sp?.crosshair || !p.sourceEvent) return;
+      const series = seriesRef.current?.candle;
+      const time = p.point && p.time !== undefined ? (p.time as number) * 1000 : null;
+      const price = p.point && p.paneIndex === 0 && series ? series.coordinateToPrice(p.point.y) : null;
+      syncBus.emit({ kind: 'cross', from: sp.id, key: sp.key, time, price });
+    };
+    const onRange = () => {
+      const sp = syncRef.current;
+      const r = chart.timeScale().getVisibleLogicalRange();
+      const ts = candlesRef.current.map((c) => c.t);
+      if (!sp?.time || !over || !r || !ts.length) return;
+      syncBus.emit({ kind: 'range', from: sp.id, fromMs: logicalToTime(r.from, ts, tfMsRef.current), toMs: logicalToTime(r.to, ts, tfMsRef.current) });
+    };
+    const off = syncBus.on((e: SyncEvent) => {
+      const sp = syncRef.current;
+      const series = seriesRef.current?.candle;
+      const cs = candlesRef.current;
+      if (!sp || e.from === sp.id || !series || !cs.length) return;
+      if (e.kind === 'cross') {
+        if (!sp.crosshair) return;
+        if (e.time === null || e.time < (cs[0] as Candle).t) {
+          chart.clearCrosshairPosition();
+          return;
+        }
+        // The candle holding that moment; the price only on the same symbol (else the candle's close).
+        let lo = 0;
+        let hi = cs.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if ((cs[mid] as Candle).t <= e.time) lo = mid;
+          else hi = mid - 1;
+        }
+        const c = cs[lo] as Candle;
+        chart.setCrosshairPosition(e.key === sp.key && e.price !== null ? e.price : c.c, toTime(c.t), series);
+        return;
+      }
+      if (!sp.time || over) return;
+      const ts = cs.map((c) => c.t);
+      const from = timeToLogical(e.fromMs, ts, tfMsRef.current);
+      const to = timeToLogical(e.toMs, ts, tfMsRef.current);
+      if (to > from) chart.timeScale().setVisibleLogicalRange({ from: from as Logical, to: to as Logical });
+    });
+    chart.subscribeCrosshairMove(onCross);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    return () => {
+      off();
+      el.removeEventListener('pointerenter', enter);
+      el.removeEventListener('pointerleave', leave);
+      if (chartRef.current === chart) {
+        chart.unsubscribeCrosshairMove(onCross);
+        chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      }
+    };
+  }, [chartApi, syncBus]);
+
   // Alt+H (⌥H): a line at the cursor's price, when the cursor is on the price pane (not while typing).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2133,6 +2248,28 @@ export function CandleChart({
             <Settings size={14} aria-hidden />
           </button>
         </div>
+      )}
+      {chartApi && seriesRef.current && host.current && onDrawings && main && boxes.plotWidth > 0 && (
+        <ChartDrawings
+          chartGoing={chartGoing}
+          chart={chartApi}
+          series={seriesRef.current.candle}
+          host={host.current}
+          main={main}
+          plotWidth={boxes.plotWidth}
+          times={times}
+          tfMs={tfMs}
+          precision={precision}
+          tool={drawTool}
+          drawings={drawings ?? []}
+          onChange={onDrawings}
+          onToolDone={() => onToolDone?.()}
+          onNote={(t) => onDrawNote?.(t)}
+          onAddHLine={onAddHLine}
+          hlineBlocked={hlineBlocked}
+          active={activeChart}
+          gate={drawingGate}
+        />
       )}
       {onAddHLine && main && boxes.plotWidth > 0 && (
         <HLinePlus chart={chartApi} series={seriesRef.current?.candle ?? null} main={main} plotWidth={boxes.plotWidth} precision={precision} blocked={hlineBlocked} onAdd={onAddHLine} cursor={plusCursor} />

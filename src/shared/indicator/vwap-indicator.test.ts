@@ -83,6 +83,11 @@ describe('[DE] VWAP', () => {
     expect(run(cs, { showShort: false }).signals.map((s) => [s.side, s.outcome])).toEqual([['long', 'vwap']]);
     // Long Signals off: only the SHORT.
     expect(run(cs, { showLong: false }).signals.map((s) => [s.side, s.bar])).toEqual([['short', 11]]);
+    // FIX-VWAPSIDES: both off: no signal, no label, no level; the VWAP and its bands stay.
+    const none = run(cs, { showLong: false, showShort: false });
+    expect([none.signals, none.markers]).toEqual([[], []]);
+    expect(none.vwap).toEqual(run(cs).vwap);
+    expect(none.upper).toEqual(run(cs).upper);
   });
 
   it('„Exit After Band”: no take profit; after the band, out at two candles the other way (the one that reached it first)', () => {
@@ -235,8 +240,8 @@ describe('[DE] VWAP', () => {
     ]);
   });
 
-  it('the inputs: at least one side, the limits', () => {
-    expect(vwapIndParamsSchema.safeParse({ showLong: false, showShort: false }).success).toBe(false);
+  it('the inputs: both sides may be off (FIX-VWAPSIDES), the limits', () => {
+    expect(vwapIndParamsSchema.safeParse({ showLong: false, showShort: false }).success).toBe(true);
     expect(vwapIndParamsSchema.safeParse({ bandMult: 0 }).success).toBe(false);
     expect(vwapIndParamsSchema.safeParse({ levels: 'ATR' }).success).toBe(false);
     expect(DEFAULT_VWAP_IND_PARAMS).toMatchObject({ showLong: true, showShort: true, bandMult: 1, levels: 'VWAP Bands', afterBand: false, dayTrend: false, showTable: true });
