@@ -145,10 +145,13 @@ describe('FIX-TDBOTS: the scanner spends the user\'s Twelve Data credits sparing
 });
 
 describe('FD-VWAPSIG: the VWAP strategy on Today', () => {
-  /** A session of 1-minute candles from 09:30 New York (14:30 UTC in winter): down, then up across VWAP. */
+  /**
+   * A session of 1-minute candles from 09:30 New York (14:30 UTC in winter): down to the day's low at 09:55, then up: the
+   * EMA 9 crosses VWAP at 10:18 (FD-VWAPEMA: in the morning window).
+   */
   const session = (day: number, n: number) =>
     Array.from({ length: n }, (_, i) => {
-      const c = i < 10 ? 100 - i * 0.1 : 99 + (i - 10) * 0.05;
+      const c = i < 25 ? 100 - i * 0.1 : 97.5 + (i - 25) * 0.05;
       return { t: Date.UTC(2026, 11, day, 14, 30) + i * 60_000, o: c, h: c + 0.02, l: c - 0.02, c, v: 1000 };
     });
 
@@ -161,7 +164,7 @@ describe('FD-VWAPSIG: the VWAP strategy on Today', () => {
       hasKey: async () => true,
       sessionBars: async (sym: string, t: Timeframe) => {
         asked.push(`cnbc:${sym}:${t}`);
-        return { candles: session(2, 40), close: (x: number) => Date.UTC(2026, 11, 2, 21) + 0 * x, preEnd: () => Number.POSITIVE_INFINITY };
+        return { candles: session(2, 55), end: (x: number) => x + 60_000 };
       },
       candles: async () => {
         asked.push('td');
@@ -171,7 +174,7 @@ describe('FD-VWAPSIG: the VWAP strategy on Today', () => {
     const market = {
       candles: async (_ex: string, sym: string, t: Timeframe) => {
         asked.push(`ex:${sym}:${t}`);
-        const c = session(2, 40);
+        const c = session(2, 55);
         return { exchange: 'kucoin', symbol: sym, tf: t, candles: c, pricePrecision: 2, lastClosedIndex: c.length - 1, fetchedAt: Date.now() };
       },
     } as unknown as MarketData;
@@ -180,7 +183,7 @@ describe('FD-VWAPSIG: the VWAP strategy on Today', () => {
   }
 
   it('shares from CNBC’s session bars (no Twelve Data), coins from the exchange; the last signal, the levels and σ', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 2, 15, 15) });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 2, 15, 30) });
     const { scanner, asked } = await vwapSetup([{ coin: 'AAPL', kind: 'stock' }, { coin: 'BTC', kind: 'crypto', quote: 'USDT' }]);
     await scanner.run();
     expect(asked.sort()).toEqual(['cnbc:AAPL:1m', 'ex:BTC/USDT:1m']);
@@ -189,7 +192,12 @@ describe('FD-VWAPSIG: the VWAP strategy on Today', () => {
       expect(r).toMatchObject({ strategy: 'vwap', ok: true, tf: '1m' });
       expect(r.vwap!.upper).toBeGreaterThan(r.vwap!.vwap);
       expect(r.vwap!.lower).toBeLessThan(r.vwap!.vwap);
-      expect(r.vwap!.last).toMatchObject({ side: 'long' });
+      expect(r.vwap!.last).toMatchObject({ side: 'long', time: Date.UTC(2026, 11, 2, 15, 18), outcome: 'active' });
+      // FD-VWAPCARD: its take profit and stop loss for the card (1:3 around the entry).
+      const l = r.vwap!.last!;
+      expect(l.tp).toBeGreaterThan(l.entry);
+      expect(l.sl).toBeLessThan(l.entry);
+      expect((l.tp - l.entry) / (l.entry - l.sl)).toBeCloseTo(3, 6);
       expect(r.vwap!.above).toBe(true);
       expect(r.vwap!.sigma).toBeGreaterThan(0);
     }

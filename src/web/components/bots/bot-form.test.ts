@@ -188,12 +188,11 @@ describe('FD-VWAPBOT: the VWAP bot in the form', () => {
     expect(initialForm(seed, 'vwap').tf).toBe('4h');
     const r = toInput(v, Date.parse('2026-12-02T12:00:00Z'));
     expect(r.error).toBeNull();
-    expect(r.input).toMatchObject({ strategy: 'vwap', tf: '1m', vwap: { levels: 'vwap', afterBand: false, dayTrend: false, weights: { day: 20, area: 30, general: 15, symbol: 15, vwap: 20 } } });
-    // With „VWAP” the percents are not shown: a wrong one does not block the save.
+    expect(r.input).toMatchObject({ strategy: 'vwap', tf: '1m', vwap: { levels: 'move', weights: { day: 20, area: 30, general: 15, symbol: 15, vwap: 20 } } });
+    // With „Mișcarea măsurată” the percents are not shown: a wrong one does not block the save.
     expect(toInput({ ...v, vwap: { ...v.vwap, slPct: 'x', tpPct: '' } }).error).toBeNull();
-    // With „Risc / câștig” they are read; with „Ieșire după bandă” the take profit's is not.
+    // With „Risc / câștig” they are read.
     expect(toInput({ ...v, vwap: { ...v.vwap, levels: 'percent', tpPct: '' } }).error).toBe('Take profit-ul: lipsește.');
-    expect(toInput({ ...v, vwap: { ...v.vwap, levels: 'percent', afterBand: true, tpPct: '' } }).error).toBeNull();
     expect(toInput({ ...v, tf: '1d' }).error).toBe('VWAP-ul de sesiune: alege un timeframe de cel mult 4h (pe 1d are o singură lumânare pe zi).');
     expect(weightsTotal(v.vwap.weights)).toBe(100);
     expect(weightsTotal({ ...v.vwap.weights, vwap: '30' })).toBe(110);
@@ -201,10 +200,10 @@ describe('FD-VWAPBOT: the VWAP bot in the form', () => {
 
   it('an existing VWAP bot’s form, and a copy of it', () => {
     const v = { ...initialForm(seed, 'vwap'), accountId: 7 };
-    const input = toInput({ ...v, vwap: { ...v.vwap, afterBand: true, dayTrend: true } }).input!;
+    const input = toInput({ ...v, vwap: { ...v.vwap, levels: 'percent', exitAtEntry: true } }).input!;
     const f = formOf(input);
     expect(f.strategy).toBe('vwap');
-    expect(f.vwap).toMatchObject({ afterBand: true, dayTrend: true, levels: 'vwap' });
+    expect(f.vwap).toMatchObject({ exitAtEntry: true, levels: 'percent' });
     expect(toInput(f).input).toEqual(input);
   });
 });

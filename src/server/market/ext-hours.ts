@@ -3,6 +3,7 @@
 // session's candles stay Twelve Data's. As on TradingView, a candle never crosses a session's edge: each session's
 // candles start at its own beginning (an hour's pre-market candles at 04:00, 05:00 … 09:00–09:30; after-hours at 16:00).
 import type { Candle } from '../../shared/indicator/slingshot.ts';
+import { sessionDayOf, SHARE_VWAP_ZONE } from '../../shared/indicator/vwap.ts';
 import { earlyCloseDay } from '../../shared/nyse.ts';
 
 const NY = 'America/New_York';
@@ -15,6 +16,8 @@ export const REG_CLOSE = 16 * 60;
 /** The exchanges' only early close (the day after Thanksgiving, Christmas Eve…). */
 export const EARLY_CLOSE = 13 * 60;
 export const POST_END = 20 * 60;
+/** FD-VWAP235: the exchanges' 23/5 night opens at 21:00 New York (the pause is 20:00–21:00). */
+export const NIGHT_START = 21 * 60;
 
 /** A day's regular session, in New York minutes of the day. */
 export interface Session {
@@ -25,6 +28,21 @@ export interface Session {
 const fmt = new Intl.DateTimeFormat('en-US', { timeZone: NY, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 /** New York's offset from UTC by the UTC hour (summer time changes on the hour). */
 const offsets = new Map<number, number>();
+
+/**
+ * FD-VWAP235: a share's 23/5 day at `t` is Monday to Friday (from Sunday 21:00 to Friday 20:00 New York; the day starts
+ * at 20:00 the evening before, the night's trades are the next day's).
+ */
+export function shareWeekday(t: number): boolean {
+  const wd = new Date(`${sessionDayOf(t, SHARE_VWAP_ZONE)}T12:00:00Z`).getUTCDay();
+  return wd >= 1 && wd <= 5;
+}
+
+/** FD-VWAP235: `t` is in a 23/5 night (21:00 – 04:00 New York of a day Monday to Friday): the exchanges trade then. */
+export function in235Night(t: number): boolean {
+  const { min } = nyClock(t);
+  return (min >= NIGHT_START || min < PRE_START) && shareWeekday(t);
+}
 
 /** New York's offset from UTC (ms) at an instant. */
 export function nyOffset(t: number): number {
@@ -248,33 +266,3 @@ export function extBaseInterval(tfMs: number): '1M' | '5M' | '30M' {
 
 /** FD-VWAPSIG: the NYSE's early closes (13:00), shared with the chart's [DE] VWAP (FD-VWAPIND). */
 export { earlyCloseDay } from '../../shared/nyse.ts';
-
-/**
- * FD-VWAPSIG: a share's bars (`min` long, CNBC's 1M) put together into `tfMin`-minute candles as the chart's are: the
- * regular session's from its open (09:30), the last one cut by the close; FD-VWAPPRE: the pre-market's from 04:00, the
- * last one cut by the open (09:00–09:30 on 1h).
- */
-export function aggregateSession(bars: readonly Candle[], tfMin: number): Candle[] {
-  if (tfMin <= 1) return [...bars];
-  const out: Candle[] = [];
-  let cur: Candle | null = null;
-  let key = '';
-  for (const b of bars) {
-    const { day, min, dayStart } = nyClock(b.t);
-    const base = min < REG_OPEN ? PRE_START : REG_OPEN;
-    const slot = Math.floor((min - base) / tfMin);
-    const k = `${day}|${base}|${slot}`;
-    if (k !== key || !cur) {
-      if (cur) out.push(cur);
-      cur = { t: nyToUtc(dayStart + (base + slot * tfMin) * MIN), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v };
-      key = k;
-    } else {
-      cur.h = Math.max(cur.h, b.h);
-      cur.l = Math.min(cur.l, b.l);
-      cur.c = b.c;
-      cur.v += b.v;
-    }
-  }
-  if (cur) out.push(cur);
-  return out;
-}

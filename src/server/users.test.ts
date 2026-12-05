@@ -507,6 +507,45 @@ describe('the indicators on the charts (FD-INDICATORS §4)', () => {
     expect(view.studies).toEqual([rsi]);
   });
 
+  it('the indicators’ templates: own, a list per indicator replaced whole, kept one by one when they no longer parse (FD-INDTEMPLATES)', async () => {
+    const admin = await adminBrowser();
+    const ana = await anaBrowser();
+    expect((await ana.get('/api/settings')).json().indicatorTemplates).toEqual({});
+    const scalp = { name: 'Scalp', inputs: { length: 7 }, plots: { plot0: { color: '#FF0000' } }, visible: false, height: 0.5 };
+    const slow = { name: 'Lent', inputs: { length: 28 }, visible: true };
+    const saved = (await ana.put('/api/settings', { indicatorTemplates: { rsi: [scalp, slow] } })).json();
+    expect(saved.indicatorTemplates).toEqual({ rsi: [scalp, slow] });
+    expect((await admin.get('/api/settings')).json().indicatorTemplates).toEqual({});
+    // Another indicator's list: the RSI's stays; a premium one keeps the whole settings, its defaults filled in.
+    const vwap = (await ana.put('/api/settings', { indicatorTemplates: { devwap: [{ name: '  Noapte  ', params: { emaLength: 12 } }] } })).json().indicatorTemplates;
+    expect(vwap.rsi).toEqual([scalp, slow]);
+    expect(vwap.devwap[0].name).toBe('Noapte');
+    expect(vwap.devwap[0].params.emaLength).toBe(12);
+    expect(Object.keys(vwap.devwap[0].params).length).toBeGreaterThan(10);
+    // Its eye on a chart: shown when not sent.
+    expect(vwap.devwap[0].chart).toEqual({ hidden: false });
+    // The RSI's list replaced whole; emptied, it goes.
+    expect((await ana.put('/api/settings', { indicatorTemplates: { rsi: [slow] } })).json().indicatorTemplates.rsi).toEqual([slow]);
+    expect('rsi' in (await ana.put('/api/settings', { indicatorTemplates: { rsi: [] } })).json().indicatorTemplates).toBe(false);
+    for (const bad of [
+      { rsi: [slow, { ...slow, name: 'LENT' }] },
+      { rsi: Array.from({ length: 21 }, (_, i) => ({ name: `T${i}`, inputs: {} })) },
+      { rsi: [{ name: '   ', inputs: {} }] },
+      { rsi: [{ name: 'x'.repeat(51), inputs: {} }] },
+      { devwap: [{ name: 'Rău', params: { emaLength: -1 } }] },
+      { lma: [{ name: 'Rău', params: {}, chart: { hidden: false, pane: 2 } }] },
+    ]) {
+      expect((await ana.put('/api/settings', { indicatorTemplates: bad })).statusCode).toBe(400);
+    }
+    // Stored by a newer version: an unknown indicator's list and the templates that no longer parse go, the rest stay.
+    const row = await ctx.db.get<{ value: string }>('SELECT value FROM user_settings WHERE user_id = 2');
+    const stored = JSON.parse(row?.value ?? '{}') as Record<string, unknown>;
+    stored.indicatorTemplates = { rsi: [scalp, { name: 'Rău', inputs: { x: { a: 1 } } }, { ...scalp, name: 'scalp' }], 'removed-one': [slow], ema: [slow] };
+    await ctx.db.run('UPDATE user_settings SET value = ? WHERE user_id = 2', [JSON.stringify(stored)]);
+    ctx.settings.forget();
+    expect((await ana.get('/api/settings')).json().indicatorTemplates).toEqual({ rsi: [scalp], ema: [slow] });
+  });
+
   it('the order form’s last choices: own, merged choice by choice, kept item by item (FD-TICKETMEMORY)', async () => {
     const admin = await adminBrowser();
     const ana = await anaBrowser();

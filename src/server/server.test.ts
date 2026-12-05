@@ -398,7 +398,9 @@ describe('settings API', () => {
       listId: null,
     });
     expect(s.lma).toMatchObject({ preset: 'Default', period: 100, steepness: 2.5, maType: 'EMA', smooth: 10, colorBars: true });
-    expect(s.vwapInd).toMatchObject({ showLong: true, showShort: true, bandMult: 1, levels: 'VWAP Bands' });
+    expect(s.vwapInd).toMatchObject({ showLong: true, showShort: true, bandMult: 1 });
+    // FD-VWAPEMA: the levels come from the signal's unit (1:3), no longer from the bands.
+    expect('levels' in s.vwapInd).toBe(false);
     const r = await app.inject({
       method: 'PUT',
       url: '/api/settings',
@@ -2274,5 +2276,41 @@ describe('presence API (FD-KEYIDLE)', () => {
     await beat('tab-12345678', true);
     await ctx.scheduler.trigger(TD_PLAN_JOB);
     expect(reads).toBe(2);
+  });
+});
+
+describe('the layout profiles API (FD-LAYOUTPROFILES)', () => {
+  const own = { charts: {}, studies: [] };
+  const layout = { id: '2-1', cells: [{ symbol: 'BTC/USDT', tf: '5m', own }, { symbol: 'stock:AAPL', tf: '1d', own }], active: 0 };
+  it('saves as, asks before a name taken, saves, renames, deletes; refuses a layout that is not whole', async () => {
+    const req = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: Record<string, unknown>) => app.inject({ method, url, headers: method === 'GET' ? H : M, ...(payload === undefined ? {} : { payload }) });
+    const made = await req('POST', '/api/chart-profiles', { name: '  Scalp ', layout });
+    expect(made.statusCode).toBe(200);
+    const id = made.json().id as number;
+    expect(made.json().profiles).toMatchObject([{ id, name: 'Scalp', layout: { id: '2-1', active: 0 } }]);
+    // Each chart's indicators come back with their defaults (as the screen compares them).
+    expect(made.json().profiles[0].layout.cells[0].own.charts.lmaPane).toBe(0.25);
+    const taken = await req('POST', '/api/chart-profiles', { name: 'scalp', layout });
+    expect([taken.statusCode, taken.json().error.message]).toEqual([409, 'Există deja profilul „Scalp”.']);
+    expect((await req('POST', '/api/chart-profiles', { name: 'scalp', layout: { ...layout, active: 1 }, replace: true })).json()).toMatchObject({ id, profiles: [{ name: 'scalp', layout: { active: 1 } }] });
+    // Not whole: a chart missing, an unknown layout, the active one outside, a chart without its indicators, no name.
+    for (const bad of [
+      { name: 'X', layout: { ...layout, cells: layout.cells.slice(0, 1) } },
+      { name: 'X', layout: { ...layout, id: '10-1' } },
+      { name: 'X', layout: { ...layout, active: 2 } },
+      { name: 'X', layout: { ...layout, cells: [{ symbol: 'BTC/USDT', tf: '5m' }, layout.cells[1]] } },
+      { name: '   ', layout },
+      { name: 'x'.repeat(51), layout },
+    ])
+      expect((await req('POST', '/api/chart-profiles', bad)).statusCode).toBe(400);
+    expect((await req('PUT', `/api/chart-profiles/${id}`, { layout: { id: '1-1', cells: [layout.cells[1]], active: 0 } })).json().profiles[0].layout.id).toBe('1-1');
+    expect((await req('PUT', `/api/chart-profiles/${id}`, { name: 'Lent' })).json().profiles[0]).toMatchObject({ name: 'Lent', layout: { id: '1-1' } });
+    // Exactly one of the two.
+    expect((await req('PUT', `/api/chart-profiles/${id}`, { name: 'A', layout })).statusCode).toBe(400);
+    expect((await req('PUT', `/api/chart-profiles/${id}`, {})).statusCode).toBe(400);
+    expect((await req('GET', '/api/chart-profiles')).json().profiles).toHaveLength(1);
+    expect((await req('DELETE', `/api/chart-profiles/${id}`)).json()).toEqual({ profiles: [] });
+    expect((await req('PUT', `/api/chart-profiles/${id}`, { name: 'B' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/chart-profiles', headers: { host: H.host! } })).statusCode).toBe(401);
   });
 });

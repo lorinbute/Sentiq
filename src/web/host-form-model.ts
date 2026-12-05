@@ -54,6 +54,12 @@ export interface HostForm {
   error?: string | null;
   saving?: boolean;
   saved?: boolean;
+  /** FD-INDTEMPLATES (the app): the indicator's template names, sorted as the menu shows them. */
+  templates?: string[];
+  /** FD-INDTEMPLATES: a template in the form, waiting for „Salvează” (the words the form shows). */
+  hint?: string | null;
+  /** FD-INDTEMPLATES: what the last request did, in place of „Setările au fost salvate.”. */
+  note?: string | null;
 }
 
 /** A form's fields by key: what the app's `formSet` changes. */

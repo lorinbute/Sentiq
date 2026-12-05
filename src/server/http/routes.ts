@@ -43,6 +43,7 @@ import { readCookie, setCookie } from './cookies.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { MAX_LISTS, MAX_SECTIONS, MAX_WATCHED, SECTION_KEY, type UnionChange, type WatchAdd } from '../watchlists/service.ts';
 import { drawingsSchema } from '../../shared/drawings.ts';
+import { profileLayoutSchema, profileNameSchema } from '../../shared/layout-profiles.ts';
 import { CHART_SYMBOL_RE } from '../../shared/settings.ts';
 import { describeAiError } from '../ai/types.ts';
 import { mapExchangeError, MAX_ACCOUNTS_PER_USER, type AccountView } from '../exchange/accounts.ts';
@@ -544,6 +545,20 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppContext): Pro
     const b = parse(z.object({ symbol: drawingSymbol, drawings: drawingsSchema }), req.body);
     return ctx.drawings.put(me(req).id, b.symbol, b.drawings);
   });
+
+  // ---------------- FD-LAYOUTPROFILES: the named profiles of the Charts screen ----------------
+  app.get('/api/chart-profiles', async (req) => ctx.chartProfiles.list(me(req).id));
+  app.post('/api/chart-profiles', async (req) => {
+    const b = parse(z.object({ name: profileNameSchema, layout: profileLayoutSchema, replace: z.boolean().default(false) }).strict(), req.body);
+    return ctx.chartProfiles.create(me(req).id, b.name, b.layout, b.replace);
+  });
+  // Exactly one: the charts („Salvează”) or the name („Redenumește”).
+  app.put('/api/chart-profiles/:id', async (req) => {
+    const id = parse(idParam, req.params).id;
+    const b = parse(z.union([z.object({ layout: profileLayoutSchema }).strict(), z.object({ name: profileNameSchema }).strict()]), req.body);
+    return 'layout' in b ? ctx.chartProfiles.save(me(req).id, id, b.layout) : ctx.chartProfiles.rename(me(req).id, id, b.name);
+  });
+  app.delete('/api/chart-profiles/:id', async (req) => ctx.chartProfiles.remove(me(req).id, parse(idParam, req.params).id));
 
   app.post('/api/watchlists/:id/items/copy', async (req) => {
     const { coins, to } = parse(coinsBody.extend({ to: z.number().int().positive() }), req.body);

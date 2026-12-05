@@ -7,7 +7,7 @@ import type { CalendarResponse, DaySentiment, HistoryPoint, MarketContext, NewsP
 import { dayBounds, dayKey, type Timeframe } from '../../shared/time.ts';
 import { INDEX_DELAY_NOTE, plainSymbol } from '../../shared/indices.ts';
 import { SCANNER_TFS, SIGNAL_STRATEGY_RO, VWAP_SIGNAL_TFS, type SignalStrategy } from '../../shared/settings.ts';
-import { VWAP_IND_OUTCOME_RO as VWAP_OUTCOME_RO } from '../../shared/indicator/vwap-indicator.ts';
+import { VWAP_IND_OUTCOME_RO as VWAP_OUTCOME_RO, type VwapIndOutcome } from '../../shared/indicator/vwap-indicator.ts';
 import { api, errorMessage, qs } from '../api.ts';
 import { confidenceLabel, fmtAgo, fmtCountdown, fmtDate, fmtDateTime, fmtPct, fmtPrice, fmtTime, fmtWeekday, indexLabel, indexTone, type Tone } from '../format.ts';
 import { useNextHighImpact, useNow, useSaveSettings, useSettings, useStockSet, useTz, useWatchlist } from '../hooks.ts';
@@ -469,11 +469,13 @@ function ScanLines({ r, digits, tf, strategy }: { r: ScanRow | undefined; digits
   );
 }
 
-const VWAP_TONE: Record<string, string> = { active: 'text-text', tp: 'text-bull', sl: 'text-bear', vwap: 'text-bear', reversal: 'text-faint', eod: 'text-faint' };
+// FD-VWAPEMA: green at the take profit, red at the stop loss, grey for the other exits.
+const VWAP_TONE: Record<VwapIndOutcome, string> = { active: 'text-text', tp: 'text-bull', sl: 'text-bear', vwap: 'text-faint', eod: 'text-faint' };
 
 /**
  * FD-VWAPSIG: a VWAP card: the last signal (this session's or the one before) with the distance from VWAP in bands on
  * its right, then the three levels, always (the card's height does not change), laid out as Slingshot's TP / SL rows.
+ * FD-VWAPCARD: the levels are the last signal's entry, take profit and stop loss („—” without a signal).
  */
 function VwapLines({ r, digits, tf }: { r: ScanRow | undefined; digits: number; tf: string }) {
   const tz = useTz();
@@ -483,7 +485,7 @@ function VwapLines({ r, digits, tf }: { r: ScanRow | undefined; digits: number; 
   }
   const v = r?.vwap;
   if (!v) return <span className="text-[12px] text-faint">VWAP pe {tf}: se calculează…</span>;
-  const levels = vwapLevels(v).map((l) => ({ ...l, price: fmtPrice(l.value, digits) }));
+  const levels = vwapLevels(v.last).map((l) => ({ ...l, price: l.value === null ? '—' : fmtPrice(l.value, digits) }));
   const need = Math.max(0, ...levels.map((l) => l.label.length + l.price.length));
   const s = v.last;
   const side = s?.side === 'short' ? 'SHORT' : 'LONG';
@@ -506,7 +508,7 @@ function VwapLines({ r, digits, tf }: { r: ScanRow | undefined; digits: number; 
       {levels.map((l) => (
         <span key={l.key} className="flex flex-wrap gap-x-[0.6em] font-mono tabular-nums" style={{ '--need': `${need}ch` } as CSSProperties}>
           <span className={LEVEL_PART}>{l.label}</span>
-          <span className={clsx(LEVEL_PART, 'text-right', l.tone === 'bull' ? 'text-bull' : l.tone === 'bear' ? 'text-bear' : 'text-text')}>{l.price}</span>
+          <span className={clsx(LEVEL_PART, 'text-right', l.value === null ? 'text-faint' : l.tone === 'bull' ? 'text-bull' : l.tone === 'bear' ? 'text-bear' : 'text-text')}>{l.price}</span>
         </span>
       ))}
     </div>
@@ -524,7 +526,7 @@ function SignalTimeframe({ tf, strategy }: { tf: Timeframe; strategy: SignalStra
   return (
     // FD-MOBILESYM §6: on a phone the label above and the switch across the whole row.
     <div className="flex flex-wrap items-center justify-end gap-2.5 text-[12.5px] text-muted max-sm:flex-col max-sm:items-stretch max-sm:gap-1.5">
-      <span id="signal-tf" title={strategy === 'vwap' ? `LONG: o lumânare închide peste VWAP după una sub el (SHORT: invers); TP la bandă; ieșire la închiderea înapoi.` : undefined}>
+      <span id="signal-tf" title={strategy === 'vwap' ? `LONG: după minimul zilei (sub VWAP), EMA 9 traversează în sus un VWAP plat sau în coborâre (SHORT: oglinda, de la maximul zilei, printr-un VWAP plat sau în urcare). TP la o unitate (de la minim la intrare), SL la o treime (1:3).` : undefined}>
         Semnale {SIGNAL_STRATEGY_RO[strategy]} pe
       </span>
       <div className="seg max-sm:row-fill" role="group" aria-labelledby="signal-tf">

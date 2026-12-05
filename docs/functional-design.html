@@ -20313,4 +20313,492 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 </ul></li>
 </ul>
 
+<h2 id="fix-etoroamount">FIX-ETOROAMOUNT — Suma unui ordin eToro e cea investită (5 dec 2026)</h2>
+<p><strong>Cererea</strong> (5 dec. 2026): problema găsită la verificarea FD-ETOROFEES, apoi „2. da”.</p>
+<ul>
+<li><strong>Acum:</strong> la eToro, suma în USD a formularului e suma investită (luată din buget); valoarea poziției e suma × levierul (TSLA: 1.507,76 investiți la 5×, 18,398252 unități la 409,7568, adică 7.538,80). Verificarea formularului lua însă suma drept valoarea poziției: la 1.500 USD cu 5× socotea valoarea 1.500 și marja 300.
+<ul>
+<li>Avertismentul despre disponibil compara 300 cu banii din cont, deși eToro ia 1.500.</li>
+<li>Minimul eToro al unei monede, dat ca sumă din buget, se măsura pe suma ÷ levier (un ordin bun putea fi refuzat). Cel dat ca valoare a poziției se măsura pe suma (de levier ori prea strict).</li>
+<li>La o monedă pe care eToro o primește doar ca sumă, o cantitate scrisă se trimitea ca sumă investită egală cu valoarea ei. La 2×, 0,002 BTC deschidea o poziție de 0,004 BTC. La una primită doar în unități, invers: o sumă scrisă deschidea o poziție de levier ori mai mică.</li>
+</ul></li>
+<li><strong>După:</strong>
+<ul>
+<li>suma scrisă e suma investită: valoarea poziției = suma × levierul, unitățile = valoarea ÷ preț, marja = suma;</li>
+<li>o cantitate scrisă are valoarea cantitate × preț și marja valoare ÷ levier, ca până acum;</li>
+<li>avertismentul despre disponibil și minimele eToro se măsoară pe aceste sume;</li>
+<li>conversia sumă ↔ unități a monedelor ține cont de levier: 0,002 BTC la 2× (180 USD de poziție) trimit 90 USD investiți.</li>
+</ul></li>
+<li><strong>Nu se schimbă:</strong> ce se trimite la eToro când suma e scrisă în USD (aceeași sumă), boții (trimit unități), închiderile, costul (FD-ETOROFEES §2 lua deja suma × levierul).</li>
+</ul>
+
+<h2 id="fd-vwapema">FD-VWAPEMA — [DE] VWAP: strategia „EMA 9 × VWAP de la minimul zilei” (5 dec 2026)</h2>
+<p><strong>Cererea</strong> (5 dec. 2026, noaptea): „Scopul este să schimbăm complet indicatorul de VWAP. Și îl schimbăm conform strategiei explicate mai jos. Asta înseamnă că și boții vor folosi exact această strategie. Mai mult decât atât, pe lângă ce există deja, vreau să îmi marchezi pe chart … riscul pe care îl iau și câștigul pe care îl aștept. … să marchez punctul de intrare sau semnalul de intrare pe chart cu triunghi, așa cum avem acum, și take profit-ul exact la fel cum avem acum.” Strategia e transcrierea unui video, dată de utilizator.</p>
+<p>Captura promisă („o să-ți dau un screenshot ca să vezi cum a marcat el”) nu a venit încă. Zonele de risc și câștig sunt desenate ca uneltele „Long Position” / „Short Position” din TradingView și se ajustează după captură.</p>
+
+<h3>§0 Ce spune video-ul și cum devine regulă</h3>
+<p>Cele cinci pași din video, în ordine, sunt regulile. Ce video-ul lasă la ochi (cât de „plat”, cât de „repede”) are aici o definiție exactă. Numerele alese de mine sunt setări, cu valoarea implicită scrisă mai jos, și sunt întrebări pentru dimineață (§9). Nu am adăugat reguli care nu sunt în video și nu am ales nimic după rezultate (backtest).</p>
+<ul>
+<li>„the stock turns off the low of the day” → minimul zilei și lumânarea lui (§1.1).</li>
+<li>„momentum builds back towards VWAP” → minimul e sub VWAP, iar traversarea e prima de după minim (§1.2).</li>
+<li>„The 9 EMA crosses VWAP … that is the entry signal” → EMA 9 traversează VWAP (§1.3).</li>
+<li>„you enter right there at the cross. You don't wait for the candle to close” → intrarea e la prețul traversării, în timpul lumânării (§1.3).</li>
+<li>„Measure the distance from the low of the day up to the cross … target one full unit above … stop a third of the way back down” → TP și SL (§1.4).</li>
+<li>„works the same in reverse for shorts” → SHORT-ul e oglinda exactă (§2).</li>
+<li>„If … that 9 EMA goes completely flat, I don't take it” → filtrul EMA plată (§3.2).</li>
+<li>„This setup lives in two windows: the morning, roughly 10 a.m. to 10:45, and midday, 10:46 to 1:30” → ferestrele (§3.1).</li>
+<li>„if price just sits there … hangs around that cross for like 10 to 15 minutes instead of going … I'm out” → ieșirea „fără avans” (§4).</li>
+<li>„Once price crosses back above VWAP, I want it to hold above” → ieșirea opțională la închiderea înapoi sub VWAP, oprită implicit (§4).</li>
+<li>Ce rămâne la ochiul traderului, fără regulă: „speed off the low” (cât de mult să ai încredere) și alegerea acțiunilor („strong stocks pulling back to … the 5 and 10 SMA on the daily”).</li>
+</ul>
+
+<h3>§1 LONG</h3>
+<p><strong>§1.1 Minimul zilei.</strong> Cel mai mic minim al lumânărilor din sesiunea normală de azi, de la deschidere până la lumânarea de dinaintea traversării. La acțiuni, de la 09:30 New York (pre-market-ul nu intră); la crypto, de la 00:00 UTC. Lumânarea traversării nu intră: când traversarea începe, minimul e deja cunoscut. Între două minime egale contează ultimul (o retestare e o întoarcere nouă).</p>
+<p><strong>§1.2 Întoarcerea și revenirea spre VWAP.</strong> Minimul zilei e sub VWAP-ul lumânării lui. Traversarea e prima traversare în sus a EMA 9 peste VWAP după lumânarea minimului.</p>
+<ul>
+<li>„Prima” se socotește pe închideri: dacă EMA 9 a închis deja peste VWAP după minim, setup-ul s-a consumat. Următorul LONG cere un minim nou al zilei.</li>
+<li>Un semnal LONG consumă setup-ul. Următorul LONG cere un minim nou, chiar dacă EMA 9 nu a închis peste VWAP (o atingere în lumânare care nu a ținut).</li>
+</ul>
+<p><strong>§1.3 Traversarea și intrarea.</strong></p>
+<ul>
+<li>EMA 9: media exponențială a închiderilor, lungimea 9 (α = 2 / 10), ca <code>ta.ema</code> din TradingView. Pornește de la prima lumânare încărcată și trece prin pre-market și after-hours, ca pe graficul cu orele extinse.</li>
+<li>VWAP-ul e cel de acum al indicatorului: acțiunile de la 04:00 New York, crypto de la 00:00 UTC, pe hlc3 (FD-VWAPPRE).</li>
+<li>Nivelul traversării unei lumânări, din închiderea de dinaintea ei: K = (VWAP − 0,8 × EMA 9) / 0,2. Când prețul ajunge la K în timpul lumânării, EMA 9 calculat cu prețul de atunci ajunge la VWAP. VWAP-ul e cel de la închiderea de dinainte, deci K e cunoscut de la deschiderea lumânării și nu se mută în timpul ei. Graficul, cardurile din Azi și botul văd astfel aceeași intrare.</li>
+<li>Intrarea e la K, când maximul lumânării ajunge la K. Dacă lumânarea s-a deschis deja peste K, intrarea e la deschidere.</li>
+<li>Dacă VWAP-ul coboară în lumânare, EMA 9 poate închide peste VWAP fără ca prețul să fi atins K. Atunci traversarea e la închidere, iar intrarea e la închiderea lumânării. Pe lumânarea încă deschisă, acest caz e un semnal „în formare” (Forming), care se confirmă abia la închidere.</li>
+<li>O intrare la K pe lumânarea încă deschisă e un semnal adevărat, nu „în formare”: intrarea s-a făcut, iar o scădere de după nu o mai anulează.</li>
+<li>Semnalele vin doar în sesiunea normală (09:30 – închidere la acțiuni), ca acum.</li>
+</ul>
+<p><strong>§1.4 Nivelurile (mișcarea măsurată).</strong> Unitatea = intrarea − minimul zilei. Take profit = intrarea + o unitate. Stop loss = intrarea − o treime de unitate. Riscul : câștigul e 1:3. Nivelurile sunt fixe: nu se mută după intrare.</p>
+
+<h3>§2 SHORT, oglinda exactă</h3>
+<p>Maximul zilei în locul minimului; maximul e peste VWAP; prima traversare în jos a EMA 9 sub VWAP după lumânarea maximului; intrarea la K, când minimul lumânării coboară la K (sau la deschidere, dacă a deschis deja sub K). Unitatea = maximul zilei − intrarea; TP = intrarea − o unitate; SL = intrarea + o treime. Testele verifică oglinda: SHORT-ul pe prețuri negate dă exact LONG-ul.</p>
+<p>„Fast line crossing down through a flat to rising VWAP” descrie cum arată VWAP-ul după o urcare spre maxim; nu e o condiție separată (LONG-ul nu are perechea ei). E o întrebare (§9).</p>
+<p>LONG și SHORT sunt independente, fiecare cu setup-ul, semnalul și nivelurile lui.</p>
+
+<h3>§3 Filtrele din video</h3>
+<p><strong>§3.1 Ferestrele.</strong> Lumânarea traversării începe într-o fereastră bifată, la ora New York: „Morning Window” 10:00–10:45 și „Midday Window” 10:46–13:30 (lumânările care încep la 13:30 inclusiv). Ambele sunt bifate implicit. Cu amândouă debifate, semnalele vin oricând în sesiunea normală. La crypto se aplică aceleași ore New York.</p>
+<ul>
+<li>O traversare în afara ferestrelor nu e semnal. Dacă EMA 9 a închis peste VWAP, setup-ul s-a consumat (§1.2).</li>
+<li>Minimul zilei poate fi făcut înainte de fereastră (09:30–10:00), cazul obișnuit.</li>
+<li>Pe 1h, lumânările încep la 09:30, 10:30…: cea de la 09:30 nu e în fereastră, deși conține 10:00–10:30.</li>
+</ul>
+<p><strong>§3.2 EMA 9 plată.</strong> După întoarcerea EMA (prima lumânare de după minim pe care EMA 9 a urcat mai mult decât pragul), dacă EMA 9 a stat plată N lumânări la rând înainte de traversare, setup-ul se anulează până la un minim nou. „Plată” înseamnă că EMA 9 s-a mișcat față de lumânarea de dinainte cu cel mult X% din preț. Implicit N = 3 lumânări și X = 0,01% (un cent la o acțiune de 100 USD). Bifa „No Entry After Flat EMA” e pornită implicit.</p>
+
+<h3>§4 Ieșirile</h3>
+<p>În ordinea asta, pe fiecare lumânare de după intrare:</p>
+<ol>
+<li>sfârșitul sesiunii: EXIT pe ultima lumânare a sesiunii, ca acum (strategia e intraday, iar VWAP-ul pornește din nou);</li>
+<li>stop loss-ul atins în lumânare: STOP LOSS. O lumânare care a atins și SL-ul și TP-ul numără SL-ul;</li>
+<li>take profit-ul atins: TAKE PROFIT;</li>
+<li>„Exit Without Progress” (pornită implicit, N = 15 minute): la prima închidere de după 15 minute de la intrare, dacă prețul nu e cu cel puțin un risc (o treime de unitate) peste intrare, EXIT. Verificarea se face o singură dată; o tranzacție care a avansat atunci merge mai departe spre SL sau TP;</li>
+<li>„Exit On Close Back Below VWAP” (oprită implicit): o închidere înapoi sub VWAP (SHORT: peste), EXIT.</li>
+</ol>
+<p>Pe lumânarea intrării, după intrare: TP-ul dacă maximul l-a atins (prețul a urcat prin K până la maxim); SL-ul doar dacă lumânarea a închis la sau sub el (minimul poate fi dinaintea intrării). Dacă lumânarea s-a deschis deja peste K, intrarea e la deschidere și toată lumânarea e după ea: atunci și minimul care atinge SL-ul încheie tranzacția. La o intrare la închidere, lumânarea ei nu mai are ieșiri.</p>
+<p>Pe lumânarea încă deschisă, atingerile de SL / TP încheie tranzacția (s-au întâmplat); ieșirile care cer o închidere așteaptă închiderea.</p>
+
+<h3>§5 Pe grafic</h3>
+<ul>
+<li>Ca acum: triunghiul LONG sub lumânarea intrării, SHORT deasupra; etichetele TAKE PROFIT, STOP LOSS, EXIT pe lumânarea ieșirii; liniile TAKE PROFIT și STOP LOSS cu prețul; tabelul TP/SL; VWAP-ul și benzile lui (doar desen; strategia nu le mai folosește).</li>
+<li><strong>Nou: EMA 9</strong>, linia care dă semnalul, cu culoarea, grosimea și stilul ei.</li>
+<li><strong>Nou: zonele de risc și câștig</strong> ale fiecărui semnal, ca uneltele de poziție din TradingView. Zona câștigului e verde, de la intrare la TP, iar zona riscului e roșie, de la intrare la SL. Ambele merg de la lumânarea intrării până la ieșire; cât tranzacția e activă, se prelungesc după ultima lumânare. Fiecare zonă are textul ei, în engleză și cu punct zecimal, ca etichetele TAKE PROFIT / STOP LOSS: „Target 12.34 (2.10%)” la capătul zonei câștigului, „Stop 11.90 (0.70%)” la capătul zonei riscului și „R:R 1:3” lângă linia intrării. Un text apare doar dacă încape în zona lui (pe înălțime, alături de celălalt, și pe lățime); altfel zona rămâne fără el, iar textele nu se suprapun.</li>
+<li><strong>Nou: mișcarea măsurată</strong>, o linie punctată la minimul zilei (SHORT: maximul), de la lumânarea lui până la intrare, cu eticheta „LOW OF DAY” / „HIGH OF DAY”. Așa se vede de unde vine unitatea.</li>
+<li>Toate se pot ascunde și au culorile (cu opacitate), grosimile și mărimile lor (regula indicatorilor).</li>
+</ul>
+
+<h3>§6 Setările [DE] VWAP</h3>
+<ul>
+<li>Signals: Long Signals, Short Signals, culorile și mărimile stărilor (ca acum).</li>
+<li><strong>Strategy</strong>, grup nou: EMA Length (9), Morning Window, Midday Window, No Entry After Flat EMA, Flat EMA Bars (3), Flat EMA Max Move % (0,01), Exit Without Progress, Minutes Without Progress (15), Exit On Close Back Below VWAP.</li>
+<li>VWAP Settings: Bands Multiplier și liniile (ca acum, doar desen), plus <strong>EMA 9</strong> (culoare, grosime, stil, bifă).</li>
+<li>Take Profit / Stop Loss: Show TP/SL Levels, Show TP / SL / Exit Labels, Show TP/SL Table, Hide Levels and Labels After Exit, Levels Right Extension, culorile liniilor (ca acum), plus <strong>Show Risk/Reward Zones</strong>, Reward Zone (culoare), Risk Zone (culoare), Show Zone Text, Zone Text Size, <strong>Measured Move</strong> (bifă, culoare, grosime, stil).</li>
+<li>Scoase, pentru că țin de strategia veche: Only In The Day's Direction, Levels (VWAP Bands / Percent), Stop Loss %, Take Profit %, Exit After Band. Setările salvate cu ele se citesc fără ele.</li>
+<li>Textul de deasupra setărilor spune regula nouă într-o frază.</li>
+</ul>
+
+<h3>§7 Azi (semnalele VWAP)</h3>
+<ul>
+<li>Semnalele din Azi vin din aceleași reguli și aceleași setări ale indicatorului (ca acum). Lumânările sunt cele închise, deci o intrare în timpul lumânării apare în Azi la închiderea ei.</li>
+<li>Stările noi ale unui semnal: „stop loss atins”, „ieșit: fără avans”, „ieșit la VWAP”, pe lângă „activ”, „TP atins” și „închis la sfârșitul sesiunii”. „ieșit după bandă” dispare.</li>
+<li>Cardul își păstrează forma (săgeata, σ, rândurile cu benzile): nu am cerere pentru el. E o întrebare (§9).</li>
+</ul>
+
+<h3>§8 Botul VWAP</h3>
+<ul>
+<li>Intră pe semnalele indicatorului, cu regulile și setările lui (EMA, ferestrele, EMA plată, ieșirile), ca Azi și graficul. Setările botului rămân: direcția, suma, levierul, scorul pieței, știrile, AI-ul, pauza după pierdere, tranzacțiile deschise odată, „Ieși la prețul de intrare”.</li>
+<li><strong>Intrarea la traversare:</strong> botul se uită la preț la fiecare 5 secunde. Când prețul ajunge la nivelul K al lumânării în curs, intră atunci, fără să aștepte închiderea. Nivelurile vin din intrarea semnalului, ca pe grafic: K, sau deschiderea lumânării când aceasta s-a deschis deja peste K (cazul obișnuit când prețul trece de VWAP înaintea EMA). Dacă botul nu a citit încă lumânarea în curs, folosește închiderea de dinainte, unde se deschide lumânarea (cel mult un tick diferență). O traversare la închidere (VWAP-ul a coborât în lumânare), sau una pe care botul nu a văzut-o la timp, intră la închidere, cu toleranța de acum: prețul e cel mult cu 10% din drumul spre TP mai rău decât intrarea semnalului. Același prag și la traversare: dacă la privirea botului prețul a trecut deja de K cu mai mult de atât (o mișcare foarte rapidă), botul nu intră, iar jurnalul spune de ce, o dată.</li>
+<li><strong>Nivelurile</strong> (alegerea botului): „Mișcarea măsurată” (implicit, a strategiei), cu SL-ul și TP-ul semnalului trimise amândouă la broker (sunt fixe); sau „Risc / câștig”, procentele tale de la intrare (ca acum).</li>
+<li><strong>Ieșirile:</strong> SL, TP, „fără avans” și „închiderea înapoi sub VWAP” (cum sunt bifate în indicator), sfârșitul sesiunii (cu un minut înainte, ca acum), „Ieși la prețul de intrare”.</li>
+<li>Scoase: „Ieșire după bandă” și „Doar în direcția zilei” (strategia veche). Un bot VWAP salvat cu ele se citește fără ele, iar nivelurile „VWAP” devin „Mișcarea măsurată”.</li>
+<li>Jurnalul spune: intrarea la traversare (nivelul K, minimul zilei, unitatea, R:R 1:3), un setup refuzat (EMA plată, în afara ferestrelor) și motivul nou de ieșire „fără avans”.</li>
+<li>AI-ul (confirmarea) primește regula nouă și nivelurile ei, nu benzile.</li>
+<li>Scorul pieței rămâne cu panta VWAP (nu ține de regula de intrare).</li>
+</ul>
+
+<h3>§9 Întrebări pentru dimineață</h3>
+<ol>
+<li>Captura din video: zonele sunt ca uneltele de poziție din TradingView. Le potrivesc după captură.</li>
+<li>„EMA plată”: e bine N = 3 lumânări cu cel mult 0,01% pe lumânare, socotit după întoarcerea EMA?</li>
+<li>„Fără avans”: e bine 15 minute și „cel puțin un risc peste intrare”? Sau 10 minute?</li>
+<li>„Hold above VWAP”: vrei ieșirea la o închidere sub VWAP pornită? Acum e oprită, pentru că SL-ul din video e sub VWAP.</li>
+<li>Minimul zilei: doar sesiunea normală (de la 09:30), cum am făcut, sau și pre-market-ul?</li>
+<li>SHORT: „flat to rising VWAP” e o condiție (iar la LONG „flat to falling”)? Acum nu e.</li>
+<li>Crypto: ferestrele New York se aplică și monedelor, cum am făcut?</li>
+<li>Cardul VWAP din Azi: păstrez benzile sau arăt TP / SL ale ultimului semnal?</li>
+<li>Textele din zone („Target … (2,18%)”, „R:R 1:3”, „Stop …”) apar doar când încap în zonă, deci de obicei pe graficul mărit. E bine așa, sau le vrei mereu, chiar dacă ies din zonă?</li>
+<li>Pe telefon, tabelul TP / SL acoperă eticheta TAKE PROFIT a semnalului activ. Tabelul și eticheta existau dinainte, dar acum se vede mai des, pentru că zonele stau lângă preț. Mut tabelul sus pe telefon?</li>
+</ol>
+
+
+<h2 id="fd-vwap235">FD-VWAP235 — [DE] VWAP după răspunsuri: ziua 23/5, fără ferestre, panta VWAP, 10 minute, zonele din captură (5 dec 2026)</h2>
+<p>Răspunsurile utilizatorului la întrebările din <a href="#fd-vwapema">FD-VWAPEMA §9</a>, în ordine:</p>
+<ol>
+<li>„scuze, am uitat să îți las captura. uite aici.” Captura: RKLB pe 2m, EMA 9 albastră, VWAP roz. Zona câștigului e verde, de la intrare (120,00) la TP (124,50), iar zona riscului e roșie, de la intrare la SL (118,50). Ambele merg de la lumânarea intrării la lumânarea ieșirii. Zonele n-au text și nu există linia minimului zilei.</li>
+<li>„da.”</li>
+<li>„da, 10 minute.”</li>
+<li>„nu, e normal să coboare o lumânare sau 2-3 sub vwap și să revină, important e să ieșim la stop loss care este într-adevăr sub vwap dar poate fi mai jos decât au atins lumânările vwapul.”</li>
+<li>„urmează să se dea drumul la trading 23/5 începând cu 6 decembrie 2026. nu mai există pre și post. o pauză de o oră pe zi. în rest este non stop. ignorăm conceptul de pre market și post market.”</li>
+<li>„da.”</li>
+<li>„nu, nu există conceptul de fereastră așa cum am explicat mai sus, elimini ferestrele. videoul e mai vechi și nu se știa de decizia recentă care deschide tradingul 23/5.”</li>
+<li>8 și 9: „nu înțeleg.” 10: „ce tabel?”</li>
+</ol>
+
+<h3>§1 Ziua 23/5 la acțiuni</h3>
+<p>Nasdaq și NYSE Arca tranzacționează 23/5 de duminică, 6 dec. 2026, de la 21:00 New York. Săptămâna merge de duminică seara până vineri la 20:00, cu o pauză în fiecare seară între 20:00 și 21:00. Tranzacțiile din noapte (21:00–24:00) au data zilei următoare.</p>
+<ul>
+<li><strong>Ziua strategiei:</strong> de la 20:00 New York, seara de dinainte, până la 20:00 (prima tranzacție la 21:00, după pauză). La noi, de la 03:00 la 03:00, cu prima tranzacție la 04:00. Pre-market-ul și after-hours-ul nu mai sunt separate: VWAP-ul pornește de la prima lumânare a zilei, minimul zilei e cel mai mic din toată ziua, iar semnalele vin oricând în ea.</li>
+<li><strong>Zilele de dinainte de 6 dec.:</strong> nicio sursă nu are noaptea, așa că prima lumânare a zilei rămâne cea de la 04:00 și VWAP-ul lor nu se schimbă. Se schimbă doar două lucruri: semnalele pot veni și în pre-market și after-hours, iar minimul zilei include pre-market-ul.</li>
+<li><strong>Sfârșitul zilei:</strong> 20:00, cu EXIT pe ultima lumânare (19:59). Botul închide pozițiile VWAP la 19:59 New York (02:59 la noi) și nu mai intră până la 21:00. O poziție din ziua de dinainte se închide la primul preț al zilei noi.</li>
+<li><strong>Închiderile devreme</strong> (24 dec., ziua de după Thanksgiving, 3 iulie): bursele n-au publicat programul 23/5 pentru ele. Ziua se termină tot la 13:00: botul iese la 12:59 și nu mai sunt semnale până la 21:00. Când apare programul, îl potrivesc.</li>
+<li><strong>Zilele botului pe acțiuni</strong> (FIX-BOTWEEKDAYS): sunt zilele 23/5, de duminică 21:00 până vineri 20:00 New York. Înainte erau de luni 00:00 până vineri 24:00. Duminică seara botul poate intra, vineri după 20:00 nu.</li>
+<li><strong>Volumul de după închiderea sesiunii normale</strong> (FIX-CNBCVOLUME): volumele CNBC de atunci nu sunt ale tranzacțiilor, așa că nu intră în VWAP. Între 16:00 și 20:00 VWAP-ul stă pe loc, dar prețurile contează (EMA, minimul zilei).</li>
+<li><strong>Azi:</strong> lumânările acțiunilor sunt ultimele două zile 23/5 întregi, construite ca pe grafic și în bot (fiecare parte a zilei de la începutul ei).</li>
+<li><strong>Datele noaptea:</strong> starea pieței de la Nasdaq are doar „deschis”, „pre-market”, „after-hours” și „închis”, deci noaptea spune „închis”. Cu „închis”, lumânările și prețurile CNBC se recitesc o dată la 15 minute. În nopțile 23/5 (21:00–04:00, de duminică seara până vineri dimineața) se recitesc acum ca ziua, la 30 de secunde, iar botul le vede la timp.</li>
+<li><strong>Crypto:</strong> neschimbat; ziua pornește la 00:00 UTC.</li>
+</ul>
+<p>Ce nu se poate verifica azi sunt datele de noapte. Prima noapte 23/5 e duminică la 21:00 New York (luni la 04:00, la noi). Dacă CNBC (lumânările), prețul live și starea pieței de la Nasdaq arată noaptea, graficul, Azi și boții o folosesc fără altă schimbare. Dacă nu, noaptea lipsește din date și ziua începe tot la 04:00. Se verifică luni dimineață.</p>
+
+<h3>§2 Fără ferestre</h3>
+<p>„Morning Window” și „Midday Window” dispar. Semnalele vin oricând în zi, și la acțiuni, și la crypto. Setările salvate cu ferestre se citesc fără ele, iar jurnalul botului nu mai spune „în afara ferestrelor”.</p>
+
+<h3>§3 Panta VWAP</h3>
+<p>Video-ul spune: „Fast line crossing down through a flat to rising VWAP, you're short.” Utilizatorul confirmă că e o condiție. LONG-ul e oglinda: EMA 9 traversează în sus un VWAP plat sau în coborâre.</p>
+<ul>
+<li><strong>Unde se măsoară:</strong> pe lumânările închise de dinaintea lumânării traversării. Se compară VWAP-ul ultimei lumânări închise cu cel de acum N lumânări (N = 3, „VWAP Slope Bars”), în aceeași zi. La începutul zilei, comparația pornește de la prima ei lumânare.</li>
+<li><strong>Ce înseamnă „plat”:</strong> aceeași definiție ca la EMA (răspunsul 2). VWAP-ul s-a mișcat în medie cu cel mult X% din preț pe lumânare (X = 0,01%, „Flat VWAP Max Move %”). Mai mult în sus înseamnă că urcă, mai mult în jos că coboară.</li>
+<li><strong>Când se refuză:</strong> LONG-ul nu intră când VWAP-ul urcă, iar SHORT-ul nu intră când VWAP-ul coboară. O traversare refuzată nu e semnal. Dacă EMA 9 a închis dincolo de VWAP, setup-ul s-a consumat, ca la EMA plată. Jurnalul spune motivul o dată: „VWAP-ul urca înainte de traversare (LONG-ul cere un VWAP plat sau în coborâre): fără intrare.”</li>
+<li><strong>Bifa:</strong> „No Entry Against VWAP Slope” e pornită implicit. Cu panta împotrivă, botul nu pregătește nivelul traversării.</li>
+<li><strong>Aceeași decizie peste tot:</strong> panta e cunoscută la deschiderea lumânării (vine din lumânările închise), deci graficul, Azi și botul decid la fel.</li>
+</ul>
+
+<h3>§4 „Fără avans” la 10 minute</h3>
+<p>„Minutes Without Progress” are acum implicit 10, nu 15. Regula rămâne aceeași: la prima închidere de după 10 minute de la intrare, dacă prețul nu a mers cu cel puțin un risc în direcția tranzacției, EXIT. Nu există setări salvate cu 15, pentru că FD-VWAPEMA nu e publicat.</p>
+
+<h3>§5 Ieșirea la VWAP rămâne oprită</h3>
+<p>Răspunsul 4: e normal să fie câteva lumânări sub VWAP. Ieșirea e la stop loss, care poate fi mai jos. Nimic de schimbat.</p>
+
+<h3>§6 Zonele, ca în captură</h3>
+<p>Zonele erau deja ca în captură: verde de la intrare la TP, roșu de la intrare la SL, de la lumânarea intrării la ieșire, în culorile uneltelor de poziție din TradingView.</p>
+<p>Se schimbă doar valorile implicite: textele din zone („Show Zone Text”) și mișcarea măsurată („Measured Move”, linia LOW OF DAY / HIGH OF DAY) sunt oprite. Se pot porni din setări.</p>
+<p>Triunghiurile, etichetele TAKE PROFIT / STOP LOSS / EXIT, liniile și tabelul rămân ca acum, cum cerea FD-VWAPEMA: „exact la fel cum avem acum”.</p>
+
+<h3>§7 Întrebările 8, 9 și 10</h3>
+<ul>
+<li>9 nu mai e o întrebare: captura arată zonele fără text, deci textele sunt oprite implicit (§6).</li>
+<li>8 (cardul din Azi) și 10 (tabelul de pe telefon) se pun din nou, cu capturi, în <a href="PROGRESS.html">PROGRESS</a>.</li>
+</ul>
+
+
+<h2 id="fd-vwapcard">FD-VWAPCARD — [DE] VWAP: cardul din Azi cu nivelurile semnalului, fără tabelul TP / SL (5 dec 2026)</h2>
+<p>Răspunsurile utilizatorului la întrebările din <a href="PROGRESS.html">PROGRESS</a> (FD-VWAP235): „1. da. 2. scoate tabelul complet. 3. da”.</p>
+
+<h3>§1 Cardul VWAP din Azi</h3>
+<p>Benzile nu mai fac parte din strategie, așa că cele trei rânduri ale cardului (site) arată acum nivelurile ultimului semnal:</p>
+<ul>
+<li><strong>Intrare</strong>, în culoarea textului;</li>
+<li><strong>Take profit</strong>, verde;</li>
+<li><strong>Stop loss</strong>, roșu.</li>
+</ul>
+<p>Primul rând rămâne ca înainte: ultimul semnal („LONG 14:32, activ”) și, în dreapta, distanța de la VWAP în σ. Fără semnal, rândurile rămân, cu „—” gri, ca să nu se schimbe înălțimea cardului. Nivelurile sunt ale ultimului semnal, oricare i-ar fi starea (activ, TP atins, stop loss atins, ieșit). Starea se vede pe primul rând.</p>
+<p>În iOS, cardul are două rânduri, ca la Slingshot: „Intrare … σ …”, apoi „TP … SL …”. Până la deploy, serverul publicat nu trimite TP și SL, iar aplicația arată „—” în locul lor.</p>
+
+<h3>§2 Fără tabelul TP / SL</h3>
+<p>[DE] VWAP nu mai are tabelul din colțul din dreapta jos, pe niciun ecran (site, telefon, iPad), iar bifa „Show TP/SL Table” dispare din setările lui. Setările salvate cu ea se citesc fără ea. Liniile TP / SL, etichetele lor de preț și etichetele TAKE PROFIT / STOP LOSS / EXIT de pe grafic rămân.</p>
+<p>Și Slingshot pierde tabelul („da, îl scoți și pentru Slingshot”): bifa „Show TP/SL Table” (FD-SSTABLE) dispare, iar setările salvate cu ea se citesc fără ea. Graficul nu mai are deloc tabel TP / SL. Liniile și etichetele Slingshot rămân.</p>
+
+<h3>§3 Închiderile devreme</h3>
+<p>Confirmat („3. da”): în zilele cu închidere devreme, ziua 23/5 se termină la 13:00 New York, iar noaptea reîncepe la 21:00, până când bursele publică programul (<a href="#fd-vwap235">FD-VWAP235 §1</a>).</p>
+
+<h2 id="fd-indtemplates">FD-INDTEMPLATES — Șabloane pentru setările indicatorilor și „Aplică pe toate graficele” (5 dec 2026)</h2>
+<p>Cererea (5 dec. 2026): „Toate indicatoarele trebuie să aibă posibilitatea de a-și salva template-uri. Vreau să fie exact ca în TradingView, un dropdown undeva la bază, acolo unde sunt butoanele de salvare, care să mă lase să salvez setările curente ca un template și pot să fac mai multe template-uri și să revin la ele, doar să-mi selectez template-ul din dropdown și să se aplice setările. Pe lângă treaba asta, mai vreau încă un buton care să zică așa: Apply to all charts. Și când apăs pe butonul ăla, setările respective se aplică în toate chart-urile unde există acel indicator, ca să pot să fac schimbarea într-un singur chart și apoi să aplic la toate, ca să nu trebuiască să fac manual peste tot.”</p>
+<p><strong>Întrebările și răspunsurile</strong> (5 dec. 2026: „1. la salveaza. 2. b. 3. nici nu stiu de ce mai intrebi. am spus ca toate au aplica. ce parte nu ai inteles? 4. daca e de 2 ori normal ca ambele. cum decizi tu care din ele? 5. a. 6. nu e nevoie”):</p>
+<ol>
+<li>un șablon ales doar completează formularul; se aplică la „Salvează”;</li>
+<li>în șablon intră și ochiul (ascuns sau nu) și înălțimea panoului, pe lângă Intrări și Stil;</li>
+<li>„Aplică pe toate graficele” e la toți indicatorii, inclusiv Slingshot, LMA și [DE] VWAP;</li>
+<li>același indicator de două ori pe un grafic: se schimbă ambele copii (toate copiile, pe orice grafic, inclusiv pe acesta);</li>
+<li>„toate graficele”: ambele aranjări (ecran lat / iPad, telefon / iPhone), inclusiv graficele ascunse de o aranjare mai mică;</li>
+<li>iOS: fără design pe canvas; se face direct în aplicație, în designul ei nativ.</li>
+</ol>
+
+<h3>Ce face TradingView</h3>
+<ul>
+<li>Setările unui indicator au, în stânga jos, meniul „Defaults” („Reset settings”, „Save as default”). Șabloanele cu nume ale TradingView sunt ale desenelor („Template ▾”: „Save Drawing Template As…”, „Apply Default Drawing Template”, apoi lista, cu × la fiecare) și ale seturilor întregi de indicatori (butonul „Indicator templates” din bara de sus). Același nume salvat a doua oară înlocuiește șablonul, după o întrebare.</li>
+<li>Cererea e meniul de șabloane al desenelor, pus în setările fiecărui indicator. TradingView nu are „Apply to all charts” în setările unui indicator.</li>
+</ul>
+
+<h3>§1 Meniul „Șablon”</h3>
+<ul>
+<li>În setările oricărui indicator (cei 118 standard, Slingshot, LMA, [DE] VWAP), jos, în bara fixă cu butoanele (se vede și când formularul e lung), pe rândul de deasupra lui „Salvează”: butonul „Șablon ˅”, butonul „Aplică pe toate graficele” (§5) și „Valorile implicite”. „Șablon ˅” deschide un meniu, în sus:
+<ul>
+<li>„Salvează ca șablon…”;</li>
+<li>o linie despărțitoare;</li>
+<li>șabloanele acelui indicator, în ordine alfabetică, fiecare cu × în dreapta (șterge);</li>
+<li>fără șabloane: „Niciun șablon salvat.”, gri.</li>
+</ul></li>
+<li>Șabloanele sunt ale fiecărui indicator: cele salvate la RSI apar doar la RSI, la orice copie a lui și pe orice grafic.</li>
+<li>Șabloanele sunt ale contului: aceleași pe orice browser, pe iPhone și iPad; celălalt cont nu le vede.</li>
+<li>„Valorile implicite” rămâne butonul de acum (completează formularul cu valorile TradingView, fără să salveze).</li>
+</ul>
+
+<h3>§2 Salvează ca șablon</h3>
+<ul>
+<li>Deschide o fereastră mică „Salvează șablonul”, cu câmpul „Nume” și butoanele „Salvează” și „Renunță”. Numele are 1–50 de caractere; spațiile de la capete nu contează.</li>
+<li>Se salvează formularul așa cum e acum, chiar dacă nu a fost încă salvat pe grafic: Intrările, Stilul, ochiul și înălțimea panoului copiei (răspunsul 2). La Slingshot, LMA și [DE] VWAP: setările lor, ochiul lor pe graficul acesta și, la LMA, înălțimea panoului ei. Graficul nu se schimbă.</li>
+<li>Valorile se verifică întâi, ca la „Salvează”. Una greșită (o lungime 0, un câmp gol, Slingshot fără nicio direcție) oprește salvarea, iar mesajul apare în formular.</li>
+<li>Un nume care există deja la acel indicator (fără deosebire între litere mari și mici): „Există deja șablonul „X”. Îl înlocuiești?”, cu „Înlocuiește” și „Renunță”, ca în TradingView. Șablonul înlocuit își păstrează locul și ia numele scris acum.</li>
+<li>Cel mult 20 de șabloane pentru un indicator. Al 21-lea: „Ai deja 20 de șabloane pentru acest indicator: șterge unul ca să salvezi altul.” Înlocuirea unuia dintre cele 20 merge.</li>
+<li>După salvare: „Șablonul „X” a fost salvat.”</li>
+</ul>
+
+<h3>§3 Alegerea unui șablon</h3>
+<ul>
+<li>Un clic pe nume doar completează formularul cu valorile șablonului (răspunsul 1). Graficul și setările salvate nu se schimbă. Deasupra butoanelor scrie, gri: „Șablonul „X” e în formular: apasă Salvează ca să-l aplici.” Indiciul rămâne și după salvarea sau ștergerea altui șablon (sub el apare mesajul verde al acelei operații), până la „Salvează” sau „Aplică pe toate graficele”.</li>
+<li>„Salvează” aplică pe copia aceasta, pe graficul acesta: Intrările, Stilul (liniile, liniile orizontale cu nivelurile lor, umplerile), ochiul și înălțimea panoului din șablon (răspunsul 2). Locul panoului (ordinea) rămâne al copiei.</li>
+<li>Fără „Salvează” (formularul închis, alt șablon ales, „Valorile implicite”), șablonul nu se aplică. „Valorile implicite” uită și ochiul și înălțimea șablonului.</li>
+<li>Valorile se verifică la „Salvează”, ca până acum. Un șablon care nu mai trece (de exemplu salvat înainte ca indicatorul să-și schimbe limitele) arată mesajul problemei, ca valorile să poată fi corectate și salvate.</li>
+<li>Modificările nesalvate din formular se pierd la alegerea unui șablon, ca în TradingView.</li>
+<li>La Slingshot, LMA și [DE] VWAP, „Salvează” schimbă setările lor comune (graficele, cardurile din Azi, alertele și boții care le folosesc, ca până acum) și, pe graficul acesta, ochiul lor și înălțimea panoului LMA din șablon. Setările și ochiul se salvează împreună: ori amândouă, ori niciunul.</li>
+</ul>
+
+<h3>§4 Ștergerea unui șablon</h3>
+<ul>
+<li>× de lângă nume întreabă: „Ștergi șablonul „X”?”, cu „Șterge” și „Renunță”. După ștergere: „Șablonul „X” a fost șters.” Ștergerea nu schimbă niciun grafic: valorile aplicate rămân.</li>
+</ul>
+
+<h3>§5 Aplică pe toate graficele</h3>
+<ul>
+<li>La toți indicatorii, inclusiv Slingshot, LMA și [DE] VWAP (răspunsul 3). Esc închide întâi meniul, apoi setările.</li>
+<li>Verifică valorile din formular ca „Salvează”, apoi le pune pe fiecare grafic care are acel indicator, într-o singură salvare:
+<ul>
+<li>indicatorii standard: Intrările, Stilul, ochiul și înălțimea panoului (răspunsul 2), pe toate copiile, inclusiv celelalte copii de pe graficul acesta (răspunsul 4); ordinea panourilor rămâne a fiecărui grafic;</li>
+<li>Slingshot, LMA, [DE] VWAP: setările lor (comune oricum) și, pe fiecare grafic care îl are, ochiul și, la LMA, înălțimea panoului.</li>
+</ul></li>
+<li>„Toate graficele” înseamnă toate graficele contului (răspunsul 5):
+<ul>
+<li>ale aranjării ecranelor late (și iPad-ul) și ale aranjării de telefon (site sub 768 px, iPhone);</li>
+<li>inclusiv cele ascunse de o aranjare mai mică (FIX-LAYOUTKEEP), care revin cu valorile noi.</li>
+</ul></li>
+<li>Graficele fără acel indicator nu-l primesc.</li>
+<li>Mesajul de după, verde, deasupra butoanelor (se vede și pe un formular lung): „Aplicat pe N grafice.” (graficele, cu acesta, nu copiile). Dacă niciun alt grafic nu-l are: „Niciun alt grafic nu are acest indicator; setările au fost salvate pe acesta.”</li>
+<li>Fără întrebare de confirmare: butonul spune ce face, iar valorile vechi ale celorlalte grafice nu se mai pot recupera decât cu un șablon.</li>
+<li>Un șablon ales și neaplicat încă (§3) e aplicat de „Aplică pe toate graficele” la fel, cu ochiul și înălțimea lui.</li>
+</ul>
+
+<h3>§6 Cazuri limită</h3>
+<ul>
+<li>Un grafic deschis peste o pagină (un semnal, o știre, pe site și în aplicație) are indicatorii graficului activ, dar nu și graficele aranjărilor. Acolo „Aplică pe toate graficele” nu apare la niciun indicator; șabloanele și „Salvează” lucrează ca până acum.</li>
+<li>Același cont deschis pe alt dispozitiv, cu ecranul Grafice deschis: aranjarea lui s-a citit la deschidere. Dacă salvează ceva în aranjare înainte de o reîncărcare, scrie peste valorile aplicate pe graficele acelei aranjări, ca la orice altă schimbare făcută în același timp pe două dispozitive (FD-CHARTOWN §6).</li>
+<li>Mărimea setărilor: un șablon are cât setările unei copii a indicatorului (de obicei sub 1 KB). O salvare trimite doar lista acelui indicator, deci cele 20 de șabloane ale lui. Limita unei salvări (256 KB) nu se atinge cu valori obișnuite. O salvare refuzată arată mesajul serverului.</li>
+<li>Un indicator scos din aplicație într-o versiune viitoare: șabloanele lui nu se mai citesc, iar restul rămân. Un șablon care nu se mai poate citi se pierde singur, fără să le ia pe celelalte.</li>
+<li>Două ferestre cu setările aceluiași indicator (două taburi): fiecare salvare pornește de la lista cea mai nouă din pagina ei; ultima salvată rămâne.</li>
+<li>O salvare eșuată (rețeaua, serverul) nu schimbă nimic: nici graficele, nici lista de șabloane; mesajul erorii apare în formular, iar șablonul ales rămâne în formular.</li>
+</ul>
+
+<h3>§7 Aplicația iOS (iPhone și iPad)</h3>
+<ul>
+<li>Aceleași funcții, în designul aplicației (răspunsul 6, fără canvas). În foaia de setări a indicatorului, în bara de sus, două butoane rotunde separate: „Șabloane” (iconița rectangle.stack) și „Valorile implicite”.</li>
+<li>„Șabloane” deschide un ecran al foii (înapoi cu săgeata), cu + în dreapta sus („Salvează ca șablon”). Sub titlu: „Atinge un șablon ca să-l pui în formular; se aplică la „Salvează”.” Șabloanele sunt carduri cu iconița lor, în ordine alfabetică. Fără șabloane: „Niciun șablon salvat”, cu butonul „Salvează ca șablon”.</li>
+<li>O atingere pe șablon îl pune în formular și revine la el (§3).</li>
+<li>Ștergerea: glisare spre stânga pe card, „Șterge” (iOS 27); pe iOS 26, apăsare lungă, „Șterge” (ca celelalte carduri ale aplicației). Apoi alerta „Ștergi șablonul?” („„X” nu mai apare în listă.”), cu „Anulează” și „Șterge”.</li>
+<li>„Salvează ca șablon”: alerta „Salvează șablonul” („Setările din formular, sub un nume.”), cu câmpul „Nume” (cel mult 50 de caractere), „Anulează” și „Salvează”. Un nume existent: alerta „Înlocuiești șablonul?” („Există deja șablonul „X”.”), cu „Anulează” și „Înlocuiește”. O problemă (formular greșit, lista plină): o alertă cu mesajul ei.</li>
+<li>Jos, în bara fixă a foii: indiciul gri al șablonului din formular sau mesajul verde de după (șablon salvat sau șters, „Aplicat pe N grafice.”), apoi „Aplică pe toate graficele” (iconița square.grid.2x2) și „Salvează”: pe iPad unul lângă altul, pe iPhone unul sub altul. Rândurile formularului care trec pe sub bară se estompează, ca textul să rămână lizibil.</li>
+<li>„Aplică pe toate graficele” pe iOS: graficele ambelor aranjări ale contului, ca pe site (§5). Pe un grafic deschis peste o pagină butonul lipsește, ca pe site (§6).</li>
+</ul>
+
+<h2 id="fix-found5dec">FIX-FOUND5DEC — trei probleme găsite la FD-INDTEMPLATES (5 dec 2026)</h2>
+<p>Raportate cu propuneri după FD-INDTEMPLATES. Utilizatorul: „1. Da. 2. Da. 3. Da.”</p>
+<h3>§1 FIX-LWCPOINTS — „Value is null” în grafice (site)</h3>
+<ul>
+<li><strong>Acum:</strong> în consola browserului apărea „Error: Value is null”, de mai multe ori, când LMA reapărea pe un grafic odată cu setările ei (un șablon LMA cu ochiul deschis, apoi „Salvează” sau „Aplică pe toate graficele”).</li>
+<li><strong>Cauza:</strong> o eroare a bibliotecii de grafice (lightweight-charts 5.2.1).
+<ul>
+<li>Panourile de sub preț se refac: indicatorii lor se scot, iar lumânările rămân singura serie cu date.</li>
+<li>Lumânările primesc aceleași date încă o dată. Biblioteca își refăcea atunci punctele de timp, dar păstra lista lor veche.</li>
+<li>Indicatorii se puneau pe punctele noi. La următoarea încărcare a lumânărilor, curățarea vedea punctele vechi goale și le ștergea pe toate.</li>
+<li>Cu axa timpului goală, punctul live al RSI primea poziția 0, după poziția 1498: lista ieșea nesortată, iar desenarea căuta un punct care nu se mai găsea.</li>
+</ul></li>
+<li><strong>După:</strong> biblioteca trece la 5.3.0 (10 nov. 2026), care repară exact acest caz (#2158: „Chart going empty … after setData() was called twice with identical times on the only series, then a second series was added”). Nicio schimbare în codul Sentiq.</li>
+<li><strong>Ce mai aduce 5.3.0:</strong>
+<ul>
+<li>la un instrument cu 0 zecimale, prețurile de pe scală se rotunjesc în loc să se taie (12,6 arată 13, ca în TradingView);</li>
+<li>repară sărirea axei timpului când vin bare noi în timpul unei trageri și derulările animate oprite cu un cadru prea devreme;</li>
+<li>alte schimbări (șiruri de dată, linii curbe, formatul procentual, actualizări istorice) nu ating Sentiq: graficele folosesc secunde UTC, linii simple sau în trepte și formatul „price”.</li>
+</ul></li>
+<li>Aplicația iOS nu folosește biblioteca (graficul ei e nativ).</li>
+</ul>
+<h3>§2 Butoanele legendei pe iPad în portret — fără schimbare</h3>
+<ul>
+<li>Raportat greșit: în simulator am atins „setări” direct, fără să derulez. Rândul se derulează deja orizontal în capsulă (FIX-LEGENDROOM, 4 dec.): o glisare arată „setări” și „scoate”, iar înainte al patrulea buton se vede pe jumătate la margine. Verificat pe iPad (7DC53031).</li>
+</ul>
+<h3>§3 FIX-SAVEDNOTE — „Setările au fost salvate.” la vedere (site și iOS)</h3>
+<ul>
+<li><strong>Acum:</strong> în setările unui indicator, „Setările au fost salvate.” stătea la capătul formularului. Pe un formular lung (LMA, Slingshot, [DE] VWAP, unii indicatori standard) nu se vedea după „Salvează”.</li>
+<li><strong>După:</strong> mesajul stă în bara fixă de jos, deasupra butoanelor, acolo unde apar „Aplicat pe N grafice.” și mesajele șabloanelor (FD-INDTEMPLATES). Pe iOS, rândurile care trec pe sub bară se estompează.</li>
+<li><strong>Neschimbat:</strong> mesajele de eroare și de valoare greșită rămân la capătul formularului.</li>
+</ul>
+
+<h2 id="fd-layoutprofiles">FD-LAYOUTPROFILES — Profiluri de aranjare; un tab nou pornește cu un singur grafic (5 dec 2026)</h2>
+<p>Cererea (5 dec. 2026): „Acum vreau să faci profile/configurații de layout uri. Când selectez un layout de grafic vreau să îl pot salva și să revin la el. Iar implicit când deschid un now tab în browser sau un grafic în aplicație să înceapă cu layout-ul de un singur simbol. Dacă vreau mai multe aleg eu câte sau îmi încarc un profil/configurație de layout.”</p>
+<p><strong>Întrebările și răspunsurile</strong> (5 dec. 2026: „1. A. 2. A. 3. A 4. A. 5. A.”):</p>
+<ol>
+<li>un profil ține tot: aranjarea și, la fiecare grafic, simbolul, intervalul și indicatorii; desenele sunt ale simbolului, deci revin singure;</li>
+<li>profilul se schimbă doar la „Salvează”; „Salvează ca…” face unul nou;</li>
+<li>o singură listă de profiluri; pe telefon, cele cu peste 4 grafice apar gri și nu se pot încărca;</li>
+<li>site: la reîncărcarea aceluiași tab (F5) rămâne ce era în tab; doar un tab nou începe cu un singur grafic;</li>
+<li>iOS: un singur grafic la fiecare pornire a aplicației; trecerea pe alt ecran și înapoi la Grafice păstrează aranjarea.</li>
+</ol>
+
+<h3>Ce face TradingView</h3>
+<ul>
+<li>O „aranjare” (layout) are un nume și ține grila, simbolurile, intervalele, indicatorii, desenele și sincronizarea. Meniul ei, din dreapta sus: „Save layout”, „Rename…”, „Make a copy…”, „Create new layout…”, „Load layout…” (o listă), plus salvarea automată.</li>
+<li>Un tab nou deschide ultima aranjare folosită. Aici, la cerere, un tab nou pornește cu un singur grafic, iar profilurile se salvează doar la „Salvează” (răspunsul 2).</li>
+</ul>
+
+<h3>§1 Pornirea cu un singur grafic</h3>
+<ul>
+<li><strong>Site:</strong>
+<ul>
+<li>un tab nou (deschis gol, dintr-un link, dintr-un semn de carte sau duplicat) arată Grafice cu un singur grafic;</li>
+<li>reîncărcarea tabului (F5), drumul prin alte pagini ale site-ului și înapoi, Înapoi / Înainte din browser păstrează aranjarea tabului;</li>
+<li>fiecare tab are aranjarea lui: două taburi pot arăta aranjări diferite, iar o schimbare într-unul nu o schimbă pe a celuilalt (în afară de „Aplică pe toate graficele”, §6);</li>
+<li>pe același tab, lățimea de telefon (sub 768 px) și cea lată au fiecare aranjarea lor (ca acum); prima dată într-o lățime: un singur grafic.</li>
+</ul></li>
+<li><strong>iOS:</strong> la pornirea aplicației, Grafice are un singur grafic, pe iPhone și pe iPad. Până la închiderea aplicației, aranjarea rămâne când treci pe alt ecran și te întorci (și în „Mai mult”, dacă Grafice e acolo). Pe iPad, în Split View, lățimea îngustă și cea lată au fiecare aranjarea lor, ca acum. Un grafic deschis peste o pagină rămâne cum e (un singur grafic).</li>
+<li><strong>Graficul unic:</strong>
+<ul>
+<li>simbolul din adresă (un link) sau, fără el, ultimul simbol deschis;</li>
+<li>intervalul și indicatorii ultimului grafic activ (cei comuni, ca până acum).</li>
+</ul></li>
+<li><strong>Mai multe grafice:</strong> alegi aranjarea din meniu, ca acum, sau încarci un profil (§4). Graficele folosite ultima dată rămân ținute minte (FIX-LAYOUTKEEP): o aranjare mai mare le aduce înapoi, după graficul unic, în ordinea lor; locurile niciodată folosite copiază graficul activ.</li>
+</ul>
+
+<h3>§2 Meniul</h3>
+<ul>
+<li>Butonul de aranjare din bara de sus deschide meniul de acum, cu o secțiune nouă, „Profiluri”, între aranjări și „Sincronizare în aranjare”:
+<ul>
+<li>sus, profilul încărcat: „Profil: Scalp”, cu „modificat” lângă el când graficele nu mai sunt ca în profil; fără profil: „Niciun profil încărcat”;</li>
+<li>butoanele „Salvează” (doar cu un profil încărcat și modificat; altfel gri) și „Salvează ca…”;</li>
+<li>profilurile, în ordine alfabetică: aranjarea desenată mic, numele, numărul de grafice; cel încărcat, în auriu; în dreapta fiecăruia, „Redenumește” (creionul) și „Șterge” (×);</li>
+<li>fără profiluri: „Niciun profil salvat.”, gri.</li>
+</ul></li>
+<li>Meniul se derulează întreg când nu încape pe ecran.</li>
+<li><strong>Găsit pe drum, corectat:</strong> pe telefon, meniul ieșea din ecran în stânga (începea la −74 px, la 390 px lățime), deci începutul rândurilor nu se vedea. Acum stă mereu în ecran, la cel puțin 8 px de margini. Corectura era necesară ca secțiunea „Profiluri” să se poată folosi pe telefon.</li>
+<li>Profilurile sunt ale contului: aceleași pe orice browser, pe iPhone și pe iPad. Lista se citește din nou la fiecare deschidere a meniului, deci arată și ce s-a salvat în alt tab sau pe alt dispozitiv.</li>
+</ul>
+
+<h3>§3 Salvează ca… / Salvează</h3>
+<ul>
+<li><strong>„Salvează ca…”</strong> deschide fereastra „Salvează profilul”, cu „Nume” (1–50 de caractere; spațiile de la capete nu contează), „Salvează” și „Renunță”.
+<ul>
+<li>Un nume care există deja (fără deosebire între litere mari și mici): „Există deja profilul „X”. Îl înlocuiești?”, cu „Înlocuiește” și „Renunță”. Profilul înlocuit ia graficele de acum și numele scris acum.</li>
+<li>Cel mult 20 de profiluri. Al 21-lea: „Ai deja 20 de profiluri: șterge unul ca să salvezi altul.” Înlocuirea unuia merge.</li>
+<li>După salvare, profilul devine cel încărcat, nemodificat.</li>
+</ul></li>
+<li><strong>Ce intră în profil:</strong>
+<ul>
+<li>aranjarea (câte grafice și cum sunt așezate) și care grafic e activ;</li>
+<li>la fiecare grafic arătat: simbolul, intervalul, indicatorii lui (standard și Slingshot, LMA, [DE] VWAP, cu setările, ochiul și înălțimea panourilor) și „Pozițiile mele”.</li>
+</ul></li>
+<li><strong>Ce nu intră:</strong>
+<ul>
+<li>graficele ascunse de o aranjare mai mică;</li>
+<li>desenele (sunt ale simbolului: revin singure cu el);</li>
+<li>sincronizarea (rămâne o setare comună, ca acum);</li>
+<li>zoom-ul și derularea fiecărui grafic.</li>
+</ul></li>
+<li><strong>„Salvează”</strong> pune graficele de acum în profilul încărcat, fără întrebare, sub același nume.</li>
+<li><strong>Modificat</strong> înseamnă că aranjarea sau, la un grafic arătat, simbolul, intervalul ori indicatorii diferă de profil. Doar alegerea altui grafic activ nu face profilul modificat.</li>
+</ul>
+
+<h3>§4 Încarcă</h3>
+<ul>
+<li>Un clic pe un profil îl încarcă:
+<ul>
+<li>ecranul ia aranjarea și graficele lui, cu graficul activ salvat;</li>
+<li>adresa arată simbolul graficului activ;</li>
+<li>meniul se închide.</li>
+</ul></li>
+<li>Când profilul încărcat are schimbări nesalvate, întâi: „Schimbările din profilul „X” nu sunt salvate. Încarci „Y” fără ele?”, cu „Încarcă” și „Renunță”. Fără profil încărcat (o aranjare făcută de mână), se încarcă fără întrebare.</li>
+<li>Clic pe profilul încărcat:
+<ul>
+<li>modificat: „Revii la profilul „X” așa cum e salvat? Schimbările de acum se pierd.”, cu „Revino” și „Renunță”;</li>
+<li>nemodificat: meniul doar se închide.</li>
+</ul></li>
+<li>Graficele ținute minte ale tabului, de după cele ale profilului, rămân după ele (FIX-LAYOUTKEEP): o aranjare mai mare le aduce înapoi.</li>
+<li>Cu „Simbol” sau „Interval” sincronizate, profilul se încarcă tot cu simbolurile și intervalele lui; sincronizarea lucrează de la următoarea schimbare, ca acum.</li>
+<li><strong>Pe telefon</strong> (site sub 768 px, iPhone): profilurile cu peste 4 grafice apar gri, nu se pot apăsa și au sub nume „N grafice: doar pe ecrane late”. Se pot totuși redenumi și șterge.</li>
+<li>Un profil pe care această versiune nu-l mai poate citi (salvat de una mai nouă) apare gri, cu „Nu se poate încărca”, și se poate șterge.</li>
+</ul>
+
+<h3>§5 Redenumește și șterge</h3>
+<ul>
+<li><strong>Redenumește:</strong> fereastra „Redenumește profilul”, cu numele de acum completat.
+<ul>
+<li>Numele altui profil: „Există deja profilul „X”.” (fără înlocuire: s-ar pierde celălalt).</li>
+<li>Graficele profilului nu se schimbă.</li>
+</ul></li>
+<li><strong>Șterge:</strong> „Ștergi profilul „X”?”, cu „Șterge” și „Renunță”. Profilul încărcat, șters, lasă graficele pe ecran, fără profil încărcat.</li>
+<li><strong>Același profil schimbat în altă parte:</strong>
+<ul>
+<li>șters în alt tab sau pe alt dispozitiv: aici nu mai e profil încărcat;</li>
+<li>salvat sau redenumit în altă parte: aici se compară cu ce e salvat acum.</li>
+</ul></li>
+</ul>
+
+<h3>§6 Schimbările și „Aplică pe toate graficele”</h3>
+<ul>
+<li>Orice schimbare (aranjarea, un simbol, un interval, un indicator) rămâne în tab și nu atinge profilul până la „Salvează” (răspunsul 2).</li>
+<li>„Aplică pe toate graficele” (FD-INDTEMPLATES §5) lucrează, ca acum, pe graficele din tab (și cele ascunse) și pe aranjarea ținută minte a celeilalte lățimi. În plus, lucrează și pe graficele celorlalte taburi deschise. Profilurile salvate nu se schimbă; profilul încărcat apare apoi „modificat”, iar „Salvează” îl actualizează.</li>
+</ul>
+
+<h3>§7 iOS</h3>
+<ul>
+<li>Foaia „Aranjarea graficelor” primește aceleași funcții: profilul încărcat și starea lui, „Salvează”, „Salvează ca…”, lista (încarcă, redenumește, șterge) și aceleași reguli (§3–§6).</li>
+<li>Designul a fost aprobat pe canvas pe 5 dec. 2026 („Da.”), în „Sentiq iOS — design v3”, rândul „Profiluri de aranjare (FD-LAYOUTPROFILES)”:
+<ul>
+<li>secțiunea „Profiluri” stă între aranjări și „Sincronizare în aranjare”, ca pe site;</li>
+<li><strong>iPhone:</strong> sus, un card cu aranjarea de pe ecran, numele profilului încărcat (auriu) și „N grafice · modificat” sau „· salvat”; fără profil: „Niciun profil încărcat” și „Salvează aranjarea de acum ca profil”. În dreapta lui, două butoane rotunde de sticlă: „Salvează” (gri și inactiv fără profil încărcat și modificat) și „Salvează ca…”;</li>
+<li><strong>iPhone, lista:</strong> câte un card pe profil, cu aranjarea desenată mic, numele și numărul de grafice; cel încărcat, evidențiat. În dreapta, creionul (Redenumește). Cele cu peste 4 grafice sunt gri, cu „N grafice · doar pe iPad”;</li>
+<li><strong>iPad:</strong> numele profilului și starea stau pe rândul secțiunii, cu cele două butoane la capăt (fără card pe toată lățimea). Profilurile sunt plăci într-o grilă de 3, cu aranjarea sus, numele și numărul de grafice jos și creionul în colț. Cea încărcată are chenar auriu;</li>
+<li>o atingere pe profil îl încarcă, după aceleași întrebări ca pe site (§4); după încărcare, foaia se închide și arată graficele;</li>
+<li><strong>Șterge:</strong> glisare spre stânga pe profil (iOS 27), apoi întrebarea „Ștergi profilul „X”?”. Apăsarea lungă arată „Încarcă”, „Redenumește”, „Șterge” (și pe iOS 26, unde nu există glisare în afara listelor);</li>
+<li>ferestrele sunt alertele clasice din centru, cu textele de pe site (butonul de renunțare e „Anulează”, ca în celelalte alerte ale aplicației). „Salvează ca…” are câmpul „Numele profilului”. „Redenumește”, la numele altui profil, se redeschide cu „Există deja profilul „X”.” sub titlu și cu numele scris păstrat.</li>
+</ul></li>
+<li>La ieșirea din cont, aranjarea ținută în memorie se șterge: alt cont pornește tot cu un singur grafic.</li>
+</ul>
+
+<h3>Neschimbat</h3>
+<ul>
+<li>Aranjările (46), sincronizarea, graficul deschis peste o pagină, desenele, șabloanele indicatorilor.</li>
+<li>La prima deschidere după actualizare nu există profiluri. Graficele de acum rămân ținute minte: o aranjare mai mare le aduce înapoi.</li>
+</ul>
+<h2 id="fix-tplfocus">FIX-TPLFOCUS — câmpul de nume al unei ferestre își pierdea focusul în Safari (5 dec 2026)</h2>
+<p>Raportat (5 dec. 2026): „dau click pe campul de denumire a sablonului si isi pierde instant focusul. nu pot salva un sablon”.</p>
+<ul>
+<li><strong>Acum:</strong> în Safari (macOS și iPhone), la ~1,4 secunde după clicul în „Nume” din „Salvează șablonul”, focusul trecea pe butonul „Închide” al ferestrei. Ce scriai nu mai ajungea în câmp, deci șablonul nu se putea salva. În Chrome nu se întâmpla.</li>
+<li><strong>Cauza:</strong> fereastra își punea focusul pe primul ei buton de fiecare dată când pagina din spate se redesena. Funcția de închidere primită era nouă la fiecare redesenare și repornea logica de focus. În Safari, panoul de setări se redesenează chiar după clicul în câmp.</li>
+<li><strong>Corectat:</strong> fereastra își așază focusul o singură dată, când se deschide. Corectura e în componenta comună a ferestrelor (<code>Modal</code>), deci acoperă toate ferestrele site-ului care primesc o funcție de închidere nouă la fiecare redesenare, nu doar „Salvează șablonul” (de exemplu, numele unui profil de aranjare).</li>
+<li><strong>Neschimbat:</strong> restul comportamentului ferestrelor: Tab rămâne în fereastră, Esc închide, iar la închidere focusul revine de unde a venit. Aplicația iOS folosește alertele ei native și nu era afectată.</li>
+</ul>
 </body></html>

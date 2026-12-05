@@ -27,11 +27,17 @@ describe('FIX-CARDROWS: the TP / SL rows of an Azi card', () => {
 });
 
 describe('FD-VWAPSIG: a VWAP card', () => {
-  it('always the three levels, the band above in green, VWAP plain, the band below in red', () => {
-    expect(vwapLevels({ upper: 3, vwap: 2, lower: 1 })).toEqual([
-      { key: 'upper', label: 'Banda de sus', value: 3, tone: 'bull' },
-      { key: 'vwap', label: 'VWAP', value: 2, tone: 'neutral' },
-      { key: 'lower', label: 'Banda de jos', value: 1, tone: 'bear' },
+  it('FD-VWAPCARD: always the three levels of the last signal, the entry plain, the take profit green, the stop loss red', () => {
+    expect(vwapLevels({ entry: 100, tp: 106, sl: 98 })).toEqual([
+      { key: 'entry', label: 'Intrare', value: 100, tone: 'neutral' },
+      { key: 'tp', label: 'Take profit', value: 106, tone: 'bull' },
+      { key: 'sl', label: 'Stop loss', value: 98, tone: 'bear' },
+    ]);
+    // Without a signal the rows stay (the card keeps its height), empty.
+    expect(vwapLevels(null).map((l) => [l.label, l.value])).toEqual([
+      ['Intrare', null],
+      ['Take profit', null],
+      ['Stop loss', null],
     ]);
   });
 

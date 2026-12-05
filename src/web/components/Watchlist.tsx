@@ -12,6 +12,7 @@ import type { StockSearchHit, SymbolInfo, WatchItem, WatchView } from '../../sha
 import { plainSymbol, searchIndices } from '../../shared/indices.ts';
 import { api, errorMessage, qs } from '../api.ts';
 import { useScrollLock } from '../scroll-lock.ts';
+import { usePopover } from '../popover.ts';
 import { useVisibleArea } from '../visible-area.ts';
 import { chartPathOf, indexChartPath, stockChartPath } from '../chart/paths.ts';
 import { WATCHLIST_DEFAULT } from '../chart/watchlist-prefs.ts';
@@ -343,27 +344,6 @@ export function usePriceRows(items: WatchItem[]): (w: WatchItem) => Row {
     const q = quotes.data?.get(w.coin);
     return { last: q?.last ?? null, change: q?.change ?? null, pct: q?.changePct ?? null, precision: q?.last != null && q.last < 1 ? 4 : 2, error: q?.error ? `Prețul nu s-a putut încărca: ${q.error}` : null };
   };
-}
-
-/** Closes a popover on a press outside `box` and on Esc (the key is the popover's: nothing behind takes it). */
-function usePopover(open: boolean, close: () => void, box: React.RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    if (!open) return;
-    const off = (e: PointerEvent) => {
-      if (!box.current?.contains(e.target as Node)) close();
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      e.preventDefault();
-      close();
-    };
-    document.addEventListener('pointerdown', off, true);
-    window.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('pointerdown', off, true);
-      window.removeEventListener('keydown', esc);
-    };
-  }, [open, close, box]);
 }
 
 /** FD-TVLAYOUT §4: the list's name as a button with ˅; its popover lists the lists, then „Gestionează listele”. */

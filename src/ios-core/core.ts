@@ -3,7 +3,8 @@
 // `{ ok: true, value }` or `{ ok: false, error }`: a failure in the site's code never throws into the app.
 import { computeChart, type ComputeRequest } from './chart.ts';
 import { catalog } from './catalog.ts';
-import { formCall } from './forms.ts';
+import { applyEverywhere, formCall } from './forms.ts';
+import { profilesCall } from './profiles.ts';
 import { studiesCall } from './studies.ts';
 import { tradeEndsCall } from './trade-ends.ts';
 import { tradesCall } from './trades.ts';
@@ -15,6 +16,8 @@ const HANDLERS: Record<string, Handler> = {
   catalog: () => catalog(),
   compute: (req: ComputeRequest) => computeChart(req),
   form: (args: Parameters<typeof formCall>[0]) => formCall(args),
+  applyAll: (args: Parameters<typeof applyEverywhere>[0]) => applyEverywhere(args),
+  profiles: (args: Parameters<typeof profilesCall>[0]) => profilesCall(args),
   studies: (args: Parameters<typeof studiesCall>[0]) => studiesCall(args),
   trades: (args: Parameters<typeof tradesCall>[0]) => tradesCall(args),
   tradeEnds: (args: Parameters<typeof tradeEndsCall>[0]) => tradeEndsCall(args),

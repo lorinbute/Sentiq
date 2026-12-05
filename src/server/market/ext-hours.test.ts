@@ -3,7 +3,7 @@ import type { Candle } from '../../shared/indicator/slingshot.ts';
 import { zonedTimeToUtc } from '../../shared/time.ts';
 import { setFetchImpl } from '../net/http.ts';
 import { parseCnbcBars, parseCnbcQuotes, type CnbcClient, type CnbcQuote } from './cnbc.ts';
-import { aggregateSession, candleEnd, candleStart, cnbcCandles, earlyCloseDay, extCandles, nyClock, sessionsByRules, sessionsOf, withCnbcVolume, withExtended, withLivePrice } from './ext-hours.ts';
+import { candleEnd, candleStart, cnbcCandles, earlyCloseDay, extCandles, in235Night, nyClock, sessionsByRules, sessionsOf, withCnbcVolume, withExtended, withLivePrice } from './ext-hours.ts';
 import { MarketError } from './market.ts';
 import { readQuote, type QuoteDeps } from './quote.ts';
 import { cnbcStockQuote, StockData, type MarketStatus, type NasdaqClient } from './stocks.ts';
@@ -474,16 +474,6 @@ describe('FD-VWAPSIG: a share’s sessions from CNBC’s 1-minute bars', () => {
     expect(earlyCloseDay('2028-07-03')).toBe(true);
     expect(earlyCloseDay('2026-12-02')).toBe(false);
   });
-
-  it('1-minute bars put together from 09:30: the first candle at the open, volumes added, the last cut by the data', () => {
-    const open = Date.UTC(2026, 11, 2, 14, 30); // 09:30 New York
-    const bars = Array.from({ length: 12 }, (_, i) => ({ t: open + i * 60_000, o: 10 + i, h: 11 + i, l: 9 + i, c: 10.5 + i, v: 100 }));
-    const five = aggregateSession(bars, 5);
-    expect(five.map((c) => c.t)).toEqual([open, open + 5 * 60_000, open + 10 * 60_000]);
-    expect(five[0]).toEqual({ t: open, o: 10, h: 15, l: 9, c: 14.5, v: 500 });
-    expect(five[2]).toMatchObject({ o: 20, c: 21.5, v: 200 });
-    expect(aggregateSession(bars, 1)).toEqual(bars);
-  });
 });
 
 describe('FIX-VWAPFRESH: the VWAP signals\' bars, past CNBC\'s cache', () => {
@@ -508,6 +498,15 @@ describe('FIX-VWAPFRESH: the VWAP signals\' bars, past CNBC\'s cache', () => {
     now += 20 * 60_000;
     await s.sessionBars('ANT', '1m');
     expect(asked.at(-1)).toBe(false);
+    // FD-VWAP235: closed by Nasdaq's state, but a 23/5 night (Monday 7 Dec, 22:00 New York): past the cache.
+    now = Date.parse('2026-12-08T03:00:00Z');
+    await s.sessionBars('ANT', '1m');
+    expect(asked.at(-1)).toBe(true);
+  });
+
+  it('FD-VWAP235: the 23/5 nights, 21:00 – 04:00 New York from Sunday’s to Friday’s morning', () => {
+    const ny = (d: number, h: number, m = 0) => Date.UTC(2026, 11, d, h + 5, m);
+    expect([ny(6, 20, 59), ny(6, 21), ny(7, 3, 59), ny(7, 4), ny(7, 20, 30), ny(10, 23), ny(11, 3), ny(11, 21), ny(12, 2)].map(in235Night)).toEqual([false, true, true, false, false, true, true, false, false]);
   });
 });
 
@@ -526,7 +525,7 @@ describe('FD-VWAPSIG: StockData.sessionBars', () => {
     return out;
   }
 
-  it('the last two days, the pre-market (FD-VWAPPRE) and the session, with their volume; an early close (today from the market’s state, a past one by the rules) cut at 13:00', async () => {
+  it('FD-VWAP235: the last two 23/5 days whole, as the chart’s candles: the after-hours without volume (13:00 on an early close, by the rules for a past day), the pre-market with it', async () => {
     const asked: string[] = [];
     const bars = extendedDays(['2026-11-25', '2026-11-27', '2026-11-30']);
     const cnbc = { bars: async (sym: string, interval: string) => (asked.push(`${sym}:${interval}`), bars) } as unknown as CnbcClient;
@@ -536,17 +535,16 @@ describe('FD-VWAPSIG: StockData.sessionBars', () => {
     expect(asked).toEqual(['BRK.B:1M']);
     const days = [...new Set(r.candles.map((c) => nyClock(c.t).day))];
     expect(days).toEqual(['2026-11-27', '2026-11-30']);
-    // Friday after Thanksgiving: 04:00–13:00 (540 bars): the pre-market's with its volume, no after-hours.
+    // Friday after Thanksgiving: 04:00–20:00, all of it; its after-hours from the early close (13:00) without volume.
     const fri = r.candles.filter((c) => nyClock(c.t).day === '2026-11-27');
-    expect(fri.length).toBe(540);
+    expect(fri.length).toBe(16 * 60);
     expect(nyClock(fri[0]!.t).min).toBe(4 * 60);
-    expect(r.candles.every((c) => c.v === (nyClock(c.t).min < 9 * 60 + 30 ? 1e6 : 1))).toBe(true);
-    expect(r.candles.some((c) => nyClock(c.t).min >= 13 * 60 && nyClock(c.t).day === '2026-11-27')).toBe(false);
-    // A pre-market candle ends by the open at the latest.
-    expect(nyClock(r.preEnd(Date.parse('2026-11-30T14:00:00Z'))).min).toBe(9 * 60 + 30);
-    expect(r.preEnd(Date.parse('2026-11-30T15:00:00Z'))).toBe(Number.POSITIVE_INFINITY);
-    expect(nyClock(r.close(Date.parse('2026-11-27T15:00:00Z'))).min).toBe(13 * 60);
-    expect(nyClock(r.close(Date.parse('2026-11-30T15:00:00Z'))).min).toBe(16 * 60);
+    const volumeOf = (c: Candle) => {
+      const { day, min } = nyClock(c.t);
+      if (min < 9 * 60 + 30) return 1e6;
+      return min < (day === '2026-11-27' ? 13 * 60 : 16 * 60) ? 1 : 0;
+    };
+    expect(r.candles.every((c) => c.v === volumeOf(c))).toBe(true);
     // Kept under a minute for everyone: no new read.
     now += 30_000;
     await s.sessionBars('BRK-B', '5m');
@@ -556,9 +554,24 @@ describe('FD-VWAPSIG: StockData.sessionBars', () => {
     expect(asked).toEqual(['BRK.B:1M', 'BRK.B:1M']);
     expect(nyClock(five.candles[0]!.t).min).toBe(4 * 60);
     expect(five.candles[0]!.v).toBe(5e6);
-    // The session's first 5-minute candle at the open.
+    // The session's first 5-minute candle at the open; a candle cut by its part's end (the chart's `candleEnd`).
     const open = five.candles.find((c) => nyClock(c.t).min >= 9 * 60 + 30)!;
     expect(nyClock(open.t).min).toBe(9 * 60 + 30);
     expect(open.v).toBe(5);
+    expect(nyClock(five.end(Date.parse('2026-11-30T14:25:00Z'))).min).toBe(9 * 60 + 30);
+    expect(nyClock(five.end(Date.parse('2026-11-27T17:55:00Z'))).min).toBe(13 * 60);
+    expect(five.end(Date.parse('2026-11-30T15:00:00Z'))).toBe(Date.parse('2026-11-30T15:05:00Z'));
+  });
+
+  it('FD-VWAP235: the night (from 21:00 New York) is the next day’s, with its volume: Sunday’s night opens Monday', async () => {
+    const night = (fromUtc: string) => Array.from({ length: 60 }, (_, m) => ({ t: Date.parse(fromUtc) + m * 60_000, o: 10, h: 10.1, l: 9.9, c: 10, v: 7 }));
+    const bars = [...extendedDays(['2026-12-04']), ...night('2026-12-07T02:00:00Z'), ...extendedDays(['2026-12-07']), ...night('2026-12-08T02:00:00Z')].sort((a, b) => a.t - b.t);
+    const cnbc = { bars: async () => bars } as unknown as CnbcClient;
+    const s = new StockData({ key: async () => null, nasdaq: fakeNasdaq('open').n, cnbc, now: () => Date.parse('2026-12-08T03:00:00Z') }); // Monday 22:00 New York
+    const r = await s.sessionBars('BRK-B', '1m');
+    // Monday's day (Sunday 21:00 on) and Tuesday's (Monday 21:00 on); Friday's dropped.
+    expect(r.candles.length).toBe(60 + 16 * 60 + 60);
+    expect(r.candles[0]).toMatchObject({ t: Date.parse('2026-12-07T02:00:00Z'), v: 7 });
+    expect(r.candles.at(-1)).toMatchObject({ t: Date.parse('2026-12-08T02:59:00Z'), v: 7 });
   });
 });

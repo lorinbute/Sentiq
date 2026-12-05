@@ -1,6 +1,11 @@
-// FD-VWAPIND (2 Dec 2026): the inputs of "[DE] VWAP", the premium indicator of the VWAP strategy (FD-VWAPSIG): the
-// session's VWAP and its bands, the LONG / SHORT signals, their TAKE PROFIT / STOP LOSS / EXIT labels, the levels with
-// their labels and the TP/SL table, built as Slingshot's (FD-STYLEUNIFY: every element its colour, width, style, size).
+// FD-VWAPIND (2 Dec 2026): the inputs of "[DE] VWAP", the premium indicator of the VWAP strategy: the session's VWAP and
+// its bands, the LONG / SHORT signals, their TAKE PROFIT / STOP LOSS / EXIT labels, the levels with their labels and the
+// TP/SL table, built as Slingshot's (FD-STYLEUNIFY: every element its colour, width, style, size). FD-VWAPEMA (5 Dec
+// 2026): the strategy is the 9 EMA crossing VWAP after the turn off the day's low (its rules, its filters, its exits),
+// with the 9 EMA, the risk / reward zones and the measured move drawn; the bands are drawn only. FD-VWAP235 (5 Dec 2026,
+// the user's answers): no time windows (23/5 trading), VWAP's slope a filter, „no progress” after 10 minutes, the zones
+// as the video's (no text, no measured move by default). FD-VWAPCARD (5 Dec 2026, the user: „scoate tabelul complet”): no
+// TP/SL table (a setting saved with `showTable` is read without it).
 import { z } from 'zod';
 import { PINE_BLUE, PINE_LINE_STYLES, PINE_RED, SIGNAL_SIZE_NAMES, type PineLineStyle } from './params.ts';
 
@@ -10,15 +15,11 @@ export const VWAP_IND_SHORT_TITLE = '[DE] VWAP';
 
 /**
  * A label's states (the keys of their colour / size: `${side}${state}Color`, `${side}${state}Size`): a signal forming on
- * the candle not yet closed, a signal (active, or ended), a signal that hit its stop loss, and the labels of its end:
- * TAKE PROFIT, STOP LOSS, EXIT (back across VWAP, two candles the other way after the band, the session's end).
+ * the candle not yet closed (a cross at its close), a signal (active, or ended), a signal that hit its stop loss, and the
+ * labels of its end: TAKE PROFIT, STOP LOSS, EXIT (no progress, back across VWAP, the session's end).
  */
 export const VWAP_IND_STATES = ['Forming', '', 'Failed', 'Tp', 'Sl', 'Exit'] as const;
 export type VwapIndState = (typeof VWAP_IND_STATES)[number];
-
-/** The levels: the strategy's bands (stop loss at the opposite band, take profit at the band its way) or percents. */
-export const VWAP_LEVEL_MODES = ['VWAP Bands', 'Percent'] as const;
-export type VwapLevelMode = (typeof VWAP_LEVEL_MODES)[number];
 
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/);
 const size = z.enum(SIGNAL_SIZE_NAMES).default('Small');
@@ -30,13 +31,37 @@ const TV_BLUE = '#2962FF';
 const TV_GREEN = '#4CAF50';
 const EXIT_GREY = '#B2B5BE';
 const LONG = '#00FFAA';
+/** TradingView's orange (#FF9800): the 9 EMA apart from VWAP's blue. */
+const EMA_ORANGE = '#FF9800';
 
 const vwapIndObject = z.object({
-  // Signals: at least one side stays on (as Slingshot's)
+  // Signals: each side may be off (FIX-VWAPSIDES)
   showLong: z.boolean().default(true),
   showShort: z.boolean().default(true),
-  /** FD-VWAPBOT „Doar în direcția zilei”: a LONG only above yesterday's close, a SHORT only below it. */
-  dayTrend: z.boolean().default(false),
+  // FD-VWAPEMA, the strategy: the EMA's length (the video's 9), the flat EMA, VWAP's slope, the exits. FD-VWAP235: no time
+  // windows (the user: „elimini ferestrele”; a setting saved with them is read without them).
+  emaLength: z.number().int().min(2).max(200).default(9),
+  /** „If after the turn, but before I get my entry, that 9 EMA goes completely flat, I don't take it.” */
+  flatFilter: z.boolean().default(true),
+  /** Flat: this many candles in a row … */
+  flatBars: z.number().int().min(1).max(50).default(3),
+  /** … each with the EMA moved at most this percent of the price from the candle before. */
+  flatPct: z.number().min(0.0001).max(5).default(0.01),
+  /**
+   * FD-VWAP235, the video: „Fast line crossing down through a flat to rising VWAP, you're short” (the user: a condition;
+   * a LONG's mirror: a flat to falling VWAP). VWAP against the side (a LONG's rising) on the closed candles before the
+   * cross: no entry.
+   */
+  vwapSlopeFilter: z.boolean().default(true),
+  /** VWAP's slope over this many candles … */
+  vwapSlopeBars: z.number().int().min(1).max(50).default(3),
+  /** … flat while it moved on average at most this percent of the price a candle. */
+  vwapSlopePct: z.number().min(0.0001).max(5).default(0.01),
+  // FIX-NOSTALL: no „Exit Without Progress” (`stallExit`, `stallMin`): the video's „hangs around that cross for like 10
+  // to 15 minutes … lack of commitment” is the trader's trust in a setup, not an exit (the user: „nicăieri nu spune
+  // treaba asta”). A setting saved with them is read without them.
+  /** „Once price crosses back above VWAP, I want it to hold above”: a close back across VWAP ends it (off: the stop is below VWAP). */
+  vwapExit: z.boolean().default(false),
   longFormingColor: hex.default(LONG),
   longFormingSize: size,
   longColor: hex.default(LONG),
@@ -61,7 +86,7 @@ const vwapIndObject = z.object({
   shortSlSize: size,
   shortExitColor: hex.default(EXIT_GREY),
   shortExitSize: size,
-  // VWAP: the day's (stocks from the pre-market, 04:00 New York, FD-VWAPPRE; coins from 00:00 UTC), on hlc3; the bands at ± this many σ
+  // VWAP: the day's (stocks' 23/5 day from 20:00 New York the evening before, FD-VWAP235; coins from 00:00 UTC), on hlc3; the bands at ± this many σ
   bandMult: z.number().min(0.1).max(10).default(1),
   vwapColor: hex.default(TV_BLUE),
   vwapWidth: width(1),
@@ -76,16 +101,15 @@ const vwapIndObject = z.object({
   lowerStyle: lineStyle('Solid'),
   showFill: z.boolean().default(true),
   fillColor: hex.default(`${TV_GREEN}0D`),
-  // Take profit / stop loss (FD-VWAPBOT's options)
-  levels: z.enum(VWAP_LEVEL_MODES).default('VWAP Bands'),
-  slPct: z.number().min(0.1).max(50).default(1),
-  tpPct: z.number().min(0.1).max(500).default(2),
-  /** „Ieșire după bandă”: no take profit; after the price reached the band, out at two candles the other way. */
-  afterBand: z.boolean().default(false),
+  /** FD-VWAPEMA: the 9 EMA, the line whose cross is the signal. */
+  showEma: z.boolean().default(true),
+  emaColor: hex.default(EMA_ORANGE),
+  emaWidth: width(1),
+  emaStyle: lineStyle('Solid'),
+  // Take profit / stop loss
   showLines: z.boolean().default(true),
   /** The TAKE PROFIT / STOP LOSS / EXIT labels on the candles and the levels' price labels (off: LONG / SHORT only). */
   showLabels: z.boolean().default(true),
-  showTable: z.boolean().default(true),
   /** An ended signal's levels and their labels go (its TAKE PROFIT / STOP LOSS / EXIT label stays). */
   hideOnExit: z.boolean().default(true),
   /** Bars the levels of an active signal reach past the last candle. */
@@ -106,6 +130,18 @@ const vwapIndObject = z.object({
   shortSlLineWidth: width(2),
   shortSlLineStyle: lineStyle('Dashed'),
   shortSlLabelSize: size,
+  /** FD-VWAPEMA: each signal's reward (entry → take profit) and risk (entry → stop loss) zones, as TradingView's position tools. */
+  showZones: z.boolean().default(true),
+  rewardColor: hex.default('#08998133'),
+  riskColor: hex.default('#F2364533'),
+  /** FD-VWAP235: off, as the video's zones (the user's screenshot: the zones without text). */
+  showZoneText: z.boolean().default(false),
+  zoneTextSize: size,
+  /** FD-VWAPEMA: the measured move: the day's low (a SHORT: high) the unit counts from, to the entry. FD-VWAP235: off, as the video's. */
+  showMove: z.boolean().default(false),
+  moveColor: hex.default(EXIT_GREY),
+  moveWidth: width(1),
+  moveStyle: lineStyle('Dotted'),
 });
 
 // FIX-VWAPSIDES: Long Signals and Short Signals may both be off (only the VWAP and its bands then). The rule "at least

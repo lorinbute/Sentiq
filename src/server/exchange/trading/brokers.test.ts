@@ -112,7 +112,13 @@ describe('eToro (FD-TRADING)', () => {
     ]);
     const t = new EtoroTrader({ publicKey: 'pub-123', userKey: 'usr-123' }, 'real', async () => undefined);
     const p = await t.normalize(ticket({ amount: 500, amountIn: 'quote', takeProfit: 250 }));
-    expect(p).toMatchObject({ errors: [], value: 500, amount: 2.5, available: 5000 });
+    expect(p).toMatchObject({ errors: [], value: 500, margin: 500, amount: 2.5, available: 5000 });
+    // FIX-ETOROAMOUNT: the sum is what is invested; at 5× the position is 5 times it, the cash measured on the sum.
+    const five = await t.normalize(ticket({ amount: 1500, amountIn: 'quote', leverage: 5, stopLoss: 180 }));
+    expect(five).toMatchObject({ errors: [], value: 7500, margin: 1500, amount: 37.5 });
+    expect(five.warnings.join(' ')).not.toMatch(/Disponibil/);
+    const more = await t.normalize(ticket({ amount: 6000, amountIn: 'quote', leverage: 5, stopLoss: 180 }));
+    expect(more.warnings.join(' ')).toMatch(/Disponibil: 5000 USD; poziția cere 6000/);
     expect(await t.place(p)).toMatchObject({ status: 'filled', orderId: '777' });
     const order = sent.find((s) => s.method === 'POST' && s.url.includes('/execution/orders'))!;
     expect(order.headers['x-request-id']).toBe(KEY);
@@ -687,8 +693,10 @@ describe('FD-ETOROCRYPTO: a coin at eToro', () => {
     expect(await errs({ side: 'sell', amount: 100, amountIn: 'quote', stopLoss: 95_000 })).toMatch(/eToro nu permite short pe BTC pe acest cont/);
     expect(await errs({ leverage: 5, amount: 100, amountIn: 'quote', stopLoss: 80_000 })).toMatch(/BTC long se deschide cu levierul 1×, 2×/);
     expect(await errs({ amount: 5, amountIn: 'quote' })).toMatch(/eToro cere o sumă din buget de cel puțin 10 USD pentru BTC/);
-    // 2×: 40 USD of exposure is 20 from the account, under the 25 of a 2× position.
-    expect(await errs({ leverage: 2, amount: 40, amountIn: 'quote', stopLoss: 80_000 })).toMatch(/cel puțin 25 USD/);
+    // 2×: the sum is eToro's amount, from the account (FIX-ETOROAMOUNT): 20 is under the 25 of a 2× position, 25 is not
+    // (it was measured on half of it: 12,50, refused).
+    expect(await errs({ leverage: 2, amount: 20, amountIn: 'quote', stopLoss: 80_000 })).toMatch(/cel puțin 25 USD/);
+    expect(await errs({ leverage: 2, amount: 25, amountIn: 'quote', stopLoss: 80_000 })).toBe('');
     expect(await errs({ kind: 'mit', triggerPrice: 85_000, amount: 100, amountIn: 'quote' })).toMatch(/nu primește ordine la un preț țintă pe BTC/);
     const cfd = await t.normalize(coin({ leverage: 2, amount: 100, amountIn: 'quote', stopLoss: 80_000 }));
     expect(cfd.errors).toEqual([]);
@@ -706,6 +714,16 @@ describe('FD-ETOROCRYPTO: a coin at eToro', () => {
     expect(p.warnings.join(' ')).toMatch(/eToro primește doar o sumă: se trimit 180 USD/);
     await t.place(p);
     expect(sent.filter((s) => s.url.endsWith('/api/v2/trading/execution/orders')).at(-1)?.body).toMatchObject({ amount: 180, orderCurrency: 'usd' });
+    // FIX-ETOROAMOUNT: at 2×, 0,002 BTC (180 USD of position) is 90 USD invested; 100 USD invested is 0,00222222 BTC.
+    const p2 = await t.normalize(coin({ amount: 0.002, leverage: 2, stopLoss: 80_000 }));
+    expect(p2).toMatchObject({ errors: [], value: 180, margin: 90 });
+    expect(p2.warnings.join(' ')).toMatch(/se trimit 90 USD/);
+    await t.place(p2);
+    expect(sent.filter((s) => s.url.endsWith('/api/v2/trading/execution/orders')).at(-1)?.body).toMatchObject({ amount: 90, leverage: 2 });
+    rules[100000] = { ...both, allowedOrderQuantityType: 'unitsOnly', leverageConfigs: configs };
+    resetEtoroCaches();
+    const u = await t.normalize(coin({ amount: 100, amountIn: 'quote', leverage: 2, stopLoss: 80_000 }));
+    expect(u.warnings.join(' ')).toMatch(/se trimit 0[.,]00222222 monede/);
     // eToro does not answer the rules: 5× passes here (eToro refuses it with its reason), no CFD sentence.
     resetEtoroCaches();
     serve([

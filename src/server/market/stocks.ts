@@ -1,12 +1,13 @@
 // Stock market data (FD-SENTIQ §4, TD-SENTIQ §5): candles from Twelve Data (free key) or Nasdaq (no key),
 // quotes / search / earnings / market status from Nasdaq, and a local budget for Twelve Data's free plan.
 import type { Candle } from '../../shared/indicator/slingshot.ts';
+import { sessionDayOf, SHARE_VWAP_ZONE } from '../../shared/indicator/vwap.ts';
 import { INDEX_TIMEFRAMES, isIndexId } from '../../shared/indices.ts';
 import { tfSeconds, type Timeframe } from '../../shared/time.ts';
 import type { Db } from '../db/database.ts';
 import { HttpError, httpRequest } from '../net/http.ts';
 import { CnbcClient, type CnbcQuote } from './cnbc.ts';
-import { aggregateSession, candleEnd, candleStart, cnbcCandles, EARLY_CLOSE, earlyCloseDay, extBaseInterval, extCandles, nyClock, nyToUtc, POST_END, PRE_START, REG_CLOSE, REG_OPEN, sessionsByRules, sessionsOf, withCnbcVolume, withExtended, withLivePrice } from './ext-hours.ts';
+import { candleEnd, candleStart, cnbcCandles, EARLY_CLOSE, earlyCloseDay, extBaseInterval, extCandles, in235Night, nyClock, POST_END, PRE_START, REG_CLOSE, REG_OPEN, sessionsByRules, sessionsOf, withCnbcVolume, withExtended, withLivePrice } from './ext-hours.ts';
 import { type CboeClient, IndexData, sourceOf } from './indices.ts';
 import { MarketError, type CandlesResult } from './market.ts';
 import { withStreamed, type YahooStream } from './yahoo-stream.ts';
@@ -768,6 +769,11 @@ export const SESSION_BARS_MS = 50_000;
 
 /** Known to be outside the regular session (an unknown state counts as open: the short TTL then applies). */
 const outsideSession = (status: MarketStatus | null): boolean => status !== null && status.state !== 'open';
+/**
+ * FD-VWAP235: nothing new comes from CNBC: the market says closed, and it is not a 23/5 night (Nasdaq's state has no
+ * night: its labels are open, pre-market, after-hours and closed; from 6 Dec 2026 the night trades).
+ */
+const quiet = (status: MarketStatus | null, now: number): boolean => status?.state === 'closed' && !in235Night(now);
 
 /**
  * FIX-SESSIONOPEN: the state by the clock: inside the regular session Nasdaq announced (its open to its close, the same
@@ -1087,7 +1093,7 @@ export class StockData {
     const days = Math.min(120, Math.ceil(((count * 1.5) / perDay) * (7 / 5)) + 4);
     const fromDay = nyClock(now - days * 86_400_000).day;
     const interval = extBaseInterval(tfMs);
-    const closed = status?.state === 'closed';
+    const closed = quiet(status, now);
     const base = closed ? 15 * 60_000 : 30_000;
     // While the market is closed nothing new comes: 15 minutes for all.
     const age = closed ? base : (maxAge ?? (live ? CHART_BAR_MS : base));
@@ -1350,7 +1356,7 @@ export class StockData {
     const kept = this.extBars.get(key);
     const covers = kept !== undefined && kept.fromDay <= fromDay;
     // FD-CNBCBARS: `ttlMs`, the caller's (today's minutes, a chart's or a bot's; the days before, 15 minutes).
-    const ttl = ttlMs ?? (status?.state === 'closed' ? 15 * 60_000 : 30_000);
+    const ttl = ttlMs ?? (quiet(status, now) ? 15 * 60_000 : 30_000);
     if (covers && now - kept.fetchedAt < ttl) return kept.bars;
     const failed = this.extFailed.get(key);
     if (failed !== undefined && now - failed < 60_000) return kept?.bars ?? null;
@@ -1363,7 +1369,7 @@ export class StockData {
         const lastDay = covers && kept.bars.length ? nyClock((kept.bars.at(-1) as Candle).t).day : null;
         const from = lastDay ?? (kept && kept.fromDay < fromDay ? kept.fromDay : fromDay);
         // FD-CNBCBARS: past CNBC's cache while the market trades (by the same address its bars came up to 2.5 minutes late).
-        const read = await this.cnbc.bars(cnbcSymbol(sym), interval, from < today ? from : today, today, true, status?.state !== 'closed');
+        const read = await this.cnbc.bars(cnbcSymbol(sym), interval, from < today ? from : today, today, true, !quiet(status, now));
         const byT = new Map((lastDay ? kept!.bars : []).map((b) => [b.t, b]));
         for (const b of read) byT.set(b.t, b);
         // About 100 days at CNBC; what is older than that is not kept.
@@ -1385,20 +1391,21 @@ export class StockData {
   }
 
   /**
-   * FD-VWAPSIG: a share's candles of its last two days, the pre-market (04:00, FD-VWAPPRE) and the regular session, at `tf`
-   * from each part's start (04:00, 09:30), with their
-   * volume: CNBC's 1-minute bars (no key, no Twelve Data credits), read again after `SESSION_BARS_MS` (everyone's).
-   * The session ends at 16:00, at 13:00 on an early close (today's from the market's state, a past day's by the NYSE's
-   * rules: CNBC's bars go on in the after-hours, with volumes that are not the session's, FIX-CNBCVOLUME). `close(t)`: when
-   * the session of a candle starting at `t` ends (UTC ms).
+   * FD-VWAPSIG: a share's candles of its last two days at `tf`, with their volume: CNBC's 1-minute bars (no key, no Twelve
+   * Data credits), read again after `SESSION_BARS_MS` (everyone's). FD-VWAP235 (the user: „ignorăm conceptul de pre
+   * market și post market”): the exchanges' 23/5 days (from 20:00 New York the evening before; before 6 Dec, from the
+   * pre-market's 04:00), all their bars, put together as the chart's and the bots' (`cnbcCandles`: each part from its
+   * start, an after-hours bar without volume, FIX-CNBCVOLUME; today's session from the market's state, an early close
+   * said so). [DE] VWAP ends a day at its early close. `end(t)`: when a candle starting at `t` ends (UTC ms), as the chart's.
    */
-  async sessionBars(symbol: string, tf: Timeframe, now = this.now()): Promise<{ candles: Candle[]; close: (t: number) => number; preEnd: (t: number) => number }> {
+  async sessionBars(symbol: string, tf: Timeframe, now = this.now()): Promise<{ candles: Candle[]; end: (t: number) => number }> {
     const sym = symbol.toUpperCase();
     if (!STOCK_SYMBOL_RE.test(sym)) throw new MarketError('UNKNOWN_SYMBOL', `Simbol invalid: ${symbol}`);
     const status = await this.confirmedStatus().catch(() => null);
     const today = nyClock(now).day;
-    const todayClose = status && status.closesAt !== null && nyClock(status.closesAt).day === today ? nyClock(status.closesAt).min : null;
-    const closeMin = (day: string) => (day === today && todayClose !== null ? todayClose : earlyCloseDay(day) ? EARLY_CLOSE : REG_CLOSE);
+    const sameDay = (t: number | null) => t !== null && nyClock(t).day === today;
+    const session = { open: status && sameDay(status.opensAt) ? nyClock(status.opensAt as number).min : REG_OPEN, close: status && sameDay(status.closesAt) ? nyClock(status.closesAt as number).min : earlyCloseDay(today) ? EARLY_CLOSE : REG_CLOSE };
+    const sessionOf = sessionsByRules({ day: today, session });
     const kept = this.sessionCache.get(sym);
     let bars: Candle[];
     if (kept && now - kept.at < SESSION_BARS_MS) bars = kept.bars;
@@ -1410,17 +1417,14 @@ export class StockData {
           // FIX-VWAPFRESH (2 Dec 2026, the user: „repară citirea pentru boții vwap”): past CNBC's cache while the market
           // trades (by the same address its bars came 34–159 s late, FD-CNBCBARS); a read from one of its servers a
           // minute behind never takes away the minutes kept.
-          const read = await this.cnbc.bars(cnbcSymbol(sym), '1M', from, today, true, status?.state !== 'closed');
+          const read = await this.cnbc.bars(cnbcSymbol(sym), '1M', from, today, true, !quiet(status, now));
           const byT = new Map((kept?.bars ?? []).map((b) => [b.t, b]));
           for (const b of read) byT.set(b.t, b);
           const merged = [...byT.values()].sort((x, y) => x.t - y.t);
-          // FD-VWAPPRE: the pre-market too (04:00 on, with its volume): VWAP's day starts there.
-          const regular = merged.filter((b) => {
-            const { day, min } = nyClock(b.t);
-            return min >= PRE_START && min < closeMin(day);
-          });
-          const days = [...new Set(regular.map((b) => nyClock(b.t).day))].slice(-2);
-          const out = regular.filter((b) => days.includes(nyClock(b.t).day));
+          // FD-VWAP235: the last two 23/5 days, whole.
+          const dayOf = (t: number) => sessionDayOf(t, SHARE_VWAP_ZONE);
+          const days = [...new Set(merged.map((b) => dayOf(b.t)))].slice(-2);
+          const out = merged.filter((b) => days.includes(dayOf(b.t)));
           this.sessionCache.delete(sym);
           this.sessionCache.set(sym, { bars: out, at: now });
           while (this.sessionCache.size > 300) this.sessionCache.delete(this.sessionCache.keys().next().value as string);
@@ -1437,16 +1441,8 @@ export class StockData {
       }
     }
     if (!bars.length) throw new MarketError('UNKNOWN_SYMBOL', `${sym}: nicio lumânare de la CNBC`);
-    const close = (t: number) => {
-      const { day, dayStart } = nyClock(t);
-      return nyToUtc(dayStart + closeMin(day) * 60_000);
-    };
-    // FD-VWAPPRE: a pre-market candle ends by the open at the latest (the next part starts at 09:30).
-    const preEnd = (t: number) => {
-      const { min, dayStart } = nyClock(t);
-      return min < REG_OPEN ? nyToUtc(dayStart + REG_OPEN * 60_000) : Number.POSITIVE_INFINITY;
-    };
-    return { candles: aggregateSession(bars, Math.round(tfSeconds(tf) / 60)), close, preEnd };
+    const tfMs = tfSeconds(tf) * 1000;
+    return { candles: cnbcCandles(bars, tfMs, sessionOf), end: (t: number) => candleEnd(t, tfMs, sessionOf) };
   }
 
   /** FD-TRADESALL: one unit of a currency in USD from the user's Twelve Data key (a credit, kept 10 minutes); null without one. */
@@ -1499,7 +1495,7 @@ export class StockData {
 
   private async readQuotes(symbols: string[], maxAge: number): Promise<(StockQuote | Error)[]> {
     const now = this.now();
-    const ttl = this.status?.state === 'closed' && now - this.status.fetchedAt < 10 * 60_000 ? 15 * 60_000 : maxAge;
+    const ttl = quiet(this.status, now) && this.status !== null && now - this.status.fetchedAt < 10 * 60_000 ? 15 * 60_000 : maxAge;
     const fresh = (sym: string) => {
       const c = this.quotes.get(sym);
       return c && now - c.fetchedAt < ttl ? c : null;

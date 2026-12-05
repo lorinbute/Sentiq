@@ -184,7 +184,7 @@ function GeneralSection({ s }: { s: SettingsView }) {
           </select>
         </label>
       </div>
-      {s.scanner.strategy === 'vwap' && <p className="mt-2 max-w-[640px] text-[12.5px] text-faint">VWAP: LONG când o lumânare închide peste VWAP după una sub el (SHORT: invers); TP la banda din direcție, ieșire la închiderea înapoi.</p>}
+      {s.scanner.strategy === 'vwap' && <p className="mt-2 max-w-[640px] text-[12.5px] text-faint">VWAP: LONG după minimul zilei (sub VWAP), când EMA 9 traversează în sus un VWAP plat sau în coborâre; SHORT: oglinda, de la maximul zilei, printr-un VWAP plat sau în urcare. TP la o unitate (de la minim la intrare), SL la o treime (1:3).</p>}
       {save.error && <div className="mt-2 text-[13px] text-bear">{errorMessage(save.error)}</div>}
     </Panel>
   );

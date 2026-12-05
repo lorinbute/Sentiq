@@ -85,7 +85,6 @@ import {
 import { DEFAULT_VWAP_IND_PARAMS, VWAP_IND_SHORT_TITLE, VWAP_IND_TITLE, vwapIndParamsSchema, type VwapIndParams } from '../../shared/indicator/vwap-params.ts';
 import { runVwapIndicator } from '../../shared/indicator/vwap-indicator.ts';
 import { SHARE_VWAP_ZONE, UTC_ZONE } from '../../shared/indicator/vwap.ts';
-import { vwapTable } from '../chart/vwap-draw.ts';
 import { countRo, fmtAgo, fmtDateTime, fmtPct, fmtPrice } from '../format.ts';
 import { chartPrecision, chartTimeZone, prevDayCloses } from '../chart/chart-look.ts';
 import { ChartMenu, type ChartMenuItem } from '../components/ChartMenu.tsx';
@@ -113,6 +112,9 @@ import { legendNumbers, styledEntry } from '../indicators/style.ts';
 import { linkStyle } from '../indicators/color-links.ts';
 import { chartOf, useStudies } from '../indicators/useStudies.ts';
 import { fromMemory, memoryOf, rememberStudy } from '../indicators/memory.ts';
+import { templateDeleted, templateSaved, templateWaiting, TEMPLATES_FULL, withoutTemplate, withTemplate, type PremiumChart, type StudyTemplate, type TemplateKey } from '../../shared/indicator-templates.ts';
+import { appliedNote, lookOf, premiumChartOf, premiumChartPrefs } from '../chart/apply-all.ts';
+import { TemplateMenu } from '../components/TemplateMenu.tsx';
 import { ColorPicker } from '../components/ColorPicker.tsx';
 import { InfoTip } from '../components/InfoTip.tsx';
 import { AlertIcon, CoinLogo, OutcomeIcon } from '../components/icons.tsx';
@@ -124,6 +126,8 @@ import { HostSetters, useHostForm, type HostField, type HostForm } from '../host
 import { HLINE_DEFAULT_STYLE, HLINE_MAX, hlineVisibleOn, styleOf, type HLine, type HLineStyle } from '../../shared/hlines.ts';
 import { ALERT_RO, collapseAlerts, EXCHANGE_NAME, MARKET_RO, OUTCOME_RO, reasonRo } from '../chart/signal-text.ts';
 import { PREMIUM_ITEMS } from '../chart/premium.ts';
+import { tabLayouts } from '../chart/tab-layout.ts';
+import { useMediaQuery } from '../media.ts';
 
 export { collapseAlerts } from '../chart/signal-text.ts';
 
@@ -162,6 +166,10 @@ function IndicatorForm<P extends Record<string, unknown>>({
   schema,
   locked,
   intro = TV_INTRO,
+  templates,
+  chart,
+  onSave,
+  onApplyAll,
 }: {
   /** Its name (the drawer's title; the app's sheet, FD-V3-S19). */
   title: string;
@@ -173,15 +181,32 @@ function IndicatorForm<P extends Record<string, unknown>>({
   locked?: (draft: P) => Partial<P> | null;
   /** What it says above its fields (Slingshot's and LMA's: TradingView's names; [DE] VWAP's: its rules). */
   intro?: string;
+  /** FD-INDTEMPLATES: its templates (whole settings, eye, the LMA's pane) and their saving. */
+  templates: TemplatesOf<P>;
+  /** Its eye and (the LMA) pane on this chart, as they are. */
+  chart: PremiumChart;
+  /** „Salvează”: the common settings and, from a template (null: none), its eye and pane on this chart. */
+  onSave: (values: P, chart: PremiumChart | null) => Promise<unknown>;
+  /** FD-INDTEMPLATES §5: the settings saved, its eye and pane on every chart that has it; resolves with their number. */
+  onApplyAll?: (values: P, chart: PremiumChart) => Promise<number>;
 }) {
-  const qc = useQueryClient();
   const [draft, setDraft] = useState<P>(params);
   const [invalid, setInvalid] = useState<string | null>(null);
+  // FD-INDTEMPLATES: what a template did, in place of „Setările au fost salvate.”.
+  const [note, setNote] = useState<string | null>(null);
+  // FD-INDTEMPLATES §3 (the user: „2. b”): a template's eye and pane on this chart, waiting for „Salvează”.
+  const [pending, setPending] = useState<{ template: string; chart: PremiumChart } | null>(null);
   // Reset the form only when the saved values really change (not when the settings are merely re-read).
   const savedKey = JSON.stringify(params);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => setDraft(params), [savedKey]);
-  const save = useMutation({ mutationFn: (values: P) => saveSettingsPatch(qc, { [settingsKey]: values }, { optimistic: false }) });
+  useEffect(() => {
+    setDraft(params);
+    setPending(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedKey]);
+  const save = useMutation({
+    mutationFn: (v: { values: P; all: boolean }): Promise<unknown> => (v.all && onApplyAll ? onApplyAll(v.values, pending?.chart ?? chart) : onSave(v.values, pending?.chart ?? null)),
+    onSuccess: () => setPending(null),
+  });
   const set = (k: keyof P, v: unknown) => setDraft((d) => ({ ...d, [k]: v }));
   const forced = locked?.(draft) ?? null;
   // The (i) shows the Pine tooltip on hover and on a click or a tap (FIX-INFOTIP); the same text stays the control's
@@ -309,7 +334,41 @@ function IndicatorForm<P extends Record<string, unknown>>({
       return;
     }
     setInvalid(null);
-    save.mutate(r.data);
+    setNote(null);
+    save.mutate({ values: r.data, all: false });
+  };
+  /** The form's values checked (their problem shown); null when they cannot be saved. */
+  const checked = (): P | null => {
+    const r = premiumCheck(schema, draft, groups);
+    if (!r.ok) {
+      setInvalid(r.invalid);
+      return null;
+    }
+    setInvalid(null);
+    return r.data;
+  };
+  // FD-INDTEMPLATES §3 (the user: „1. la salvează”): the template in the form, its eye and pane waiting with it;
+  // „Salvează” applies them (the common settings: the charts, Today, the alerts, the bots), with the usual checks.
+  const applyTemplate = (name: string) => {
+    const t = templates.list.find((x) => x.name === name);
+    if (!t) return;
+    setDraft(t.params);
+    setPending({ template: t.name, chart: t.chart });
+    setInvalid(null);
+    save.reset();
+    setNote(null);
+  };
+  // FD-INDTEMPLATES §5: the settings saved, its eye and pane on every chart that has it.
+  const applyAll = () => {
+    const values = checked();
+    if (!values) return;
+    setNote(null);
+    save.mutate({ values, all: true }, { onSuccess: (n) => setNote(appliedNote(n as number)) });
+  };
+  const resetToDefaults = () => {
+    setInvalid(null);
+    setDraft(defaults);
+    setPending(null);
   };
 
   // Sentiq.iOS FD-V3-S19: the same fields, values and setters as the drawer's, described for the app's native sheet.
@@ -331,10 +390,7 @@ function IndicatorForm<P extends Record<string, unknown>>({
     : null;
   useHostForm(embedded, hostForm, host, {
     save: submit,
-    defaults: () => {
-      setInvalid(null);
-      setDraft(defaults);
-    },
+    defaults: resetToDefaults,
   });
 
   return (
@@ -365,25 +421,75 @@ function IndicatorForm<P extends Record<string, unknown>>({
       ))}
       {invalid && <div className="mb-2 text-[13px] text-bear">{invalid}</div>}
       {save.isError && <div className="mb-2 text-[13px] text-bear">{errorMessage(save.error)}</div>}
-      {save.isSuccess && !save.isPending && !invalid && <div className="mb-2 text-[13px] text-bull">Setările au fost salvate.</div>}
-      <div className="sticky bottom-0 z-10 -mx-5 mt-auto flex gap-2 border-t border-line bg-panel px-5 py-4">
-        <button className="btn btn-primary" disabled={save.isPending}>
-          Salvează
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            setInvalid(null);
-            setDraft(defaults);
-          }}
-        >
-          Valorile implicite
-        </button>
+      <div className="sticky bottom-0 z-10 -mx-5 mt-auto flex flex-col gap-2 border-t border-line bg-panel px-5 py-4">
+        {/* FD-INDTEMPLATES: a template waiting for „Salvează”, said right above it in a quiet tone (not a success yet). */}
+        {pending && !save.isPending && !invalid && !save.isSuccess && <p className="text-[13px] text-muted">{templateWaiting(pending.template)}</p>}
+        {/* „Aplicat pe N grafice.”, a template saved or deleted, „Setările au fost salvate.”: in view on a long form too. */}
+        {!save.isPending && !invalid && (note || save.isSuccess) && <p className="text-[13px] text-bull">{note ?? 'Setările au fost salvate.'}</p>}
+        {/* FD-INDTEMPLATES: the templates and „Aplică pe toate graficele” above the save. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <TemplateMenu
+            names={templates.list.map((t) => t.name)}
+            busy={save.isPending}
+            onApply={applyTemplate}
+            beforeSave={() => checked() !== null}
+            onSave={async (name) => {
+              const values = checked();
+              if (!values) throw new Error('Valorile din formular nu sunt valide.');
+              await templates.save({ name, params: values, chart: pending?.chart ?? chart });
+              save.reset();
+              setNote(templateSaved(name));
+            }}
+            onDelete={async (name) => {
+              await templates.remove(name);
+              save.reset();
+              setNote(templateDeleted(name));
+            }}
+          />
+          {onApplyAll && (
+            <button type="button" className="btn" disabled={save.isPending} onClick={applyAll}>
+              Aplică pe toate graficele
+            </button>
+          )}
+        </div>
+        <div className="flex gap-2">
+          <button className="btn btn-primary" disabled={save.isPending}>
+            Salvează
+          </button>
+          <button type="button" className="btn" onClick={resetToDefaults}>
+            Valorile implicite
+          </button>
+        </div>
       </div>
     </form>
   );
 }
+
+/** FD-INDTEMPLATES: one premium indicator's templates as its form uses them. */
+interface TemplatesOf<P> {
+  list: readonly { name: string; params: P; chart: PremiumChart }[];
+  save: (t: { name: string; params: P; chart: PremiumChart }) => Promise<unknown>;
+  remove: (name: string) => Promise<unknown>;
+}
+
+/** FD-INDTEMPLATES: the account's templates, by indicator, and their saving (from the latest list: two quick saves count). */
+interface TemplatesPanel {
+  of: (id: TemplateKey) => readonly { name: string }[];
+  save: (id: TemplateKey, t: { name: string }) => Promise<unknown>;
+  remove: (id: TemplateKey, name: string) => Promise<unknown>;
+}
+
+/** FD-INDTEMPLATES: a premium indicator's part of this chart (its eye, the LMA's pane) and the saves of its form. */
+interface PremiumPanel {
+  chart: (key: PremiumKey) => PremiumChart;
+  /** „Salvează”: the common settings and, from a template (null: none), its part of this chart, in one request. */
+  save: (key: PremiumKey, values: Record<string, unknown>, chart: PremiumChart | null) => Promise<unknown>;
+  /** „Aplică pe toate graficele” (a chart of the Charts screen only). */
+  applyAll?: (key: PremiumKey, values: Record<string, unknown>, chart: PremiumChart) => Promise<number>;
+}
+
+/** The settings key of a premium indicator's common settings. */
+const PREMIUM_SETTINGS_KEY = { slingshot: 'indicator', lma: 'lma', devwap: 'vwapInd' } as const;
 
 /** What the settings panel shows: Slingshot, the LMA, [DE] VWAP, one indicator (by its uid) or one horizontal line (FD-HLINE). */
 type DrawerTarget = 'slingshot' | 'lma' | 'devwap' | `study:${string}` | `hline:${string}`;
@@ -417,6 +523,9 @@ function SettingsDrawer({
   studies,
   runtime,
   onSaveStudy,
+  onApplyAll,
+  templates,
+  premium,
   resultOf,
   hline,
   onClose,
@@ -428,6 +537,10 @@ function SettingsDrawer({
   studies: readonly Study[];
   runtime: StudyRuntime | null;
   onSaveStudy: (next: Study) => Promise<unknown>;
+  /** FD-INDTEMPLATES §5: „Aplică pe toate graficele” (a chart of the Charts screen only). */
+  onApplyAll?: (next: Study) => Promise<number>;
+  templates: TemplatesPanel;
+  premium: PremiumPanel;
   /** An indicator's current result, for the fills its Style tab lists (FD-FILLS). */
   resultOf: (uid: string) => IndicatorResult | null;
   hline: HLinePanel;
@@ -459,6 +572,17 @@ function SettingsDrawer({
   const study = target.startsWith('study:') ? studies.find((x) => x.uid === target.slice(6)) : undefined;
   const meta = study ? studyMeta(study.id) : undefined;
   const isLine = target.startsWith('hline:');
+  // FD-INDTEMPLATES: a premium form's templates, its part of this chart and its saves.
+  const premiumProps = <P,>(id: PremiumKey) => ({
+    templates: {
+      list: templates.of(id) as readonly { name: string; params: P; chart: PremiumChart }[],
+      save: (t: { name: string; params: P; chart: PremiumChart }) => templates.save(id, t),
+      remove: (name: string) => templates.remove(id, name),
+    } satisfies TemplatesOf<P>,
+    chart: premium.chart(id),
+    onSave: (values: P, chart: PremiumChart | null) => premium.save(id, values as Record<string, unknown>, chart),
+    ...(premium.applyAll ? { onApplyAll: (values: P, chart: PremiumChart) => premium.applyAll!(id, values as Record<string, unknown>, chart) } : {}),
+  });
   const title = isLine ? 'Linie orizontală' : target === 'slingshot' ? SLINGSHOT_TITLE : target === 'lma' ? LMA_SHORT_TITLE : target === 'devwap' ? VWAP_IND_TITLE : (meta?.name ?? 'Indicator');
   return (
     // FD-CHARTAUDIT §2: top to bottom of the visible window (100vh is Safari's "large" screen on iOS: the buttons at the
@@ -497,9 +621,28 @@ function SettingsDrawer({
           <p className="px-5 py-4 text-[13.5px] text-faint">Linia nu mai e pe grafic.</p>
         )
       ) : target === 'slingshot' ? (
-        <IndicatorForm key="slingshot" title={title} settingsKey="indicator" params={slingshot} defaults={DEFAULT_SLINGSHOT_PARAMS} groups={SLINGSHOT_GROUPS} schema={slingshotParamsSchema} />
+        <IndicatorForm
+          key="slingshot"
+          title={title}
+          settingsKey="indicator"
+          params={slingshot}
+          defaults={DEFAULT_SLINGSHOT_PARAMS}
+          groups={SLINGSHOT_GROUPS}
+          schema={slingshotParamsSchema}
+          {...premiumProps<SlingshotParams>('slingshot')}
+        />
       ) : target === 'lma' ? (
-        <IndicatorForm key="lma" title={title} settingsKey="lma" params={lma} defaults={DEFAULT_LMA_PARAMS} groups={LMA_GROUPS} schema={lmaParamsSchema} locked={lmaLocked} />
+        <IndicatorForm
+          key="lma"
+          title={title}
+          settingsKey="lma"
+          params={lma}
+          defaults={DEFAULT_LMA_PARAMS}
+          groups={LMA_GROUPS}
+          schema={lmaParamsSchema}
+          locked={lmaLocked}
+          {...premiumProps<LmaParams>('lma')}
+        />
       ) : target === 'devwap' ? (
         <IndicatorForm
           key="devwap"
@@ -510,6 +653,7 @@ function SettingsDrawer({
           groups={VWAP_IND_GROUPS}
           schema={vwapIndParamsSchema}
           intro={VWAP_IND_INTRO}
+          {...premiumProps<VwapIndParams>('devwap')}
         />
       ) : !study || !meta ? (
         <>
@@ -522,7 +666,19 @@ function SettingsDrawer({
           {native && <HostFormNote target={target} title={title} text="Se încarcă indicatorul…" />}
         </div>
       ) : (
-        <StudySettings key={study.uid} name={meta.name} mod={runtime.STUDY_MODULES[study.id]} runtime={runtime} study={study} result={resultOf(study.uid)} onSave={onSaveStudy} />
+        <StudySettings
+          key={study.uid}
+          name={meta.name}
+          mod={runtime.STUDY_MODULES[study.id]}
+          runtime={runtime}
+          study={study}
+          result={resultOf(study.uid)}
+          onSave={onSaveStudy}
+          templates={templates.of(study.id) as readonly StudyTemplate[]}
+          onSaveTemplate={(t) => templates.save(study.id, t)}
+          onDeleteTemplate={(name) => templates.remove(study.id, name)}
+          onApplyAll={onApplyAll}
+        />
       )}
     </aside>
   );
@@ -712,12 +868,16 @@ export default function ChartsPage() {
   const hasPair = Boolean(stock || params.index || (params.base && params.quote));
   // `?.` on charts too: a server started before this version sends no `charts` group (FD-CHARTUX).
   const remembered = settings.data ? (settings.data.charts?.symbol ?? '') : undefined;
-  // "Grafice" without a pair opens the last pair shown (FD-CHARTUX §2), else the first favourite.
+  // "Grafice" without a pair opens the last pair shown (FD-CHARTUX §2), else the first favourite. FD-LAYOUTPROFILES:
+  // this tab's active chart first (the one remembered on the server may be another tab's).
+  const wide = useMediaQuery('(min-width: 768px)');
   useEffect(() => {
     if (hasPair || remembered === undefined || watchlist.isPending) return;
+    const mine = tabLayouts().read(wide ? 'wide' : 'phone')?.layout;
+    const tabKey = mine?.cells[mine.active]?.symbol;
     const first = watchlist.data?.[0];
-    navigate(remembered ? rememberedPath(remembered) : first ? chartPathOf(first) : '/charts/BTC/USDT', { replace: true });
-  }, [hasPair, remembered, watchlist.isPending, watchlist.data, navigate]);
+    navigate(tabKey ? rememberedPath(tabKey) : remembered ? rememberedPath(remembered) : first ? chartPathOf(first) : '/charts/BTC/USDT', { replace: true });
+  }, [hasPair, remembered, watchlist.isPending, watchlist.data, navigate, wide]);
   if (!hasPair) {
     return settings.isError ? <ErrorNote error={settings.error} onRetry={() => settings.refetch()} /> : <Loading label="Se deschide ultimul grafic…" />;
   }
@@ -907,7 +1067,7 @@ function ChartView({ symbol, stock, index = false, cell }: { symbol: string; sto
     });
   }, [chartData, htf.data, needHtf, chartSec, msSec, p]);
   const lma = useMemo(() => (lmaDrawn && chartData ? runLma(chartData.candles, lmaParams) : null), [lmaDrawn, chartData, lmaParams]);
-  // FD-VWAPIND: [DE] VWAP, drawn only (a share's day from the pre-market, 04:00 New York, FD-VWAPPRE; the rest from 00:00 UTC).
+  // FD-VWAPIND: [DE] VWAP (a share's 23/5 day from 20:00 New York the evening before, FD-VWAP235; the rest from 00:00 UTC).
   const vwapRes = useMemo(
     () =>
       vwapDrawn && chartData
@@ -1049,6 +1209,53 @@ function ChartView({ symbol, stock, index = false, cell }: { symbol: string; sto
     },
     [saveStudies],
   );
+  // FD-INDTEMPLATES §5: „Aplică pe toate graficele”: every copy on every chart, this one included, with the memory.
+  const applyStudyAll = useCallback(
+    (next: Study): Promise<number> => {
+      const c = cellRef.current;
+      if (!c) return Promise.reject(new Error('Graficele nu sunt încă încărcate.'));
+      const memory = rememberStudy(qc.getQueryData<SettingsView>(['settings'])?.studyMemory ?? [], memoryOf(next));
+      const saved = c.onAll({ kind: 'study', id: next.id, look: lookOf(next) }, { studyMemory: memory });
+      formSave.current = saved.catch(() => undefined);
+      return saved;
+    },
+    [qc],
+  );
+  // FD-INDTEMPLATES: a premium form's saves: its common settings and, from a template, its eye and pane on this chart
+  // (one request); „Aplică pe toate graficele” gives them to every chart that has it.
+  const premiumPanel = useMemo(
+    (): PremiumPanel => ({
+      chart: (key) => premiumChartOf(key, prefs),
+      // A template's eye and pane on this chart go with the settings, in one request (both saved, or neither).
+      save: (key, values, chart) => {
+        const common = { [PREMIUM_SETTINGS_KEY[key]]: values };
+        if (!chart) return saveSettingsPatch(qc, common, { optimistic: false });
+        const charts = premiumChartPrefs(key, chart);
+        const c = cellRef.current;
+        return c ? c.onOwn({ charts }, { optimistic: false, extra: common }) : saveSettingsPatch(qc, { ...common, charts }, { optimistic: false });
+      },
+      ...(cell
+        ? {
+            applyAll: (key: PremiumKey, values: Record<string, unknown>, chart: PremiumChart) =>
+              cellRef.current ? cellRef.current.onAll({ kind: 'premium', key, chart }, { [PREMIUM_SETTINGS_KEY[key]]: values }) : Promise.reject(new Error('Graficele nu sunt încă încărcate.')),
+          }
+        : {}),
+    }),
+    [qc, prefs, cell],
+  );
+  // FD-INDTEMPLATES: the account's templates; each save from the latest list in the cache, waiting for the server.
+  const templatesPanel = useMemo((): TemplatesPanel => {
+    const listNow = (id: TemplateKey): { name: string }[] => (qc.getQueryData<SettingsView>(['settings'])?.indicatorTemplates?.[id] ?? []) as { name: string }[];
+    const send = (id: TemplateKey, list: { name: string }[]) => saveSettingsPatch(qc, { indicatorTemplates: { [id]: list } }, { optimistic: false });
+    return {
+      of: (id) => (s?.indicatorTemplates?.[id] ?? []) as { name: string }[],
+      save: (id, t) => {
+        const r = withTemplate(listNow(id), t);
+        return r.full ? Promise.reject(new Error(TEMPLATES_FULL)) : send(id, r.list);
+      },
+      remove: (id, name) => send(id, withoutTemplate(listNow(id), name)),
+    };
+  }, [qc, s?.indicatorTemplates]);
   // FD-STUDYUX §1: the starred indicators, from the latest list in the cache (two quick clicks both count).
   const favorites = useMemo(() => s?.studyFavorites ?? [], [s?.studyFavorites]);
   const [favoriteError, setFavoriteError] = useState<string | null>(null);
@@ -1444,50 +1651,7 @@ function ChartView({ symbol, stock, index = false, cell }: { symbol: string; sto
     });
   };
 
-  // FD-CHARTFAV §1: with Slingshot off or hidden nothing of it is drawn (the panels below still use `result`).
-  // FD-SLINGSHOT34: the LONG's rows, then the SHORT's; the two sides are independent and may show together.
-  // FD-SSTABLE: „Show TP/SL Table” off hides only the table.
-  const tpSlRows = result ? [result.atr, result.atrShort].filter((a) => a !== null) : [];
-  // FD-VWAPIND: [DE] VWAP's rows after Slingshot's, named so only when both show.
-  const vwapRows = vwapRes ? vwapTable(vwapRes, vwapParams) : [];
-  const slingshotRows = slingshotDrawn && p.showTable ? tpSlRows : [];
-  const tableRows: Array<{ key: string; label: string; value: string; color: string }> = [
-    ...slingshotRows.flatMap((a) => {
-      // FD-STYLEUNIFY: each side in its own take profit / stop loss colours.
-      const sfx = a.side === 'short' ? ' (SHORT)' : '';
-      return [
-        { key: `s-tp-${a.side}`, label: `TAKE PROFIT${sfx}`, value: fmtPrice(a.tp, precision), color: a.side === 'short' ? p.shortTPColor : p.longTPColor },
-        { key: `s-sl-${a.side}`, label: `STOP LOSS${sfx}`, value: fmtPrice(a.sl, precision), color: a.side === 'short' ? p.shortSLColor : p.longSLColor },
-      ];
-    }),
-    ...vwapRows.flatMap((a) => {
-      const pre = slingshotRows.length ? 'VWAP ' : '';
-      const sfx = a.side === 'short' ? ' (SHORT)' : '';
-      return [
-        { key: `v-tp-${a.side}`, label: `${pre}TAKE PROFIT${sfx}`, value: a.tp === null ? 'după bandă' : fmtPrice(a.tp, precision), color: a.tpColor },
-        { key: `v-sl-${a.side}`, label: `${pre}STOP LOSS${sfx}`, value: fmtPrice(a.sl, precision), color: a.slColor },
-      ];
-    }),
-  ];
-  const tpSl =
-    tableRows.length > 0 ? (
-      // The indicator's own table, in its Pine colours: on a dark plate in both themes, or its neon would vanish on white
-      // (FD-THEME §1).
-      // On phones the side's suffix needs a tighter box, or "TAKE PROFIT (SHORT)" would wrap; it never gets wider than the
-      // chart (a label would be cut short first).
-      <div className="absolute right-3 bottom-3 flex max-w-[calc(100%-1.5rem)] flex-col gap-1 rounded-xl border border-[#262d3a] bg-[#07090e]/90 px-3 py-3 text-[11px] whitespace-nowrap backdrop-blur min-[360px]:text-[12px] sm:px-4 sm:text-[13px]">
-        {tableRows.map((r) => (
-          <div key={r.key} className="flex justify-between gap-3 sm:gap-6">
-            <span className="min-w-0 truncate" style={{ color: r.color }}>
-              {r.label}
-            </span>
-            <span className="num shrink-0 font-semibold" style={{ color: r.color }}>
-              {r.value}
-            </span>
-          </div>
-        ))}
-      </div>
-    ) : null;
+  // FD-VWAPCARD (the user: „scoate tabelul complet”, then „da, îl scoți și pentru Slingshot”): no TP/SL table on the chart.
 
   const lmaText = (e: LmaParams) => `${e.preset !== 'Default' && e.preset !== 'Custom' ? `${e.preset} ` : ''}${e.period} ${e.steepness} ${e.maType} ${e.smooth}`;
   const lmaButtons = (hidden: boolean, moves?: PaneMoves) => (
@@ -1897,6 +2061,9 @@ function ChartView({ symbol, stock, index = false, cell }: { symbol: string; sto
           studies={studies}
           runtime={runtime}
           onSaveStudy={saveStudy}
+          onApplyAll={cell ? applyStudyAll : undefined}
+          templates={templatesPanel}
+          premium={premiumPanel}
           resultOf={(uid) => studyStates.get(uid)?.result ?? null}
           hline={hlinePanel}
           onClose={closeDrawer}
@@ -1946,7 +2113,6 @@ function ChartView({ symbol, stock, index = false, cell }: { symbol: string; sto
         onPaneFactors={onPaneFactors}
         studies={draws}
         runtime={runtime}
-        mainOverlay={tpSl}
         legends={legends}
         onVisibleRange={readsVisible ? setVisibleRange : undefined}
         className="h-full"

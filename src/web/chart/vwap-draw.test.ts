@@ -1,14 +1,16 @@
-// FD-VWAPIND: what [DE] VWAP draws: its labels, its levels, its table.
+// FD-VWAPIND: what [DE] VWAP draws: its labels, its levels. FD-VWAPEMA: the risk / reward zones, the measured move.
+// FD-VWAPCARD: no TP/SL table.
 import { describe, expect, it } from 'vitest';
 import type { Candle } from '../../shared/indicator/slingshot.ts';
-import { DEFAULT_VWAP_IND_PARAMS, type VwapIndParams } from '../../shared/indicator/vwap-params.ts';
+import { DEFAULT_VWAP_IND_PARAMS, vwapIndParamsSchema, type VwapIndParams } from '../../shared/indicator/vwap-params.ts';
 import type { VwapIndMarker, VwapIndSignal } from '../../shared/indicator/vwap-indicator.ts';
-import { vwapSegments, vwapShapes, vwapTable } from './vwap-draw.ts';
+import * as draw from './vwap-draw.ts';
+import { rrRatio, vwapSegments, vwapShapes, vwapZones } from './vwap-draw.ts';
 
 const c = (i: number): Candle => ({ t: i * 60_000, o: 100, h: 101 + i, l: 99 - i, c: 100, v: 1 });
 const candles = [c(0), c(1), c(2), c(3)];
 const P = (p: Partial<VwapIndParams> = {}): VwapIndParams => ({ ...DEFAULT_VWAP_IND_PARAMS, ...p });
-const sig = (s: Partial<VwapIndSignal>): VwapIndSignal => ({ side: 'long', bar: 1, time: 60_000, entry: 100, sl: 98, tp: 102, outcome: 'active', provisional: false, ...s });
+const sig = (s: Partial<VwapIndSignal>): VwapIndSignal => ({ side: 'long', bar: 1, time: 60_000, entry: 100, sl: 98, tp: 106, extreme: 94, extremeBar: 0, level: 100, outcome: 'active', provisional: false, ...s });
 
 describe('[DE] VWAP on the chart', () => {
   it('a LONG under its candle, its TAKE PROFIT above, its STOP LOSS and EXIT under; a SHORT the other way; stacked on one side', () => {
@@ -44,29 +46,65 @@ describe('[DE] VWAP on the chart', () => {
   });
 
   it('the levels of each side\'s latest signal, to its end or past the last candle; hidden after the exit unless asked', () => {
-    const active = vwapSegments({ signals: [sig({})], forming: null }, P({ levelExtend: 5 }), 4, 2);
+    const active = vwapSegments({ signals: [sig({})], forming: null }, P({ levelExtend: 5, showMove: false }), 4, 2);
     expect(active.filter((x) => x.width > 0).map((x) => [x.fromBar, x.toBar, x.price])).toEqual([
-      [1, 8, 102],
+      [1, 8, 106],
       [1, 8, 98],
     ]);
     expect(active.filter((x) => x.label).map((x) => x.label?.text)).toEqual([
-      ['TAKE PROFIT', '102.00'],
+      ['TAKE PROFIT', '106.00'],
       ['STOP LOSS', '98.00'],
     ]);
     const ended = { signals: [sig({ outcome: 'tp', closedBar: 2 })], forming: null };
     expect(vwapSegments(ended, P(), 4, 2)).toEqual([]);
-    expect(vwapSegments(ended, P({ hideOnExit: false }), 4, 2).filter((x) => x.width > 0).map((x) => x.toBar)).toEqual([2, 2]);
-    // After the band: no take profit line.
-    expect(vwapSegments({ signals: [sig({ tp: null })], forming: null }, P({ afterBand: true }), 4, 2).filter((x) => x.width > 0).map((x) => x.price)).toEqual([98]);
+    expect(vwapSegments(ended, P({ hideOnExit: false, showMove: false }), 4, 2).filter((x) => x.width > 0).map((x) => x.toBar)).toEqual([2, 2]);
+    expect(vwapSegments({ signals: [sig({})], forming: null }, P({ showLines: false, showLabels: false, showMove: false }), 4, 2)).toEqual([]);
+  });
+
+  it('FD-VWAPEMA: the measured move, from the day’s low’s candle to the entry (a SHORT’s high, its label above); FD-VWAP235: off by default', () => {
+    const only = { showLines: false, showLabels: false, showMove: true };
+    const long = vwapSegments({ signals: [sig({})], forming: null }, P({ ...only, moveColor: '#ABCDEF' }), 4, 2);
+    expect(long).toEqual([{ fromBar: 0, toBar: 1, price: 94, color: '#ABCDEF', width: 1, style: 'dotted', label: { text: ['LOW OF DAY'], bar: 0, placement: 'below', size: expect.any(Number) } }]);
+    const short = vwapSegments({ signals: [sig({ side: 'short', entry: 100, sl: 102, tp: 94, extreme: 106 })], forming: null }, P(only), 4, 2);
+    expect(short.map((x) => [x.price, x.label?.text[0], x.label?.placement])).toEqual([[106, 'HIGH OF DAY', 'above']]);
+    // Its low on the entry's candle (nothing between): no line.
+    expect(vwapSegments({ signals: [sig({ extremeBar: 1 })], forming: null }, P(only), 4, 2)).toEqual([]);
     expect(vwapSegments({ signals: [sig({})], forming: null }, P({ showLines: false, showLabels: false }), 4, 2)).toEqual([]);
   });
 
-  it('the table: each shown signal\'s levels (none with the table off)', () => {
-    const r = { signals: [sig({}), sig({ side: 'short', bar: 2, sl: 103, tp: null })], forming: null };
-    expect(vwapTable(r, P()).map((x) => [x.side, x.tp, x.sl])).toEqual([
-      ['long', 102, 98],
-      ['short', null, 103],
+  it('FD-VWAPCARD: no TP/SL table; a setting saved with one is read without it', () => {
+    expect('vwapTable' in draw).toBe(false);
+    expect('showTable' in DEFAULT_VWAP_IND_PARAMS).toBe(false);
+    expect('showTable' in vwapIndParamsSchema.parse({ showTable: true })).toBe(false);
+  });
+
+  it('FD-VWAPEMA: each signal’s reward and risk zones, to its end or past the last candle, with their texts (FD-VWAP235: off by default)', () => {
+    const r = { signals: [sig({ outcome: 'tp', closedBar: 2 }), sig({ side: 'short', bar: 3, entry: 100, sl: 102, tp: 94, extreme: 106 })], forming: null };
+    const z = vwapZones(r, P({ levelExtend: 5, showZoneText: true }), 4, 2);
+    expect(z.map((x) => [x.fromBar, x.toBar, x.top, x.bottom, x.fill])).toEqual([
+      [1, 2, 106, 100, '#08998133'],
+      [1, 2, 100, 98, '#F2364533'],
+      [3, 8, 100, 94, '#08998133'],
+      [3, 8, 102, 100, '#F2364533'],
     ]);
-    expect(vwapTable(r, P({ showTable: false }))).toEqual([]);
+    expect(z.map((x) => x.texts.map((t) => [t.text, t.edge, t.color]))).toEqual([
+      [
+        ['Target 106.00 (6.00%)', 'top', '#089981'],
+        ['R:R 1:3', 'bottom', '#089981'],
+      ],
+      [['Stop 98.00 (2.00%)', 'bottom', '#F23645']],
+      [
+        ['Target 94.00 (6.00%)', 'bottom', '#089981'],
+        ['R:R 1:3', 'top', '#089981'],
+      ],
+      [['Stop 102.00 (2.00%)', 'top', '#F23645']],
+    ]);
+    // The video's zones (the user's screenshot): no text, by default.
+    expect(vwapZones(r, P(), 4, 2).every((x) => x.texts.length === 0)).toBe(true);
+    expect(vwapZones(r, P({ showZones: false }), 4, 2)).toEqual([]);
+    // A signal forming has its zones too.
+    expect(vwapZones({ signals: [], forming: sig({ provisional: true, level: null }) }, P(), 4, 2)).toHaveLength(2);
+    expect(rrRatio(100, 98, 106)).toBe('1:3');
+    expect(rrRatio(100, 97, 104)).toBe('1:1.33');
   });
 });

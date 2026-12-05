@@ -90,17 +90,19 @@ export function etoroMinimum(rules: Eligibility, direction: 'long' | 'short', le
 
 /**
  * FD-ETOROCRYPTO: how the order is sized at eToro when it takes only units or only an amount: the other way converted at
- * the price now (said), or refused without a price. `units` / `amount`: what is sent (coins / USD).
+ * the price now (said), or refused without a price. `units` / `amount`: what is sent (coins / USD). eToro's amount is the
+ * sum invested, the units the position's (the sum × the leverage ÷ the price; FIX-ETOROAMOUNT).
  */
-export function etoroSize(rules: Eligibility, t: Pick<OrderTicket, 'amount' | 'amountIn'>, last: number | null): { units?: number; amount?: number; note?: string; error?: string } {
+export function etoroSize(rules: Eligibility, t: Pick<OrderTicket, 'amount' | 'amountIn' | 'leverage'>, last: number | null): { units?: number; amount?: number; note?: string; error?: string } {
+  const lev = t.leverage ?? 1;
   if (rules.quantity === 'amountOnly' && t.amountIn !== 'quote') {
     if (last === null) return { error: 'eToro primește la această monedă doar o sumă în USD: scrie suma.' };
-    const amount = Number((t.amount * last).toFixed(2));
+    const amount = Number(((t.amount * last) / lev).toFixed(2));
     return { amount, note: `eToro primește doar o sumă: se trimit ${fmtPlain(amount)} USD.` };
   }
   if (rules.quantity === 'unitsOnly' && t.amountIn === 'quote') {
     if (last === null) return { error: 'eToro primește la această monedă doar o cantitate: scrie cantitatea.' };
-    const units = Number((t.amount / last).toFixed(8));
+    const units = Number(((t.amount * lev) / last).toFixed(8));
     return { units, note: `eToro primește doar o cantitate: se trimit ${fmtPlain(units)} monede.` };
   }
   return t.amountIn === 'quote' ? { amount: t.amount } : { units: t.amount };
@@ -622,8 +624,11 @@ export class EtoroTrader implements Trader {
       else if (!isEtoroLeverage(lev)) errors.push(ETORO_LEVERAGE_TEXT);
       if ((lev > 1 || t.side === 'sell') && t.stopLoss === undefined) errors.push(lev > 1 ? 'eToro cere stop loss la un levier peste 1×.' : 'eToro cere stop loss la o poziție short.');
       if (t.kind === 'limit_ioc' && t.price !== undefined && last !== null && Math.abs(t.price - last) / last > 0.1) errors.push(`eToro refuză o limită la peste 10% de prețul de acum (${fmtPlain(last)}).`);
-      value = t.amountIn === 'quote' ? t.amount : last !== null ? t.amount * last : null;
-      if (t.amountIn === 'quote' && last !== null) amount = t.amount / last;
+      // FIX-ETOROAMOUNT (5 Dec 2026): eToro's amount is the sum invested (from the budget); the position's value is that
+      // × the leverage (the user's TSLA: 1 507,76 invested at 5×, 18,398252 units at 409,7568: 7 538,80). Taken as the
+      // value, the cash warning and eToro's minimums were measured on a fifth of the sum at 5×.
+      value = t.amountIn === 'quote' ? t.amount * lev : last !== null ? t.amount * last : null;
+      if (t.amountIn === 'quote' && last !== null) amount = (t.amount * lev) / last;
       if (rules) {
         const min = etoroMinimum(rules, t.side === 'buy' ? 'long' : 'short', lev);
         if (min !== null && value !== null && min.amount > 0 && min.of(value, lev) < min.amount - 1e-9)

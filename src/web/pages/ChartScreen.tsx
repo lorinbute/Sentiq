@@ -4,17 +4,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import { Bell, Brush, Circle, Highlighter, List as ListIcon, ListChecks, Maximize2, Minimize2, MousePointer2, PencilLine, Ruler, Search, Type, X } from 'lucide-react';
 import { cellRects, layoutById, LAYOUT_MAX, PHONE_LAYOUT_MAX, type LayoutSync } from '../../shared/layouts.ts';
+import { firstChart, profileFromScreen, sameAsProfile, withProfile, type ProfilesView, type ProfileView } from '../../shared/layout-profiles.ts';
 import type { Timeframe } from '../../shared/time.ts';
 import type { SettingsView } from '../../shared/settings.ts';
 import { plainSymbol } from '../../shared/indices.ts';
-import { cellsFor, chooseLayout, sameLayout, targetOf, withOwnPart, withTimeframe, type ChartTarget, type ScreenLayout } from '../chart/layout-cells.ts';
+import { atAddress, chooseLayout, sameLayout, targetOf, withOwnPart, withTimeframe, type ChartTarget, type ScreenLayout } from '../chart/layout-cells.ts';
 import { commonPatch, ownOf, sameOwn, type ChartOwn, type OwnPart } from '../../shared/chart-own.ts';
 import { ChartSync } from '../chart/sync.ts';
+import { onLayout, type Everywhere } from '../chart/apply-all.ts';
 import { rememberedPath } from '../chart/paths.ts';
+import { tabLayouts, type TabWidth } from '../chart/tab-layout.ts';
+import { api, ApiError } from '../api.ts';
 import { saveSettingsPatch } from '../chart/prefs.ts';
 import { overlayRoot, useFullscreen } from '../chart/fullscreen.ts';
 import { clampWidth, readPrefs, WATCHLIST_DEFAULT, WATCHLIST_MAX, WATCHLIST_MIN, writePrefs, type SidePanel, type WatchlistPrefs } from '../chart/watchlist-prefs.ts';
@@ -65,6 +69,12 @@ export interface CellCtl {
    * once, else with the server's answer (a form, whose errors come back); `extra`: other settings in the same request.
    */
   onOwn: (part: OwnPart, opts?: { optimistic?: boolean; extra?: Record<string, unknown> }) => Promise<void>;
+  /**
+   * FD-INDTEMPLATES §5: „Aplică pe toate graficele”: `what` given on every chart of both layouts that has the indicator
+   * (this one included), in one request with `extra`; shown with the server's answer. Resolves with the number of
+   * charts that have it.
+   */
+  onAll: (what: Everywhere, extra?: Record<string, unknown>) => Promise<number>;
 }
 
 /** FD-CHARTOWN §3: the interval not synced (each chart its own). */
@@ -192,12 +202,33 @@ export function ChartScreen({ urlKey, renderCell }: { urlKey: string; renderCell
     layoutRef.current = next;
     setLayout(next);
   }, []);
+  // FD-LAYOUTPROFILES: the profile loaded on this width (its id), kept with the tab's layout.
+  const [profile, setProfile] = useState<number | null>(null);
+  // FD-LAYOUTPROFILES §1: the tab's own layout of this width (a reload, the site's pages); none (a new tab, a copy of
+  // one, the first time at this width): a single chart, the ones remembered on the server after it.
+  const [tabReady, setTabReady] = useState(false);
   useEffect(() => {
-    if (!ready) return;
+    let on = true;
+    void tabLayouts().ready.then(() => on && setTabReady(true));
+    return () => {
+      on = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!ready || !tabReady) return;
     const now = qc.getQueryData<SettingsView>(['settings']);
-    update(() => cellsFor(now?.chartLayouts?.[mode], urlKey, now?.market.defaultTf ?? '1h', now?.chartLayouts?.sync ?? DEFAULT_SYNC, ownOf(now)));
+    const sync = now?.chartLayouts?.sync ?? DEFAULT_SYNC;
+    const max = mode === 'wide' ? LAYOUT_MAX : PHONE_LAYOUT_MAX;
+    const mine = tabLayouts().read(mode);
+    const fits = mine && mine.layout.cells.length > 0 && mine.layout.cells.length <= max && (layoutById(mine.layout.id)?.count ?? Infinity) <= max;
+    update(() => (fits ? atAddress(mine.layout, urlKey, sync) : firstChart(now?.chartLayouts?.[mode], urlKey, now?.market.defaultTf ?? '1h', sync, ownOf(now), max)));
+    setProfile(fits ? mine.profile : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per mode; the address is followed below
-  }, [ready, mode, qc]);
+  }, [ready, tabReady, mode, qc]);
+  // Kept in the tab at each change (once the layout is this width's: a switch of width renders the old one once more).
+  useEffect(() => {
+    if (layout && layout === layoutRef.current) tabLayouts().write(mode, layout, profile);
+  }, [layout, profile, mode]);
   // Another symbol in the address (the list, the search, a link): the active chart's (all of them, with Simbol synced).
   useEffect(() => {
     update((l) => {
@@ -239,6 +270,61 @@ export function ChartScreen({ urlKey, renderCell }: { urlKey: string; renderCell
   );
   const onTf = useCallback((tf: Timeframe) => update((l) => (l ? withTimeframe(l, tf, syncRef.current.interval) : l)), [update]);
   const pickLayout = (id: string) => update((l) => (l ? chooseLayout(l, id) : l));
+
+  // FD-LAYOUTPROFILES §2–§5: the account's profiles, read again each time the menu opens.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const profilesQ = useQuery({
+    queryKey: ['layoutProfiles'],
+    queryFn: () => api.get<ProfilesView>('/api/chart-profiles'),
+    enabled: menuOpen,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const list = profilesQ.data?.profiles;
+  // Deleted elsewhere (another tab, another device): no profile loaded here any more.
+  useEffect(() => {
+    if (list && profile !== null && !list.some((p) => p.id === profile)) setProfile(null);
+  }, [list, profile]);
+  const commonNow = () => ownOf(qc.getQueryData<SettingsView>(['settings']));
+  const current = list?.find((p) => p.id === profile) ?? null;
+  const modified = !!(layout && current?.layout && !sameAsProfile(layout, current.layout, ownOf(s)));
+  const gotList = (v: ProfilesView) => qc.setQueryData(['layoutProfiles'], { profiles: v.profiles });
+  // Gone (404) or its name taken (409) meanwhile, in another tab or on another device: the list read again (the
+  // profile loaded drops out, a „Salvează ca…” tried again asks to replace).
+  const fresh = <T,>(call: Promise<T>): Promise<T> =>
+    call.catch((err: unknown) => {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 409)) void profilesQ.refetch();
+      throw err;
+    });
+  const profileOps = {
+    saveAs: async (name: string, replace: boolean) => {
+      const l = layoutRef.current;
+      if (!l) return;
+      const r = await fresh(api.post<ProfilesView & { id: number }>('/api/chart-profiles', { name, layout: profileFromScreen(l, commonNow()), replace }));
+      gotList(r);
+      setProfile(r.id);
+    },
+    save: async () => {
+      const l = layoutRef.current;
+      if (!l || profile === null) return;
+      gotList(await fresh(api.put<ProfilesView>(`/api/chart-profiles/${profile}`, { layout: profileFromScreen(l, commonNow()) })));
+    },
+    rename: async (id: number, name: string) => {
+      gotList(await fresh(api.put<ProfilesView>(`/api/chart-profiles/${id}`, { name })));
+    },
+    remove: async (id: number) => {
+      gotList(await api.del<ProfilesView>(`/api/chart-profiles/${id}`));
+      if (id === profile) setProfile(null);
+    },
+    load: (p: ProfileView) => {
+      if (!p.layout) return;
+      const next = withProfile(layoutRef.current, p.layout) as ScreenLayout;
+      update(() => next);
+      setProfile(p.id);
+      const key = next.cells[next.active]?.symbol;
+      if (key && key !== urlKey) navigate(rememberedPath(key), { replace: true });
+    },
+  };
   // FD-CHARTOWN: a chart's indicators or „Pozițiile mele” changed: saved at once with the layout (the active chart's
   // are also the common ones), with the other settings of the same change (`extra`: the indicators' memory).
   const onOwn = useCallback(
@@ -256,6 +342,48 @@ export function ChartScreen({ urlKey, renderCell }: { urlKey: string; renderCell
         if (!optimistic) update((now) => (now ? withOwnPart(now, place, part, common) : now));
       });
     },
+    [qc, update],
+  );
+  // FD-INDTEMPLATES §5: both layouts at once: this screen's as it is now (the hidden charts included), the other one as
+  // saved (its charts without their own indicators show the common ones, so they get those first).
+  const onAll = useCallback(
+    (what: Everywhere, extra: Record<string, unknown> = {}): Promise<number> => {
+      const l = layoutRef.current;
+      const now = qc.getQueryData<SettingsView>(['settings']);
+      if (!l || !now) return Promise.reject(new Error('Graficele nu sunt încă încărcate.'));
+      const common = ownOf(now);
+      const mode = modeRef.current;
+      const other = mode === 'wide' ? 'phone' : 'wide';
+      const here = onLayout(l, common, what);
+      const there = onLayout(now.chartLayouts?.[other] ?? { id: '1-1', cells: [], active: 0 }, common, what);
+      const activeOwn = here.layout.cells[here.layout.active]?.own;
+      const patch: Record<string, unknown> = {
+        ...extra,
+        chartLayouts: { [mode]: here.layout, ...(there.count ? { [other]: there.layout } : {}) },
+        ...(activeOwn ? commonPatch(activeOwn) : {}),
+      };
+      return saveSettingsPatch(qc, patch, { optimistic: false }).then(() => {
+        // On the screen with the server's answer, over the layout as it is then.
+        update((cur) => (cur ? onLayout(cur, common, what).layout : cur));
+        // FD-LAYOUTPROFILES §6: this tab's layout of the other width, and the other tabs' charts.
+        tabLayouts().transform(other, (l) => onLayout(l, common, what).layout);
+        tabLayouts().applied(what);
+        return here.count + there.count;
+      });
+    },
+    [qc, update],
+  );
+  // FD-LAYOUTPROFILES §6: „Aplică pe toate graficele” done in another tab: on this one's charts too (both widths), with
+  // the settings read again (a premium indicator's values are common).
+  useEffect(
+    () =>
+      tabLayouts().onApplied((what) => {
+        const common = ownOf(qc.getQueryData<SettingsView>(['settings']));
+        const other: TabWidth = modeRef.current === 'wide' ? 'phone' : 'wide';
+        update((cur) => (cur ? onLayout(cur, common, what).layout : cur));
+        tabLayouts().transform(other, (l) => onLayout(l, common, what).layout);
+        void qc.invalidateQueries({ queryKey: ['settings'] });
+      }),
     [qc, update],
   );
   const setSync = (patch: Partial<LayoutSync>) => {
@@ -442,7 +570,24 @@ export function ChartScreen({ urlKey, renderCell }: { urlKey: string; renderCell
           <div ref={setToolbarEl} className="contents" />
         </div>
         <div className="flex h-full shrink-0 items-center gap-0.5 pr-1.5 pl-1">
-          <LayoutPicker id={def.id} max={wide ? LAYOUT_MAX : PHONE_LAYOUT_MAX} sync={sync} onPick={pickLayout} onSync={setSync} />
+          <LayoutPicker
+            id={def.id}
+            max={wide ? LAYOUT_MAX : PHONE_LAYOUT_MAX}
+            sync={sync}
+            onPick={pickLayout}
+            onSync={setSync}
+            onOpenChange={setMenuOpen}
+            profiles={{
+              list,
+              loading: profilesQ.isPending && menuOpen,
+              error: profilesQ.isError ? profilesQ.error : null,
+              onRetry: () => void profilesQ.refetch(),
+              current,
+              modified,
+              phone: !wide,
+              ...profileOps,
+            }}
+          />
           {fs.active ? (
             <button type="button" className={clsx(BAR_BTN, BAR_ICON, BAR_ON)} onClick={fs.exit} aria-label="Ieși din ecran complet (Esc)" title="Ieși din ecran complet (Esc)">
               <Minimize2 size={16} aria-hidden />
@@ -513,6 +658,7 @@ export function ChartScreen({ urlKey, renderCell }: { urlKey: string; renderCell
                   own: c.own,
                   ownNow: () => layoutRef.current?.cells[i]?.own ?? ownOf(qc.getQueryData<SettingsView>(['settings'])),
                   onOwn: (part, opts) => onOwn(i, part, opts),
+                  onAll,
                 };
                 return (
                   <div

@@ -1,9 +1,9 @@
-// The Slingshot, LMA and [DE] VWAP settings forms (FD-STYLEUNIFY, FD-SLINGSHOT34, FD-SSTABLE, FD-VWAPIND): their groups, fields, rules and
+// The Slingshot, LMA and [DE] VWAP settings forms (FD-STYLEUNIFY, FD-SLINGSHOT34, FD-VWAPIND; FD-VWAPCARD: no TP/SL table): their groups, fields, rules and
 // their description for the iOS app's native sheet. Pure: shared by the chart page's drawer and the app's chart engine
 // (Sentiq.iOS TD-V4-S2).
 import type { ZodType } from 'zod';
 import { SIGNAL_SIZE_NAMES, type SlingshotParams } from '../../shared/indicator/params.ts';
-import { VWAP_LEVEL_MODES, type VwapIndParams } from '../../shared/indicator/vwap-params.ts';
+import type { VwapIndParams } from '../../shared/indicator/vwap-params.ts';
 import { effectiveLmaParams, LMA_MA_TYPES, LMA_PRESET_VALUES, LMA_PRESETS, LMA_TOOLTIPS, type LmaParams } from '../../shared/indicator/lma-params.ts';
 import { TIMEFRAMES } from '../../shared/time.ts';
 import type { ChartLineStyle } from '../../shared/chart-style.ts';
@@ -128,8 +128,6 @@ export const SLINGSHOT_GROUPS: GroupDef<SlingshotParams>[] = [
       { key: 'atrLineLengthSL', label: 'ATR SL Line Length', kind: 'int' },
       { key: 'showLabels', label: 'Show ATR Labels', kind: 'bool' },
       { key: 'showLines', label: 'Show ATR Levels', kind: 'bool' },
-      // FD-SSTABLE: the table can be hidden on its own; the levels and labels on the chart stay.
-      { key: 'showTable', label: 'Show TP/SL Table', kind: 'bool', tip: 'The TAKE PROFIT / STOP LOSS table in the bottom-right corner of the chart. Hiding it leaves the levels and their labels on the chart.' },
       { key: 'hideAtrOnTP', label: 'Hide ATR Levels and Labels on Take Profit Hit', kind: 'bool' },
       { key: 'hideAtrOnStop', label: 'Hide ATR Levels and Labels on Stop Loss Hit', kind: 'bool' },
       atrLook('long', 'Tp'),
@@ -168,7 +166,9 @@ export const SLINGSHOT_GROUPS: GroupDef<SlingshotParams>[] = [
 ];
 
 /** FD-VWAPIND: what [DE] VWAP's form says above its fields (its rules in a sentence; it has no TradingView original). */
-export const VWAP_IND_INTRO = 'Strategia VWAP: LONG când o lumânare închide peste VWAP după una sub el (SHORT: invers). TP la bandă, SL la banda opusă, ieșire la închiderea înapoi peste / sub VWAP.';
+// FD-VWAPEMA: the video's strategy.
+export const VWAP_IND_INTRO =
+  'Strategia VWAP: după minimul zilei (sub VWAP), LONG la prima traversare a EMA 9 în sus printr-un VWAP plat sau în coborâre, la prețul traversării, fără să aștepte închiderea (SHORT: oglinda, de la maximul zilei, printr-un VWAP plat sau în urcare). Unitatea e distanța de la minim la intrare: TP la o unitate, SL la o treime (1:3).';
 /** Each state of a side's labels. */
 const vwapLooks = (side: 'long' | 'short'): FieldDef<VwapIndParams>[] => {
   const S = side === 'long' ? 'Long' : 'Short';
@@ -182,12 +182,12 @@ const vwapLooks = (side: 'long' | 'short'): FieldDef<VwapIndParams>[] => {
     tip,
   });
   return [
-    row('Forming', `${S} Forming Signal`, `Un ${U} pe lumânarea încă deschisă: poate dispărea până la închiderea ei.`),
+    row('Forming', `${S} Forming Signal`, `Un ${U} pe lumânarea încă deschisă, din închiderea ei de până acum (VWAP-ul a ${side === 'long' ? 'coborât' : 'urcat'} în lumânare): poate dispărea până la închidere. O intrare la prețul traversării nu mai e „în formare”.`),
     row('', `${S} Signal`, `Un ${U} confirmat: activ, sau încheiat altfel decât la stop loss.`),
     row('Failed', `${S} Failed Signal`, `Un ${U} încheiat la stop loss.`),
     row('Tp', `${S} Take Profit`, `Eticheta TAKE PROFIT a unui ${U}: prețul a atins take profit-ul.`),
     row('Sl', `${S} Stop Loss`, `Eticheta STOP LOSS a unui ${U}: prețul a atins stop loss-ul.`),
-    row('Exit', `${S} Exit`, `Eticheta EXIT a unui ${U}: lumânarea a închis înapoi ${side === 'long' ? 'sub' : 'peste'} VWAP, două lumânări în sens opus după bandă, sau sfârșitul sesiunii.`),
+    row('Exit', `${S} Exit`, `Eticheta EXIT a unui ${U}: o închidere înapoi ${side === 'long' ? 'sub' : 'peste'} VWAP (dacă e bifată) sau sfârșitul sesiunii.`),
   ];
 };
 /** A side's take profit / stop loss level: its line and its label's size. */
@@ -203,7 +203,6 @@ const vwapLevelLook = (side: 'long' | 'short', level: 'Tp' | 'Sl'): FieldDef<Vwa
     size: `${k}LabelSize` as keyof VwapIndParams & string,
   };
 };
-const percent = (d: VwapIndParams) => d.levels === 'Percent';
 export const VWAP_IND_GROUPS: GroupDef<VwapIndParams>[] = [
   {
     title: 'Signals',
@@ -211,14 +210,23 @@ export const VWAP_IND_GROUPS: GroupDef<VwapIndParams>[] = [
       // FIX-VWAPSIDES: both may be off (Slingshot keeps its original's "at least one").
       { key: 'showLong', label: 'Long Signals', kind: 'bool' },
       { key: 'showShort', label: 'Short Signals', kind: 'bool' },
-      {
-        key: 'dayTrend',
-        label: 'Only In The Day\'s Direction',
-        kind: 'bool',
-        tip: 'LONG doar când lumânarea semnalului închide peste închiderea de ieri, SHORT doar sub ea (la acțiuni: ultima lumânare din sesiunea normală de ieri).',
-      },
       ...vwapLooks('long'),
       ...vwapLooks('short'),
+    ],
+  },
+  {
+    // FD-VWAPEMA: the video's rules; the bots and Azi read them too.
+    title: 'Strategy',
+    fields: [
+      { key: 'emaLength', label: 'EMA Length', kind: 'int', min: 2, max: 200, tip: 'Media exponențială a cărei traversare prin VWAP e semnalul (video-ul: 9). Semnalele din Azi și boții VWAP o folosesc și ei.' },
+      { key: 'flatFilter', label: 'No Entry After Flat EMA', kind: 'bool', tip: 'După întoarcerea de la minim, dacă EMA a stat plată (cele două câmpuri de mai jos) înainte de traversare, nu se intră până la un minim nou al zilei.' },
+      { key: 'flatBars', label: 'Flat EMA Bars', kind: 'int', min: 1, max: 50, activeWhen: (d) => d.flatFilter, tip: 'Câte lumânări la rând trebuie să stea EMA plată.' },
+      { key: 'flatPct', label: 'Flat EMA Max Move %', kind: 'float', step: 0.01, min: 0.0001, max: 5, activeWhen: (d) => d.flatFilter, tip: 'Plată: EMA s-a mișcat față de lumânarea de dinainte cu cel mult atâta la sută din preț (0,01% = un cent la 100 USD).' },
+      // FD-VWAP235: the video's „flat to rising VWAP” (a SHORT; a LONG's mirror: flat to falling).
+      { key: 'vwapSlopeFilter', label: 'No Entry Against VWAP Slope', kind: 'bool', tip: 'LONG doar când VWAP-ul e plat sau coboară, SHORT doar când e plat sau urcă (video-ul: „flat to rising VWAP” la SHORT). Panta se măsoară pe lumânările închise de dinaintea traversării.' },
+      { key: 'vwapSlopeBars', label: 'VWAP Slope Bars', kind: 'int', min: 1, max: 50, activeWhen: (d) => d.vwapSlopeFilter, tip: 'Pe câte lumânări se măsoară panta VWAP-ului.' },
+      { key: 'vwapSlopePct', label: 'Flat VWAP Max Move %', kind: 'float', step: 0.01, min: 0.0001, max: 5, activeWhen: (d) => d.vwapSlopeFilter, tip: 'Plat: VWAP-ul s-a mișcat în medie cu cel mult atâta la sută din preț pe lumânare. Mai mult în sus: urcă; mai mult în jos: coboară.' },
+      { key: 'vwapExit', label: 'Exit On Close Back Across VWAP', kind: 'bool', tip: 'O închidere înapoi sub VWAP (SHORT: peste) încheie tranzacția. Oprită implicit: stop loss-ul strategiei e de obicei dincolo de VWAP.' },
     ],
   },
   {
@@ -231,32 +239,18 @@ export const VWAP_IND_GROUPS: GroupDef<VwapIndParams>[] = [
         step: 0.1,
         min: 0.1,
         max: 10,
-        tip: 'Benzile la ± atâtea abateri standard de VWAP. Semnalele din Azi și benzile boților VWAP îl folosesc și ele.',
+        tip: 'Benzile la ± atâtea abateri standard de VWAP. Doar desen: strategia nu le folosește.',
       },
-      { key: 'vwapColor', label: 'VWAP', kind: 'look', color: 'vwapColor', width: 'vwapWidth', style: 'vwapStyle', tip: 'VWAP-ul zilei: acțiunile de la 04:00 New York (11:00 la noi), cu volumul pre-market-ului, continuat în sesiune; crypto de la 00:00 UTC; pe hlc3. Semnalele vin doar în sesiunea normală.' },
-      { key: 'upperColor', label: 'Upper Band', kind: 'look', toggle: 'showUpper', color: 'upperColor', width: 'upperWidth', style: 'upperStyle', tip: 'Ascunsă, banda rămâne în calcul: semnalele și nivelurile o folosesc oricum.' },
-      { key: 'lowerColor', label: 'Lower Band', kind: 'look', toggle: 'showLower', color: 'lowerColor', width: 'lowerWidth', style: 'lowerStyle', tip: 'Ascunsă, banda rămâne în calcul: semnalele și nivelurile o folosesc oricum.' },
+      { key: 'vwapColor', label: 'VWAP', kind: 'look', color: 'vwapColor', width: 'vwapWidth', style: 'vwapStyle', tip: 'VWAP-ul zilei: la acțiuni ziua de tranzacționare 23/5, de la 20:00 New York seara de dinainte (prima tranzacție la 21:00, după pauză; 04:00 la noi) până la 20:00 (03:00 la noi); crypto de la 00:00 UTC; pe hlc3. Semnalele vin oricând în zi.' },
+      { key: 'emaColor', label: 'EMA', kind: 'look', toggle: 'showEma', color: 'emaColor', width: 'emaWidth', style: 'emaStyle', tip: 'Ascunsă, EMA rămâne în calcul: semnalele o folosesc oricum.' },
+      { key: 'upperColor', label: 'Upper Band', kind: 'look', toggle: 'showUpper', color: 'upperColor', width: 'upperWidth', style: 'upperStyle' },
+      { key: 'lowerColor', label: 'Lower Band', kind: 'look', toggle: 'showLower', color: 'lowerColor', width: 'lowerWidth', style: 'lowerStyle' },
       { key: 'fillColor', label: 'Bands Fill', kind: 'look', toggle: 'showFill', color: 'fillColor' },
     ],
   },
   {
     title: 'Take Profit / Stop Loss',
     fields: [
-      {
-        key: 'levels',
-        label: 'Levels',
-        kind: 'select',
-        options: VWAP_LEVEL_MODES.map((v) => ({ value: v, label: v })),
-        tip: 'VWAP Bands: stop loss la banda opusă de la semnal, take profit la banda din direcția lui (se mută la fiecare lumânare). Percent: ambele la procentele de mai jos, de la închiderea semnalului.',
-      },
-      { key: 'slPct', label: 'Stop Loss %', kind: 'float', step: 0.1, min: 0.1, max: 50, activeWhen: percent },
-      { key: 'tpPct', label: 'Take Profit %', kind: 'float', step: 0.1, min: 0.1, max: 500, activeWhen: (d) => percent(d) && !d.afterBand },
-      {
-        key: 'afterBand',
-        label: 'Exit After Band',
-        kind: 'bool',
-        tip: 'Fără take profit: după ce prețul atinge banda, ieșirea e la două lumânări la rând în sens opus (lumânarea care a atins banda e prima).',
-      },
       { key: 'showLines', label: 'Show TP/SL Levels', kind: 'bool' },
       {
         key: 'showLabels',
@@ -264,13 +258,18 @@ export const VWAP_IND_GROUPS: GroupDef<VwapIndParams>[] = [
         kind: 'bool',
         tip: 'Etichetele TAKE PROFIT, STOP LOSS și EXIT de pe lumânări și cele cu prețul de la capătul liniilor. Oprite, pe grafic rămân doar LONG și SHORT.',
       },
-      { key: 'showTable', label: 'Show TP/SL Table', kind: 'bool', tip: 'Tabelul TAKE PROFIT / STOP LOSS din colțul din dreapta jos al graficului.' },
       { key: 'hideOnExit', label: 'Hide Levels and Labels After Exit', kind: 'bool' },
       { key: 'levelExtend', label: 'Levels Right Extension (bars)', kind: 'int', min: 0, max: 500 },
       vwapLevelLook('long', 'Tp'),
       vwapLevelLook('long', 'Sl'),
       vwapLevelLook('short', 'Tp'),
       vwapLevelLook('short', 'Sl'),
+      { key: 'showZones', label: 'Show Risk/Reward Zones', kind: 'bool', tip: 'Zonele fiecărui semnal, ca uneltele de poziție din TradingView: câștigul de la intrare la take profit, riscul de la intrare la stop loss, până la ieșire.' },
+      { key: 'rewardColor', label: 'Reward Zone', kind: 'look', color: 'rewardColor', activeWhen: (d) => d.showZones },
+      { key: 'riskColor', label: 'Risk Zone', kind: 'look', color: 'riskColor', activeWhen: (d) => d.showZones },
+      { key: 'showZoneText', label: 'Show Zone Text', kind: 'bool', activeWhen: (d) => d.showZones, tip: 'Target și Stop, cu distanța lor în procente, și raportul risc : câștig lângă intrare.' },
+      { key: 'zoneTextSize', label: 'Zone Text Size', kind: 'select', options: SIGNAL_SIZE_NAMES.map((v) => ({ value: v, label: v })), activeWhen: (d) => (d.showZones && d.showZoneText) || d.showMove },
+      { key: 'moveColor', label: 'Measured Move', kind: 'look', toggle: 'showMove', color: 'moveColor', width: 'moveWidth', style: 'moveStyle', tip: 'Linia de la minimul zilei (SHORT: maximul) la intrare: unitatea din care vin take profit-ul și stop loss-ul.' },
     ],
   },
 ];

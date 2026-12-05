@@ -1,5 +1,6 @@
 // FD-TVLAYOUT §2: the layout button and its popover, as TradingView's: a row per number of charts (1–9; 1–4 on a
 // phone), each layout drawn small, the chosen one lit; under them „Sincronizare în aranjare” with its four switches.
+// FD-LAYOUTPROFILES §2: „Profiluri” between the two; the whole popover scrolls when it does not fit.
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { clsx } from 'clsx';
@@ -7,6 +8,7 @@ import { ChevronDown } from 'lucide-react';
 import { cellRects, LAYOUTS, layoutById, type LayoutNode, type LayoutSync } from '../../shared/layouts.ts';
 import { overlayRoot } from '../chart/fullscreen.ts';
 import { BAR_BTN, BAR_ON } from './chart-bar.ts';
+import { ProfileDialog, ProfilesSection, type ProfileActions, type ProfileAsk } from './LayoutProfiles.tsx';
 
 /** A layout drawn small: its charts as boxes (22 × 16 px by default). */
 export function LayoutIcon({ node, w = 22, h = 16 }: { node: LayoutNode; w?: number; h?: number }) {
@@ -27,7 +29,24 @@ const SYNC_ROWS: { key: keyof LayoutSync; label: string; hint: string }[] = [
   { key: 'time', label: 'Timp', hint: 'Derularea și zoom-ul pe axa timpului se aplică tuturor graficelor' },
 ];
 
-export function LayoutPicker({ id, max, sync, onPick, onSync }: { id: string; max: number; sync: LayoutSync; onPick: (id: string) => void; onSync: (patch: Partial<LayoutSync>) => void }) {
+export function LayoutPicker({
+  id,
+  max,
+  sync,
+  onPick,
+  onSync,
+  onOpenChange,
+  profiles,
+}: {
+  id: string;
+  max: number;
+  sync: LayoutSync;
+  onPick: (id: string) => void;
+  onSync: (patch: Partial<LayoutSync>) => void;
+  /** The popover opened or closed (the profiles are read again each time it opens). */
+  onOpenChange?: (open: boolean) => void;
+  profiles?: ProfileActions;
+}) {
   // Where the popover opens: under the button, its right edge on the button's (fixed, over the page: the top row
   // scrolls sideways and would cut it off).
   const [at, setAt] = useState<{ top: number; right: number } | null>(null);
@@ -35,10 +54,18 @@ export function LayoutPicker({ id, max, sync, onPick, onSync }: { id: string; ma
   const setOpen = (next: boolean | ((o: boolean) => boolean)) => {
     const want = typeof next === 'function' ? next(open) : next;
     const r = button.current?.getBoundingClientRect();
-    setAt(want && r ? { top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) } : null);
+    // FD-LAYOUTPROFILES: inside the screen on a phone too (the full screen and list buttons sit right of this one there:
+    // aligned on its right edge, the popover went 70 px past the left one).
+    const w = Math.min(420, window.innerWidth - 16);
+    setAt(want && r ? { top: r.bottom + 4, right: Math.min(Math.max(8, window.innerWidth - r.right), window.innerWidth - w - 8) } : null);
   };
   const box = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
+  // FD-LAYOUTPROFILES: a profile's window (the popover closes for it); closed, the focus back on the button.
+  const [ask, setAsk] = useState<ProfileAsk | null>(null);
+  const openChange = useRef(onOpenChange);
+  openChange.current = onOpenChange;
+  useEffect(() => openChange.current?.(open), [open]);
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -84,8 +111,14 @@ export function LayoutPicker({ id, max, sync, onPick, onSync }: { id: string; ma
       </button>
       {at &&
         createPortal(
-        <div ref={pop} role="dialog" aria-label="Aranjarea graficelor" className="fixed z-[56] w-[min(420px,calc(100vw-1rem))] rounded-lg border border-line-strong bg-panel-2 p-2 shadow-pop" style={{ top: at.top, right: at.right }}>
-          <div className="max-h-[min(70vh,560px)] overflow-y-auto overscroll-contain">
+        <div
+          ref={pop}
+          role="dialog"
+          aria-label="Aranjarea graficelor"
+          className="fixed z-[56] w-[min(420px,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-lg border border-line-strong bg-panel-2 p-2 shadow-pop"
+          style={{ top: at.top, right: at.right, maxHeight: `calc(100dvh - ${Math.round(at.top) + 8}px)` }}
+        >
+          <div>
             {counts.map((n) => (
               <div key={n} className="flex items-center gap-1 py-0.5">
                 <span className="num w-5 shrink-0 text-center text-[12px] text-faint">{n}</span>
@@ -110,6 +143,16 @@ export function LayoutPicker({ id, max, sync, onPick, onSync }: { id: string; ma
               </div>
             ))}
           </div>
+          {profiles && (
+            <ProfilesSection
+              p={profiles}
+              onAsk={(a) => {
+                setOpen(false);
+                setAsk(a);
+              }}
+              onDone={() => setOpen(false)}
+            />
+          )}
           <div className="mt-2 border-t border-line pt-2">
             <p className="px-1 pb-1 text-[11.5px] font-semibold tracking-wide text-faint uppercase">Sincronizare în aranjare</p>
             {SYNC_ROWS.map((r) => (
@@ -120,6 +163,19 @@ export function LayoutPicker({ id, max, sync, onPick, onSync }: { id: string; ma
             ))}
           </div>
         </div>,
+          overlayRoot(),
+        )}
+      {ask &&
+        profiles &&
+        createPortal(
+          <ProfileDialog
+            ask={ask}
+            p={profiles}
+            onClose={() => {
+              setAsk(null);
+              requestAnimationFrame(() => button.current?.focus());
+            }}
+          />,
           overlayRoot(),
         )}
     </div>

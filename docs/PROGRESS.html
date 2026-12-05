@@ -3987,7 +3987,133 @@ Găsit pe drum și reparat la cererea ta: aranjarea se salva global, una pentru 
 <li>comisioanele deja păstrate se citesc din nou de la eToro;</li>
 <li>costul dinainte de trimitere ia comisionul după regulă (eToro îl subestima: 11,17 în loc de 11,25, 0,92 în loc de 1).</li>
 </ul>
-Acum comisioanele dau exact 573,66, iar numerarul reconstituit se potrivește la cent cu soldurile eToro în fiecare zi. <a href="functional-design.html#fd-etorofees">FD §3</a> · <a href="technical-design.html#td-etorofees">TD</a> · <a href="review-log.html#runda-385">runda 385</a>. Teste: tsc, 869 rapide. <strong>Nepublicat</strong>: cere un deploy.</li>
+Acum comisioanele dau exact 573,66, iar numerarul reconstituit se potrivește la cent cu soldurile eToro în fiecare zi. <a href="functional-design.html#fd-etorofees">FD §3</a> · <a href="technical-design.html#td-etorofees">TD</a> · <a href="review-log.html#runda-385">runda 385</a>. Teste: tsc, 865 rapide. <strong>Nepublicat</strong>: cere un deploy.</li>
+<li><input checked="" disabled="" type="checkbox"> FIX-ETOROAMOUNT (5 dec., „2. da”): la eToro, suma în USD a formularului e suma investită. Valoarea poziției (suma × levierul), marja, avertismentul despre disponibil, minimele eToro și conversia sumă ↔ unități a monedelor se socotesc acum pe ea (înainte, la 1.500 USD cu 5×: valoarea 1.500 și marja 300). <a href="functional-design.html#fix-etoroamount">FD</a> · <a href="technical-design.html#td-fix-etoroamount">TD</a> · <a href="review-log.html#runda-386">runda 386</a>. Teste: tsc, 865 rapide.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 2d18f1ee (corecturile FD-ETOROFEES din 5 dec. și FIX-ETOROAMOUNT, la „1. da, 2. da”, vineri noaptea, bursa închisă). Oprit la 23:30:44 UTC, Kudu 2d18f1ee, pornit la 23:32:26, primul răspuns la 23:33:27. Verificat:
+<ul>
+<li>pe contul real eToro, din Azure, doar citiri: istoricul dă comisioanele 573,66 USD, ca extrasul eToro;</li>
+<li>suita mare, după deploy: 180/180 fișiere, 1.746/1.746 teste.</li>
+</ul></li>
+<li><input checked="" disabled="" type="checkbox"> FD-VWAPEMA (5 dec., noaptea: „Scopul este să schimbăm complet indicatorul de VWAP … și boții vor folosi exact această strategie … vreau să îmi marchezi pe chart … riscul pe care îl iau și câștigul pe care îl aștept”). [DE] VWAP are acum strategia din video, iar graficul, Azi și boții VWAP folosesc același cod:
+<ul>
+<li><strong>LONG:</strong> după minimul zilei (sub VWAP), la prima traversare în sus a EMA 9 prin VWAP. Intrarea e la traversare, fără să aștepte închiderea: la nivelul K al lumânării, sau la deschiderea ei dacă a deschis deja peste K. <strong>SHORT:</strong> oglinda, de la maximul zilei;</li>
+<li>unitatea se măsoară de la minim la intrare; TP e la o unitate, SL la o treime (1:3), amândouă fixe;</li>
+<li>filtrele: ferestrele 10:00–10:45 și 10:46–13:30 New York (se pot debifa); după întoarcere, o EMA plată înseamnă fără intrare;</li>
+<li>ieșirile: SL, TP, „fără avans” (la 15 minute, dacă prețul e la mai puțin de un risc de intrare), închiderea înapoi peste VWAP (oprită implicit) și sfârșitul sesiunii;</li>
+<li>pe grafic, pe site și în iOS:
+<ul>
+<li>linia EMA 9;</li>
+<li>triunghiurile și etichetele TAKE PROFIT / STOP LOSS, ca înainte;</li>
+<li>pentru fiecare semnal, zona de risc (roșie) și zona de câștig (verde), cu „Target … (%)”, „Stop … (%)” și „R:R 1:3” când încap;</li>
+<li>linia „LOW OF DAY” / „HIGH OF DAY”, de la extremă la intrare;</li>
+<li>toate culorile și mărimile se schimbă din setări;</li>
+</ul></li>
+<li>boții VWAP se uită la preț la 5 secunde și intră când prețul atinge nivelul pregătit, cu SL-ul și TP-ul semnalului de pe grafic, trimise la broker. Ies după regulile din setările indicatorului. Boții salvați înainte se citesc cu mișcarea măsurată, fără „Ieșire după bandă” și fără „Doar în direcția zilei”.</li>
+</ul>
+<a href="functional-design.html#fd-vwapema">FD</a> · <a href="technical-design.html#td-vwapema">TD</a> · <a href="review-log.html#runda-387">runda 387</a> · <a href="review-log.html#runda-388">388</a> · <a href="review-log.html#runda-389">389</a> · <a href="review-log.html#runda-390">390</a>. Verificat pe schema de test (BTC/USDT 1m): site la 1440 și 390 px, iPad simulat. Semnalele desenate sunt cele calculate de motor pe aceleași lumânări. Teste: tsc, 871 rapide, 151 ale boților, 319 iOS. Fără deploy, niciun commit.
+<p><strong>Întrebări pentru dimineață</strong> (FD §9):</p>
+<ol>
+<li>Captura promisă din video n-a venit. Zonele sunt făcute ca uneltele de poziție din TradingView; le potrivesc după captură.</li>
+<li>„EMA plată”: e bine 3 lumânări la rând, cu cel mult 0,01% pe lumânare, socotite după întoarcerea EMA?</li>
+<li>„Fără avans”: e bine 15 minute și „cel puțin un risc peste intrare”? Sau 10 minute?</li>
+<li>„Hold above VWAP”: vrei ieșirea la o închidere sub VWAP pornită? Acum e oprită, pentru că SL-ul din video e sub VWAP.</li>
+<li>Minimul zilei: doar din sesiunea normală (de la 09:30), cum am făcut, sau și din pre-market?</li>
+<li>SHORT: „flat to rising VWAP” e o condiție (iar la LONG „flat to falling”)? Acum nu e.</li>
+<li>Crypto: ferestrele New York se aplică și monedelor, cum am făcut?</li>
+<li>Cardul VWAP din Azi: păstrez benzile sau arăt TP / SL ale ultimului semnal?</li>
+<li>Textele din zone apar doar când încap în zonă, deci de obicei pe graficul mărit. Le vrei mereu?</li>
+<li>Pe telefon, tabelul TP / SL acoperă eticheta TAKE PROFIT (așa era și înainte). Mut tabelul sus pe telefon?</li>
+</ol></li>
+<li><input checked="" disabled="" type="checkbox"> FD-VWAP235 (5 dec., răspunsurile la cele 10 întrebări, cu captura RKLB): [DE] VWAP pentru tranzacționarea 23/5 de la 6 dec.
+<ul>
+<li><strong>Ziua 23/5 la acțiuni:</strong> de la 20:00 New York, seara de dinainte, la 20:00 (la noi de la 03:00 la 03:00; prima tranzacție la 04:00), cu pauza 20:00–21:00. Nu mai există pre-market și after-hours separate: VWAP-ul, minimul zilei și semnalele țin toată ziua. Zilele de dinainte de 6 dec. nu au noaptea în date, deci încep tot la 04:00 New York.</li>
+<li><strong>Fără ferestre:</strong> semnalele vin oricând în zi.</li>
+<li><strong>Panta VWAP</strong> e o condiție nouă (pornită implicit): LONG doar printr-un VWAP plat sau în coborâre, SHORT doar printr-unul plat sau în urcare. Se măsoară pe 3 lumânări; plat înseamnă cel mult 0,01% pe lumânare, aceeași definiție ca la EMA. Ambele se schimbă din setări.</li>
+<li><strong>„Fără avans” la 10 minute</strong>, în loc de 15. Ieșirea la VWAP rămâne oprită.</li>
+<li><strong>Zonele, ca în captură:</strong> fără textele din zone și fără linia LOW OF DAY / HIGH OF DAY. Se pot porni din setări.</li>
+<li><strong>Boții VWAP pe acțiuni:</strong> închid la 19:59 New York (02:59 la noi), sau la 12:59 în zilele cu închidere devreme. Nu intră în pauză și pornesc din nou la 21:00.</li>
+<li><strong>Toți boții pe acțiuni</strong> au acum zilele 23/5 (FIX-BOTWEEKDAYS): de duminică la 21:00 până vineri la 20:00 New York, adică de luni la 04:00 până sâmbătă la 03:00 la noi. Înainte mergeau de luni la 07:00 până sâmbătă la 07:00 la noi.</li>
+<li><strong>Noaptea, datele se recitesc ca ziua</strong> (la 30 de secunde, nu la 15 minute), chiar dacă Nasdaq arată piața „închisă”.</li>
+</ul>
+<a href="functional-design.html#fd-vwap235">FD</a> · <a href="technical-design.html#td-vwap235">TD</a> · <a href="review-log.html#runda-391">runda 391</a> · <a href="review-log.html#runda-392">392</a> · <a href="review-log.html#runda-393">393</a> · <a href="review-log.html#runda-394">394</a>. Verificat pe un build din scratchpad, cu o schemă de test aruncabilă (ETH/USDT 5m de azi: zonele fără text și fără linia minimului). Teste: tsc, 856 rapide, 181 cu baza de date (boți, Azi, piață), 84 fără bază, 319 iOS. Fără deploy, fără commit.
+<p><strong>De verificat luni dimineață:</strong> prima noapte 23/5 e duminică la 21:00 New York (luni la 04:00 la noi). Nu se poate testa înainte dacă CNBC (lumânările), prețul live și starea Nasdaq arată noaptea. Dacă o arată, graficul, Azi și boții o folosesc fără alte schimbări. Dacă nu, noaptea lipsește din date și ziua începe tot la 04:00. Două lucruri rămân limitate la 04:00–20:00 până se vede cum arată datele: minutele live ale graficului (Yahoo, prețul CNBC) și prețul live al boților care nu sunt pe eToro.</p>
+<p><strong>Întrebări pentru dimineață</strong> (FD-VWAP235):</p>
+<ol>
+<li>(8, reformulată) Pe pagina Azi, cu strategia VWAP, fiecare card de monedă sau acțiune are: pe primul rând ultimul semnal („LONG 14:32, activ”) și, în dreapta, cât de departe e prețul de VWAP („+0,8σ”); dedesubt, trei rânduri cu prețuri: „Banda de sus”, „VWAP”, „Banda de jos”. Strategia nouă nu mai folosește benzile. Pun în locul lor „Intrare”, „Take profit” și „Stop loss” ale ultimului semnal, ca la cardurile Slingshot?</li>
+<li>(10, reformulată) Pe telefon, în colțul din dreapta jos al graficului, e un tabel mic cu TAKE PROFIT și STOP LOSS ale semnalului activ. Acoperă eticheta verde TAKE PROFIT de pe grafic, care stă tot jos, lângă preț. Mut tabelul sus pe telefon?</li>
+<li>Închiderile devreme (24 dec., 3 iulie, ziua de după Thanksgiving): bursele n-au spus cum arată în 23/5. Am presupus că ziua se termină la 13:00 și noaptea începe la 21:00. Rămâne așa până apare programul?</li>
+</ol></li>
+<li><input checked="" disabled="" type="checkbox"> FD-VWAPCARD (5 dec., „1. da. 2. scoate tabelul complet. 3. da”):
+<ul>
+<li>cardul VWAP din Azi arată Intrare, Take profit și Stop loss ale ultimului semnal, în locul benzilor (site și iOS);</li>
+<li>graficul nu mai are tabelul TP / SL, nici la [DE] VWAP, nici la Slingshot („da, îl scoți și pentru Slingshot”), iar bifele lor au dispărut din setări;</li>
+<li>închiderea devreme rămâne la 13:00 New York.</li>
+</ul>
+<a href="functional-design.html#fd-vwapcard">FD</a> · <a href="technical-design.html#td-vwapcard">TD</a> · <a href="review-log.html#runda-395">runda 395</a> · <a href="review-log.html#runda-396">396</a> · <a href="review-log.html#runda-397">397</a>. Teste: tsc, 856 rapide, scannerul pe schema de test, 319 iOS. Fără deploy, fără commit.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy e886993e (FD-VWAPEMA, FD-VWAP235, FD-VWAPCARD, la „ok, fă deploy”, sâmbătă la 11:34 RO, bursa închisă). Testat întâi local pe baza reală (fără migrări noi): ping 200, pagina 200, jurnal curat. Oprit la 09:34:18 UTC, gata pe Kudu, pornit la 09:36:01, <code>/api/ping</code> 200 la 09:36:59 UTC (~2 minute și 41 de secunde oprit). Verificat:
+<ul>
+<li>fișierele servite sunt cele din build-ul local;</li>
+<li>jurnalul e curat, în afară de 403-ul cunoscut al guardian-economics;</li>
+<li>suita mare de teste rulează după deploy, în fundal.</li>
+</ul>
+Aplicația iOS primește schimbările ei (cardul, fără tabel, setările noi) doar printr-un build nou al aplicației.</li>
+<li><input checked="" disabled="" type="checkbox"> Suita mare după deploy-ul e886993e: 1747/1749. Cele două teste picate:
+<ul>
+<li><code>server.test.ts</code> aștepta încă <code>levels</code> la [DE] VWAP, câmp scos de FD-VWAPEMA; testul e corectat;</li>
+<li>FIX-BOTDRAG a avut un deadlock pe baza de test, cu două rulări în paralel.</li>
+</ul>
+Ambele trec la reluare. Codul publicat nu e afectat.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fd-indtemplates">FD-INDTEMPLATES</a> / <a href="technical-design.html#td-indtemplates">TD</a> (5 dec., „Toate indicatoarele trebuie să aibă posibilitatea de a-și salva template-uri … Apply to all charts”), refăcut după răspunsuri („1. la salveaza. 2. b. 3. … toate au aplica … 4. … ambele … 5. a. 6. nu e nevoie”):
+<ul>
+<li>„Șablon ˅” în setările oricărui indicator (cei 118 standard, Slingshot, LMA, [DE] VWAP): „Salvează ca șablon…” (același nume întreabă înainte să înlocuiască), lista șabloanelor indicatorului, × șterge după o întrebare; cel mult 20 pentru un indicator; sunt ale contului;</li>
+<li>un șablon ales doar completează formularul, cu indiciul „… apasă Salvează ca să-l aplici.”; „Salvează” îl aplică pe copia aceasta, cu ochiul și înălțimea panoului (la premium: setările, ochiul pe grafic și panoul LMA, într-o cerere);</li>
+<li>„Aplică pe toate graficele” la toți indicatorii: fiecare copie, pe fiecare grafic al ambelor aranjări care are indicatorul (și pe cele ascunse, și pe celelalte copii de pe graficul curent), cu ochiul și înălțimea; nota „Aplicat pe N grafice.”;</li>
+<li>aplicația iOS (iPhone, iPad), în designul ei: „Șabloane” și „Valorile implicite” în bara foii, ecranul „Șabloane” (carduri, +, glisare / meniu, alerte), „Aplică pe toate graficele” lângă „Salvează”;</li>
+<li>runde <a href="review-log.html#runda-398">398</a> · <a href="review-log.html#runda-399">399</a> · <a href="review-log.html#runda-400">400</a> · <a href="review-log.html#runda-401">401</a>.</li>
+</ul>
+Teste: tsc; 871 rapide; iOS 319; verificat în Chrome la 1440 și 390 px și pe iPad (simulatorul 7DC53031). <code>server.test.ts</code> + <code>users.test.ts</code> (bază de date) 119/119.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fix-found5dec">FIX-FOUND5DEC</a> / <a href="technical-design.html#td-found5dec">TD</a> (5 dec., „1. Da. 2. Da. 3. Da.”):
+<ul>
+<li>FIX-LWCPOINTS: „Value is null” venea dintr-o eroare a lightweight-charts 5.2.1 (punctele de timp pierdute după un <code>setData</code> repetat al lumânărilor, singura serie cu date). Reparată de 5.3.0, la care trece biblioteca; scenariul LMA: 0 erori față de 5–18;</li>
+<li>butoanele legendei pe iPad în portret: raportat greșit, rândul se derulează deja (FIX-LEGENDROOM); fără schimbare;</li>
+<li>FIX-SAVEDNOTE: „Setările au fost salvate.” în bara fixă, la vedere pe formularele lungi (site și iOS);</li>
+<li>runde <a href="review-log.html#runda-402">402</a> · <a href="review-log.html#runda-403">403</a>.</li>
+</ul>
+Teste: tsc; 871 rapide; iOS 319; verificat în Chrome la 1440 și 390 px și pe iPad.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fd-layoutprofiles">FD-LAYOUTPROFILES</a> / <a href="technical-design.html#td-layoutprofiles">TD</a> (5 dec., „Când selectez un layout de grafic vreau să îl pot salva și să revin la el … un tab nou … să înceapă cu layout-ul de un singur simbol”; răspunsurile „1. A. 2. A. 3. A 4. A. 5. A.”; designul iOS aprobat: „Da.”):
+<ul>
+<li>un tab nou al site-ului și fiecare pornire a aplicației iOS încep cu un singur grafic. Graficele folosite ultima dată rămân ținute minte: o aranjare mai mare le aduce înapoi. Pe site, F5 păstrează ce avea tabul, iar un tab duplicat pornește cu unul. Pe iOS, aranjarea rămâne până la închiderea aplicației;</li>
+<li>„Profiluri” în meniul aranjării (site) și în foaia „Aranjarea graficelor” (iOS):
+<ul>
+<li>profilul încărcat și „modificat”, „Salvează”, „Salvează ca…” (același nume întreabă înainte de înlocuire), încărcare (cu întrebare peste schimbări nesalvate), redenumire și ștergere;</li>
+<li>cel mult 20, ale contului, aceleași pe site și pe iPhone / iPad;</li>
+<li>pe telefon, cele cu peste 4 grafice sunt gri;</li>
+</ul></li>
+<li>„Aplică pe toate graficele” ajunge și la celelalte taburi deschise;</li>
+<li>găsit pe drum și corectat (era necesar pentru profiluri): pe telefon, meniul aranjării ieșea din ecran în stânga;</li>
+<li>tabelul nou <code>chart_profiles</code> (migrația 25, doar creează tabelul);</li>
+<li>runde <a href="review-log.html#runda-404">404</a> · <a href="review-log.html#runda-405">405</a>.</li>
+</ul>
+Teste: tsc; 885 rapide; iOS 322; <code>server.test.ts</code> + <code>users.test.ts</code> (bază de date) 120/120; verificat în Chrome la 1440 și 390 px și pe iPad (simulatorul 7DC53031). Rândurile de iPhone nu au fost văzute pe ecran: le verifică utilizatorul pe telefonul lui.</li>
+<li><input checked="" disabled="" type="checkbox"> Deploy 2856bc46 (FD-INDTEMPLATES, FIX-FOUND5DEC, FD-LAYOUTPROFILES), la „Fă deploy”, sâmbătă la 16:25 RO.
+<ul>
+<li>Testat întâi local, pe o schemă de test, cu build-ul real și cu toate migrațiile: ping 200, pagina 200, <code>/api/chart-profiles</code> 401 fără sesiune și 200 cu sesiune, jurnal curat. Nu a pornit pe baza reală: ar fi aplicat migrația 25 de pe Mac, iar instanța veche ar fi refuzat apoi să pornească, pentru că baza ar fi fost „mai nouă”.</li>
+<li>Oprit la 14:25:21 UTC, gata pe Kudu, pornit la 14:27:00, <code>/api/ping</code> 200 la 14:27:55 UTC (~2 minute și 34 de secunde oprit).</li>
+<li>Verificat:
+<ul>
+<li>fișierele servite sunt cele din build-ul local;</li>
+<li>migrația 25 aplicată de instanța nouă (SELECT: versiunea 25, <code>chart_profiles</code> există, 0 rânduri);</li>
+<li>jurnalul e curat, în afară de 403-ul cunoscut al guardian-economics;</li>
+<li>suita completă de teste rulează după deploy, în fundal.</li>
+</ul></li>
+</ul>
+Aplicația iOS primește profilurile, pornirea cu un grafic și șabloanele doar printr-un build nou al aplicației.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fix-tplfocus">FIX-TPLFOCUS</a> / <a href="technical-design.html#td-tplfocus">TD</a> (5 dec., „dau click pe campul de denumire a sablonului si isi pierde instant focusul”):
+<ul>
+<li>în Safari, focusul sărea din câmpul de nume pe „Închide” la ~1,4 s după clic; fereastra (<code>Modal</code>) își așază acum focusul o singură dată, la deschidere;</li>
+<li>runda <a href="review-log.html#runda-406">406</a>.</li>
+</ul>
+Teste: tsc; 654; verificat în WebKit la 1440 și 390 px (șablon și profil salvate) și în Chrome. Nepublicat (nu s-a cerut deploy).</li>
 <li><input disabled="" type="checkbox"> Niciun commit.</li>
 </ul>
 </body></html>

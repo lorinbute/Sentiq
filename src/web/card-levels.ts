@@ -23,19 +23,23 @@ export function cardLevels(r: Pick<ScanRow, 'atr' | 'atrShort'>): CardLevel[] {
   });
 }
 
-/** FD-VWAPSIG: a VWAP card's levels, always the three of them (the card keeps its height when a signal comes or ends). */
+/**
+ * FD-VWAPSIG: a VWAP card's levels, always the three of them (the card keeps its height when a signal comes or ends).
+ * FD-VWAPCARD (5 Dec 2026, the user: „da”, to the entry, take profit and stop loss of the last signal in the bands'
+ * place): the last signal's; without one, „—” (null).
+ */
 export interface VwapLevel {
   key: string;
   label: string;
-  value: number;
+  value: number | null;
   tone: 'bull' | 'bear' | 'neutral';
 }
 
-export function vwapLevels(v: { upper: number; vwap: number; lower: number }): VwapLevel[] {
+export function vwapLevels(last: { entry: number; tp: number; sl: number } | null): VwapLevel[] {
   return [
-    { key: 'upper', label: 'Banda de sus', value: v.upper, tone: 'bull' },
-    { key: 'vwap', label: 'VWAP', value: v.vwap, tone: 'neutral' },
-    { key: 'lower', label: 'Banda de jos', value: v.lower, tone: 'bear' },
+    { key: 'entry', label: 'Intrare', value: last?.entry ?? null, tone: 'neutral' },
+    { key: 'tp', label: 'Take profit', value: last?.tp ?? null, tone: 'bull' },
+    { key: 'sl', label: 'Stop loss', value: last?.sl ?? null, tone: 'bear' },
   ];
 }
 

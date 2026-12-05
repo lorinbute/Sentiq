@@ -1,7 +1,7 @@
 // FD-TVLAYOUT §2: the screen's charts from the saved layout and the address.
 import { describe, expect, it } from 'vitest';
 import { ownOf, type ChartOwn } from '../../shared/chart-own.ts';
-import { cellsFor, chooseLayout, keyOf, sameLayout, targetOf, withOwnPart, withTimeframe } from './layout-cells.ts';
+import { atAddress, cellsFor, chooseLayout, keyOf, sameLayout, targetOf, withOwnPart, withTimeframe } from './layout-cells.ts';
 
 /** The common indicators (FD-CHARTOWN): what a chart saved before gets. */
 const C: ChartOwn = ownOf({ charts: { showLma: false }, studies: [] });
@@ -200,5 +200,18 @@ describe('FD-CHARTOWN: the charts’ own indicators', () => {
     expect(sameLayout(one, { ...one, cells: [{ symbol: 'A/USDT', tf: '1h', own: reordered }] })).toBe(true);
     expect(sameLayout(one, { ...one, cells: [{ symbol: 'A/USDT', tf: '1h', own: C }] })).toBe(false);
     expect(sameLayout(one, { ...one, cells: [{ symbol: 'A/USDT', tf: '1h' }] })).toBe(false);
+  });
+});
+
+describe('FD-LAYOUTPROFILES: a tab’s own layout again (atAddress)', () => {
+  const l = { id: '2-1', cells: [{ symbol: 'BTC/USDT', tf: '1h' as const }, { symbol: 'ETH/USDT', tf: '5m' as const }, { symbol: 'SOL/USDT', tf: '1d' as const }], active: 1 };
+  it('as it was when the address shows its active chart (a loaded profile’s other symbols stay, even with the symbol synced)', () => {
+    expect(atAddress(l, 'ETH/USDT', { symbol: true })).toEqual(l);
+  });
+  it('another symbol in the address: on the active chart (with the symbol synced, all); the active one clamped to the shown charts', () => {
+    expect(atAddress(l, 'stock:AAPL', { symbol: false }).cells.map((c) => c.symbol)).toEqual(['BTC/USDT', 'stock:AAPL', 'SOL/USDT']);
+    expect(atAddress(l, 'stock:AAPL', { symbol: true }).cells.map((c) => c.symbol)).toEqual(['stock:AAPL', 'stock:AAPL', 'stock:AAPL']);
+    expect(atAddress({ ...l, active: 2 }, 'BTC/USDT', { symbol: false })).toMatchObject({ active: 0, cells: [{ symbol: 'BTC/USDT' }, { symbol: 'ETH/USDT' }, { symbol: 'SOL/USDT' }] });
+    expect(atAddress({ ...l, id: 'nope' }, 'BTC/USDT', { symbol: false })).toMatchObject({ id: '1-1', active: 0 });
   });
 });

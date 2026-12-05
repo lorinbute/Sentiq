@@ -292,6 +292,111 @@ export class HSegments implements ISeriesPrimitive<Time> {
   }
 }
 
+// ---------------- FD-VWAPEMA: the risk / reward zones ----------------
+
+/** A rectangle from a candle to another between two prices (its fill with its opacity), with texts by its edges. */
+export interface Zone {
+  fromBar: number;
+  toBar: number;
+  top: number;
+  bottom: number;
+  fill: string;
+  texts: { text: string; color: string; size: number; edge: 'top' | 'bottom' }[];
+}
+
+interface DrawnZone {
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+  zone: Zone;
+}
+
+class ZonesRenderer implements IPrimitivePaneRenderer {
+  private readonly items: DrawnZone[];
+  constructor(items: DrawnZone[]) {
+    this.items = items;
+  }
+  draw(target: CanvasRenderingTarget2D): void {
+    target.useBitmapCoordinateSpace(({ context: ctx, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
+      for (const it of this.items) {
+        const x = Math.round(Math.min(it.x1, it.x2) * hr);
+        const w = Math.max(1, Math.round(Math.abs(it.x2 - it.x1) * hr));
+        const top = Math.round(Math.min(it.y1, it.y2) * vr);
+        const h = Math.max(1, Math.round(Math.abs(it.y2 - it.y1) * vr));
+        ctx.fillStyle = it.zone.fill;
+        ctx.fillRect(x, top, w, h);
+        // The texts, in their order, while the zone has room for them (its height, each one's width): never over each
+        // other nor past the zone's edge.
+        let room = h - 3 * vr;
+        for (const t of it.zone.texts) {
+          const fs = t.size * vr;
+          const line = fs * 1.25 + 3 * vr;
+          if (room < line) break;
+          ctx.font = `600 ${fs}px "Geist Variable", system-ui, sans-serif`;
+          if (ctx.measureText(t.text).width > w - 8 * hr) continue;
+          room -= line;
+          ctx.fillStyle = t.color;
+          ctx.textBaseline = t.edge === 'top' ? 'top' : 'bottom';
+          ctx.fillText(t.text, x + 4 * hr, t.edge === 'top' ? top + 3 * vr : top + h - 3 * vr);
+        }
+      }
+    });
+  }
+}
+
+class ZonesView implements IPrimitivePaneView {
+  private readonly source: Zones;
+  private items: DrawnZone[] = [];
+  constructor(source: Zones) {
+    this.source = source;
+  }
+  // Under the candles, as TradingView's position tools: the candles stay readable over them.
+  zOrder() {
+    return 'bottom' as const;
+  }
+  update(): void {
+    const a = this.source.attachedTo;
+    this.items = [];
+    if (!a) return;
+    const ts = a.chart.timeScale();
+    for (const zone of this.source.zones) {
+      const x1 = ts.logicalToCoordinate(zone.fromBar as Logical);
+      const x2 = ts.logicalToCoordinate(zone.toBar as Logical);
+      const y1 = a.series.priceToCoordinate(zone.top);
+      const y2 = a.series.priceToCoordinate(zone.bottom);
+      if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+      this.items.push({ x1, x2, y1, y2, zone });
+    }
+  }
+  renderer(): IPrimitivePaneRenderer {
+    return new ZonesRenderer(this.items);
+  }
+}
+
+export class Zones implements ISeriesPrimitive<Time> {
+  attachedTo: Attached | null = null;
+  zones: Zone[] = [];
+  private readonly views: ZonesView[] = [new ZonesView(this)];
+
+  attached(p: SeriesAttachedParameter<Time>): void {
+    this.attachedTo = { chart: p.chart as IChartApi, series: p.series as ISeriesApi<SeriesType>, requestUpdate: p.requestUpdate };
+  }
+  detached(): void {
+    this.attachedTo = null;
+  }
+  setData(zones: Zone[]): void {
+    this.zones = zones;
+    this.attachedTo?.requestUpdate();
+  }
+  updateAllViews(): void {
+    for (const v of this.views) v.update();
+  }
+  paneViews(): readonly IPrimitivePaneView[] {
+    return this.views;
+  }
+}
+
 // ---------------- LMA: gradient fill between the signal and 0 ----------------
 
 /** One bar of the LMA plot; the index in the array is the bar's logical index. */

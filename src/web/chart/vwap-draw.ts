@@ -1,11 +1,12 @@
 // FD-VWAPIND: what "[DE] VWAP" draws over the candles, as Slingshot's (slingshot-draw.ts): the LONG / SHORT triangles and
-// their TAKE PROFIT / STOP LOSS / EXIT labels, the levels of each side's latest signal with their labels, the TP/SL table.
-// Pure, shared by the chart page and the iOS app's chart engine.
+// their TAKE PROFIT / STOP LOSS / EXIT labels, the levels of each side's latest signal with their labels. FD-VWAPEMA: each
+// signal's risk / reward zones and the measured move from the day's low. FD-VWAPCARD: no TP/SL table (the user: „scoate
+// tabelul complet”). Pure, shared by the chart page and the iOS app's chart engine.
 import type { Candle } from '../../shared/indicator/slingshot.ts';
 import type { SignalSizeName } from '../../shared/indicator/params.ts';
 import type { VwapIndParams } from '../../shared/indicator/vwap-params.ts';
 import { latestBySide, type VwapIndMarker, type VwapIndResult, type VwapIndSignal } from '../../shared/indicator/vwap-indicator.ts';
-import type { Segment, ShapeLabel } from './primitives.ts';
+import type { Segment, ShapeLabel, Zone } from './primitives.ts';
 import { SIGNAL_SIZES, styleOf, textPx } from './slingshot-draw.ts';
 
 const TEXT: Record<VwapIndMarker['kind'], string> = { signal: '', tp: 'TAKE PROFIT', sl: 'STOP LOSS', exit: 'EXIT' };
@@ -76,22 +77,70 @@ export function vwapSegments(r: Pick<VwapIndResult, 'signals' | 'forming'>, p: V
       if (p.showLines) out.push({ fromBar: s.bar, toBar, price: l.price, color: lk.color, width: lk.width, style: lk.style });
       if (p.showLabels) out.push({ fromBar: labelBar, toBar: labelBar, price: l.price, color: lk.color, width: 0, style: 'solid', label: { text: [l.text, fmt(l.price)], bar: labelBar, placement: l.placement, size: lk.size } });
     }
+    // FD-VWAPEMA: the measured move: the day's low (a SHORT: high) the unit counts from, from its candle to the entry.
+    if (p.showMove && s.extremeBar < s.bar) {
+      out.push({
+        fromBar: s.extremeBar,
+        toBar: s.bar,
+        price: s.extreme,
+        color: p.moveColor,
+        width: p.moveWidth,
+        style: styleOf(p.moveStyle),
+        label: { text: [short ? 'HIGH OF DAY' : 'LOW OF DAY'], bar: s.extremeBar, placement: short ? 'above' : 'below', size: textPx(p.zoneTextSize) },
+      });
+    }
   }
   return out;
 }
 
-/** The TP/SL table's rows: each shown signal's levels (a take profit after the band: none, said in words). */
-export interface VwapTableRow {
-  side: 'long' | 'short';
-  tp: number | null;
-  sl: number;
-  tpColor: string;
-  slColor: string;
-  /** The signal is still forming (its candle not closed). */
-  forming: boolean;
+/** A colour without its opacity (#RRGGBBAA → #RRGGBB): a zone's text over its fill. */
+const opaque = (c: string): string => (/^#[0-9a-fA-F]{8}$/.test(c) ? c.slice(0, 7) : c);
+/** A ratio risk first (the user's way, „1:3”), its reward to two decimals. */
+export const rrRatio = (entry: number, sl: number, tp: number): string => {
+  const risk = Math.abs(entry - sl);
+  return risk > 0 ? `1:${Math.round((Math.abs(tp - entry) / risk) * 100) / 100}` : '—';
+};
+
+/**
+ * FD-VWAPEMA: each signal's zones, as TradingView's position tools: the reward's from the entry to the take profit, the
+ * risk's from the entry to the stop loss, from its candle to its end (active: past the last candle by „Levels Right
+ * Extension”), each with its text by its outer edge (the target's, the stop's, their distance in percent) and the ratio
+ * by the entry.
+ */
+export function vwapZones(r: Pick<VwapIndResult, 'signals' | 'forming'>, p: VwapIndParams, candleCount: number, precision: number): Zone[] {
+  if (!p.showZones) return [];
+  const out: Zone[] = [];
+  const size = textPx(p.zoneTextSize);
+  const fmt = (v: number) => v.toFixed(precision);
+  for (const s of r.forming ? [...r.signals, r.forming] : r.signals) {
+    const long = s.side === 'long';
+    const toBar = s.closedBar ?? candleCount - 1 + p.levelExtend;
+    const pct = (v: number) => `${((Math.abs(v - s.entry) / Math.abs(s.entry)) * 100).toFixed(2)}%`;
+    const reward = opaque(p.rewardColor);
+    const risk = opaque(p.riskColor);
+    const say = p.showZoneText;
+    out.push({
+      fromBar: s.bar,
+      toBar,
+      top: long ? s.tp : s.entry,
+      bottom: long ? s.entry : s.tp,
+      fill: p.rewardColor,
+      texts: say
+        ? [
+            { text: `Target ${fmt(s.tp)} (${pct(s.tp)})`, color: reward, size, edge: long ? 'top' : 'bottom' },
+            { text: `R:R ${rrRatio(s.entry, s.sl, s.tp)}`, color: reward, size, edge: long ? 'bottom' : 'top' },
+          ]
+        : [],
+    });
+    out.push({
+      fromBar: s.bar,
+      toBar,
+      top: long ? s.entry : s.sl,
+      bottom: long ? s.sl : s.entry,
+      fill: p.riskColor,
+      texts: say ? [{ text: `Stop ${fmt(s.sl)} (${pct(s.sl)})`, color: risk, size, edge: long ? 'bottom' : 'top' }] : [],
+    });
+  }
+  return out;
 }
 
-export function vwapTable(r: Pick<VwapIndResult, 'signals' | 'forming'>, p: VwapIndParams): VwapTableRow[] {
-  if (!p.showTable) return [];
-  return shownLevels(r, p).map((s) => ({ side: s.side, tp: s.tp, sl: s.sl, tpColor: s.side === 'short' ? p.shortTpLineColor : p.longTpLineColor, slColor: s.side === 'short' ? p.shortSlLineColor : p.longSlLineColor, forming: s.provisional }));
-}

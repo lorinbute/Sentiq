@@ -111,11 +111,11 @@ export function BotsDialog({ seed, onClose, start, onDone }: { seed: BotSeed; on
             text="Intră pe setup-urile Slingshot în formare (sau doar pe semnalele confirmate, la alegere), doar când scorul pieței (scorul zilei, aria, sentimentul general, știrile simbolului și structura) e de partea lor: long-urile de la pragul lor în sus, short-urile de la pragul lor în jos; opțional, AI-ul tău confirmă. Ieșirea: SL-ul și TP-ul semnalului, sau ale tale, în procente de la intrare (de exemplu 1% și 2%, adică 1:2)."
             onClick={() => setView({ kind: 'form', form: initialForm(seed, 'premium') })}
           />
-          {/* FD-VWAPBOT: the user's VWAP rule, with the same Sentiq filter. */}
+          {/* FD-VWAPBOT: [DE] VWAP's strategy (FD-VWAPEMA: the video's), with the same Sentiq filter. */}
           <Choice
             icon={Activity}
             title="VWAP + sentimentul Sentiq"
-            text="Intră când o lumânare închide peste VWAP după una sub el (short: invers), doar când scorul pieței (cu panta VWAP) e de partea lui; opțional doar în direcția zilei și cu AI-ul tău. Ieșirea: TP la bandă (sau, la alegere, abia la 2 lumânări opuse după bandă), închiderea înapoi peste / sub VWAP, sfârșitul sesiunii."
+            text="Intră după minimul zilei, la traversarea EMA 9 prin VWAP în sus (short: de la maximul zilei, în jos), fără să aștepte închiderea lumânării; doar când scorul pieței (cu panta VWAP) e de partea lui, opțional cu AI-ul tău. Ieșirea: TP la o unitate de la minim la traversare, SL la o treime (1:3), sfârșitul sesiunii."
             onClick={() => setView({ kind: 'form', form: initialForm(seed, 'vwap') })}
           />
         </div>

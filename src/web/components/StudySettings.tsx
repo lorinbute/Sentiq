@@ -1,6 +1,7 @@
 // The settings of one standard indicator (FD-INDICATORS §3): the "Intrări" tab with exactly TradingView's inputs (names,
 // groups, defaults, limits, lists, tooltips; an input that depends on another greyed out while it does not apply) and the
 // "Stil" tab with its lines and horizontal lines. "Salvează" applies and remembers; "Valorile implicite" fills the form.
+// FD-INDTEMPLATES: „Șablon ˅” (the account's templates of the indicator) and „Aplică pe toate graficele”.
 import { useEffect, useId, useState } from 'react';
 import { clsx } from 'clsx';
 import type { IndicatorResult, InputConfig, PlotConfig } from 'oakscriptjs';
@@ -36,6 +37,9 @@ import { ColorPicker } from './ColorPicker.tsx';
 import { InfoTip } from './InfoTip.tsx';
 import { useEmbedded } from '../embed.ts';
 import { HostSetters, useHostForm, type HostForm } from '../host-form.ts';
+import { templateDeleted, templateSaved, templateWaiting, type StudyTemplate } from '../../shared/indicator-templates.ts';
+import { appliedNote, lookOf } from '../chart/apply-all.ts';
+import { TemplateMenu } from './TemplateMenu.tsx';
 
 export function StudySettings({
   name,
@@ -44,6 +48,10 @@ export function StudySettings({
   study,
   result,
   onSave,
+  templates,
+  onSaveTemplate,
+  onDeleteTemplate,
+  onApplyAll,
 }: {
   name: string;
   mod: StudyModule;
@@ -52,6 +60,13 @@ export function StudySettings({
   /** Its current result: the fills it draws now are listed with the declared ones (FD-FILLS). */
   result: IndicatorResult | null;
   onSave: (next: Study) => Promise<unknown>;
+  /** FD-INDTEMPLATES: the indicator's templates, as saved. */
+  templates: readonly StudyTemplate[];
+  /** Saves a template (one of the same name replaced); rejects when the list is full or the server refuses. */
+  onSaveTemplate: (t: StudyTemplate) => Promise<unknown>;
+  onDeleteTemplate: (name: string) => Promise<unknown>;
+  /** „Aplică pe toate graficele” (a chart of the Charts screen): resolves with the charts that have the indicator. */
+  onApplyAll?: (next: Study) => Promise<number>;
 }) {
   const formId = useId();
   // Sentiq.iOS FD-V3-S19: in the app the form is drawn natively from its description (below), the drawer hidden.
@@ -62,10 +77,18 @@ export function StudySettings({
   const [draft, setDraft] = useState<StudyDraft>(initial);
   const [invalid, setInvalid] = useState<string | null>(null);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | { error: unknown }>('idle');
+  // FD-INDTEMPLATES: what a template or „Aplică pe toate graficele” did, in place of „Setările au fost salvate.”.
+  const [note, setNote] = useState<string | null>(null);
+  // FD-INDTEMPLATES §3 (the user: „2. b”): a template's eye and pane height, waiting for „Salvează” (the form has no field
+  // for them); null: the copy's own stay.
+  const [pending, setPending] = useState<({ template: string } & Pick<Study, 'visible' | 'height'>) | null>(null);
   // A save elsewhere (another tab, the defaults of another instance) resets the form only when the saved values change.
   const savedKey = JSON.stringify([study.uid, study.inputs, study.plots, study.hlines, study.fills]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => setDraft(initial()), [savedKey]);
+  useEffect(() => {
+    setDraft(initial());
+    setPending(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedKey]);
 
   const setInput = (id: string, v: unknown) => setDraft(inputSetter(id, v));
   const setPlot = (...a: Parameters<typeof plotSetter>) => setDraft(plotSetter(...a));
@@ -159,22 +182,57 @@ export function StudySettings({
     );
   };
 
-  const save = async () => {
-    const problem = checkStudyDraft(mod, draft, active);
+  /** The draft checked (its problem shown, on its tab), as it would be saved; null when it cannot be. */
+  const checked = (d: StudyDraft = draft): Study | null => {
+    const problem = checkStudyDraft(mod, d, activeIn(runtime.isInputActive, mod, d));
     if (problem) {
       setInvalid(problem.invalid);
       setTab(problem.tab);
-      return;
+      return null;
     }
     setInvalid(null);
-    const next = studyToSave(study, mod, draft);
+    const next = studyToSave(study, mod, d);
+    if (!pending) return next;
+    const { height: _height, ...rest } = next;
+    return { ...rest, visible: pending.visible, ...(pending.height !== undefined ? { height: pending.height } : {}) };
+  };
+  /** Saves `next` with `send`; `done`: the note after (none: „Setările au fost salvate.”). */
+  const run = async <T,>(send: () => Promise<T>, done?: (r: T) => string) => {
+    setNote(null);
     setStatus('saving');
     try {
-      await onSave(next);
+      const r = await send();
       setStatus('saved');
+      setPending(null);
+      if (done) setNote(done(r));
     } catch (error) {
       setStatus({ error });
     }
+  };
+  const save = async () => {
+    const next = checked();
+    if (next) await run(() => onSave(next));
+  };
+  // FD-INDTEMPLATES §3 (the user: „1. la salvează”): the template in the form, its eye and pane height waiting with it;
+  // „Salvează” (or „Aplică pe toate graficele”) applies them, with the usual checks.
+  const applyTemplate = (name: string) => {
+    const t = templates.find((x) => x.name === name);
+    if (!t) return;
+    setDraft(studyDraftOf(mod, { ...study, inputs: t.inputs, plots: t.plots, hlines: t.hlines, fills: t.fills }));
+    setPending({ template: t.name, visible: t.visible, ...(t.height !== undefined ? { height: t.height } : {}) });
+    setInvalid(null);
+    setStatus('idle');
+    setNote(null);
+  };
+  // FD-INDTEMPLATES §5: on every copy of the indicator on every chart, this one included.
+  const applyAll = () => {
+    const next = checked();
+    if (next && onApplyAll) void run(() => onApplyAll(next), appliedNote);
+  };
+  const defaults = () => {
+    setInvalid(null);
+    setDraft(studyDefaults(mod));
+    setPending(null);
   };
 
   const plots = stylePlots(mod);
@@ -191,10 +249,7 @@ export function StudySettings({
     : null;
   useHostForm(embedded, hostForm, host, {
     save: () => void save(),
-    defaults: () => {
-      setInvalid(null);
-      setDraft(studyDefaults(mod));
-    },
+    defaults,
     tab: setTab,
   });
 
@@ -346,21 +401,45 @@ export function StudySettings({
       )}
       {invalid && <div className="mt-3 text-[13px] text-bear">{invalid}</div>}
       {typeof status === 'object' && <div className="mt-3 text-[13px] text-bear">{errorMessage(status.error)}</div>}
-      {status === 'saved' && !invalid && <div className="mt-3 text-[13px] text-bull">Setările au fost salvate.</div>}
-      <div className="sticky bottom-0 z-10 -mx-5 mt-auto flex gap-2 border-t border-line bg-panel px-5 py-4">
-        <button className="btn btn-primary" disabled={status === 'saving'}>
-          Salvează
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            setInvalid(null);
-            setDraft(studyDefaults(mod));
-          }}
-        >
-          Valorile implicite
-        </button>
+      <div className="sticky bottom-0 z-10 -mx-5 mt-auto flex flex-col gap-2 border-t border-line bg-panel px-5 py-4">
+        {/* FD-INDTEMPLATES: a template waiting for „Salvează”, said right above it in a quiet tone (not a success yet). */}
+        {pending && status !== 'saving' && !invalid && status !== 'saved' && <p className="text-[13px] text-muted">{templateWaiting(pending.template)}</p>}
+        {/* „Aplicat pe N grafice.”, a template saved or deleted, „Setările au fost salvate.”: in view on a long form too. */}
+        {status !== 'saving' && !invalid && (note || status === 'saved') && <p className="text-[13px] text-bull">{note ?? 'Setările au fost salvate.'}</p>}
+        {/* FD-INDTEMPLATES: the templates and „Aplică pe toate graficele” above the save. */}
+        <div className="flex flex-wrap items-center gap-2">
+          <TemplateMenu
+            names={templates.map((t) => t.name)}
+            busy={status === 'saving'}
+            onApply={applyTemplate}
+            beforeSave={() => checked() !== null}
+            onSave={async (templateName) => {
+              const next = checked();
+              if (!next) throw new Error('Valorile din formular nu sunt valide.');
+              await onSaveTemplate({ name: templateName, ...lookOf(next) });
+              setStatus('idle');
+              setNote(templateSaved(templateName));
+            }}
+            onDelete={async (templateName) => {
+              await onDeleteTemplate(templateName);
+              setStatus('idle');
+              setNote(templateDeleted(templateName));
+            }}
+          />
+          {onApplyAll && (
+            <button type="button" className="btn" disabled={status === 'saving'} onClick={applyAll}>
+              Aplică pe toate graficele
+            </button>
+          )}
+        </div>
+        <div className="flex gap-2">
+          <button className="btn btn-primary" disabled={status === 'saving'}>
+            Salvează
+          </button>
+          <button type="button" className="btn" onClick={defaults}>
+            Valorile implicite
+          </button>
+        </div>
       </div>
     </form>
   );

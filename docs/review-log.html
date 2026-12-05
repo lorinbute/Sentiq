@@ -10341,6 +10341,350 @@ Fără alte probleme.</li>
 <li><strong>Costul înainte de trimitere</strong> (<code>POST info/costs</code> pe contul real): endpoint-ul răspunde, cu spread și overnight. TSLA 1.500 la 5×: 11,17, spread 3,44, overnight 2,23. NVDA / AAPL: 0,15 la 100, 0,92 la 616,63, 3 la 2.000 (1×), 1,84 la 616,63 la 2×.</li>
 <li><strong>Problemă găsită:</strong> <code>transactionFee</code> din răspuns e tariful pe suma din care s-a scăzut comisionul (11,17 = 0,15% × (1.500 − 11,17) × 5), iar la o acțiune reală e 0,15% în loc de 1 USD. eToro încasează tariful pe toată valoarea, peste sumă: ordinul de 250 la 5× a plătit 1,87, cu 251,87 blocați. La acțiunile reale a încasat 1 USD (pe 310,78 și pe 616,63, unde răspunsul dă 0,47 și 0,92). Reparat: comisionul unei acțiuni e al regulii, restul (spread, overnight, <code>sdrt</code>) din răspuns; la o monedă rămâne răspunsul. Testat cu răspunsurile reale.</li>
 <li><strong>Încă o dată, problema veche găsită pe 5 dec.</strong> (raportată, nereparată, așteaptă răspunsul): <code>normalize</code> arată pentru 1.500 la 5× valoarea 1.500 și marja 300; corect ar fi 7.500 și 1.500.</li>
-<li>Teste: tsc, 869 rapide; suita mare după deploy: 180/180, 1.741/1.741. Fără deploy pentru reparații. Zero probleme rămase în FD-ETOROFEES.</li>
+<li>Teste: tsc, 865 rapide; suita mare după deploy: 180/180, 1.741/1.741. Fără deploy pentru reparații. Zero probleme rămase în FD-ETOROFEES.</li>
+</ul>
+<h2 id="runda-386">Runda 386 — FIX-ETOROAMOUNT (5 dec 2026)</h2>
+<ul>
+<li>Rădăcina: în <code>normalize</code> și în <code>etoroSize</code>, „suma” eToro era luată drept valoarea poziției, nu suma investită. Confirmat pe ordinele reale: 250 USD la 5× au marja 250, expunerea 1.250, comisionul 1,87 și 251,87 blocați.</li>
+<li><strong>Problemă găsită (gravă, la monede):</strong> conversia sumă ↔ unități nu ținea cont de levier, deci o monedă cu levier 2× primită doar ca sumă deschidea dublul cantității scrise. Reparat împreună cu restul, cu test.</li>
+<li><strong>Problemă găsită (test):</strong> testul minimului la 2× consfințea greșeala („40 USD of exposure is 20 from the account”). Rescris: 20 refuzat, 25 primit.</li>
+<li>Verificat ce depinde de <code>value</code>, <code>margin</code> și <code>amount</code> din previzualizare:
+<ul>
+<li>site-ul și iOS nu le mai afișează (FD-ONECLICK);</li>
+<li>jurnalul de ordine și <code>OrderResult.amount</code> primesc acum unitățile corecte;</li>
+<li>boții eToro trimit unități (<code>amountIn: 'base'</code>), deci nu sunt atinși;</li>
+<li>textul notificării (<code>budgetSum</code>) socotea deja suma corect.</li>
+</ul></li>
+<li>Teste: tsc, 865 rapide. Zero probleme rămase.</li>
+</ul>
+<h2 id="runda-387">Runda 387 — FD-VWAPEMA (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>motorul <code>runVwapIndicator</code>, citit de la cap la coadă;</li>
+<li>partea VWAP a botului (<code>vwapRun</code>, <code>vwapCross</code>, <code>onVwapBar</code>, <code>vwapStallOf</code>, <code>vwapCloseExit</code>);</li>
+<li>desenul (<code>vwap-draw.ts</code>), formularul și ce primește AI-ul;</li>
+<li>pe site, în Chrome silențios, pe o schemă de test, BTC/USDT 1m: EMA, semnalele LONG / SHORT, zonele de risc și câștig, „HIGH OF DAY”, tabelul, formularul de setări, telefonul la 390 px (fără depășire orizontală). Semnalele desenate sunt cele calculate de motor pe aceleași lumânări (LONG 00:17 UTC închis la SL, SHORT 00:34 activ).</li>
+</ul></li>
+<li><strong>Problemă găsită (grafic):</strong> pe o lumânare deschisă deja dincolo de K, intrarea e la deschidere și toată lumânarea vine după ea. Totuși, graficul socotea stop loss-ul doar la închidere. Reparat: și minimul care atinge SL-ul încheie semnalul, inclusiv pe lumânarea încă deschisă. Test, plus oglinda SHORT.</li>
+<li><strong>Problemă găsită (gravă, paritate grafic ↔ bot):</strong> botul lua intrarea și nivelurile de la K, iar graficul de la deschiderea lumânării, când aceasta s-a deschis dincolo de K. E cazul obișnuit: închiderea de dinainte e deja peste nivelul următor, iar EMA încă sub VWAP. Rezultatul: TP și SL diferite de cele de pe grafic. Reparat: <code>vwapCrossCandidates</code> primește deschiderea (lumânarea în curs din lista citită, altfel închiderea de dinainte). Două teste:
+<ul>
+<li>un test pur;</li>
+<li>un test al motorului: închiderea 98,23 e sub K (98,67) și peste nivelul următor (98,20); botul intră cu nivelurile semnalului de pe grafic.</li>
+</ul></li>
+<li><strong>Problemă găsită (formular):</strong> bifa de pe rândul „Reward Zone” ascundea și zona de risc. Reparat cum cerea FD-ul: bifă separată „Show Risk/Reward Zones”, iar culorile zonelor sunt active doar cu ea. Am adăugat și explicația la „Minutes Without Progress”.</li>
+<li><strong>Problemă găsită (texte):</strong>
+<ul>
+<li>jurnalul botului și AI-ul spuneau „traversare” despre intrare, deși intrarea poate fi deschiderea lumânării;</li>
+<li>mesajul despre ferestre le numea pe amândouă, chiar și cu una singură bifată;</li>
+<li>instrucțiunile AI-ului dădeau ferestrele ca fixe.</li>
+</ul>Reparat; testele motorului verifică textele noi.</li>
+<li>Am scos din <code>vwap-draw.ts</code> un comentariu rămas de la strategia veche (TP „după bandă”).</li>
+<li>Observat, existent dinainte, neschimbat:
+<ul>
+<li>pe telefon, tabelul TP/SL acoperă eticheta TAKE PROFIT;</li>
+<li>o etichetă care s-ar suprapune cu alta rămâne doar cu triunghiul (FD-VWAPIND).</li>
+</ul>Le-am trecut în întrebări.</li>
+<li>Teste: indicatorul 18/18, partea pură a botului 5/5, motorul VWAP 9/9, desenul 6/6; tsc. Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-388">Runda 388 — FD-VWAPEMA (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparațiile rundei 387, citite din nou;</li>
+<li>formularul pe site, după reconstruirea build-ului de audit: bifa „Show Risk/Reward Zones”, iar culorile zonelor sunt active doar cu ea;</li>
+<li><code>ChartCore.js</code> reconstruit (formularul iOS are bifa nouă); aplicația iOS compilează pentru simulator.</li>
+</ul></li>
+<li><strong>Problemă găsită (texte):</strong> mai rămăseseră texte care spuneau „la traversare” despre intrare, sau care dădeau ferestrele ca fixe:
+<ul>
+<li>jurnalul botului, la „prețul a trecut deja” și la refuzurile unei intrări la traversare;</li>
+<li>rezumatul botului;</li>
+<li>explicația de pe Azi;</li>
+<li>formularul botului, pe site și în iOS.</li>
+</ul>Acum spun „intrarea semnalului” și „ferestrele bifate (implicit …)”.</li>
+<li>FD §9 are două întrebări noi: textele din zone, care apar doar când încap, și tabelul de pe telefon.</li>
+<li>Teste: tsc, 871 rapide, motorul VWAP 9/9. Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-389">Runda 389 — FD-VWAPEMA (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>setările indicatorului (<code>vwap-params.ts</code>), schema botului și citirea configurațiilor vechi (<code>upgradeVwap</code>);</li>
+<li>scanner-ul și cardul din Azi;</li>
+<li>desenul zonelor în iOS (aceeași regulă ca pe site: textul doar dacă încape, ca înălțime și lățime);</li>
+<li>testele iOS pe iPad-ul simulat 7DC53031.</li>
+</ul></li>
+<li><strong>Problemă găsită (iOS, teste):</strong> <code>VwapTests.swift</code> nu se mai compila, pentru că folosea câmpurile scoase (<code>vAfterBand</code>, <code>vDayTrend</code>) și nivelurile „vwap”. Rescris:
+<ul>
+<li>nivelurile „move” și citirea unui bot vechi cu „vwap” ca „move”;</li>
+<li>motivul „fără avans”;</li>
+<li>un test nou: modelul cu EMA și zonele se decodează, iar un model fără ele (un motor mai vechi) se citește fără ele.</li>
+</ul></li>
+<li><strong>Problemă găsită (texte vechi):</strong> descrierea strategiei VWAP era încă cea veche („o lumânare închide peste VWAP … TP la bandă”) în trei locuri: în Setări pe site, în nota strategiei implicite din iOS și sub cardurile din Azi în iOS. Am rescris-o cu strategia nouă.</li>
+<li>Am scos rezerva „după bandă” din tabelul TP / SL (site și iOS), pentru că take profit-ul nu mai lipsește niciodată, și comentariul vechi „at least one side” din <code>vwap-params.ts</code>.</li>
+<li>Teste: tsc; iOS 319/319. Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-390">Runda 390 — FD-VWAPEMA (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparațiile rundei 389, citite din nou;</li>
+<li>că nu mai rămân urme ale strategiei vechi: <code>afterBand</code>, <code>dayTrend</code> și „după bandă” mai apar doar în citirea boților salvați înainte și în testele ei;</li>
+<li>că nu au rămas resturi de depanare în diff (site, server, iOS);</li>
+<li>graficul pe iPad-ul simulat 7DC53031, pe schema de test: EMA, VWAP și benzile, LONG-ul închis la stop loss, SHORT-ul cu zonele de risc și câștig până la ieșirea „fără avans”. Scara automată încadrează datele; scara până la 74.000 de la deschidere era o scară manuală rămasă de la sesiunile trecute.</li>
+</ul></li>
+<li>Teste: tsc, 871 rapide, 151 ale boților (pe schemele de test), iOS 319/319.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-391">Runda 391 — FD-VWAP235 (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>ziua 23/5 în <code>vwapBands</code>, <code>sessionDayOf</code>, <code>regularSessionOf</code>, <code>runVwapIndicator</code> (<code>sameDay</code>, <code>sessionOver</code>, <code>bounded</code>): perioada nouă la 21:00, înainte de 6 dec. tot la 04:00; vinerea la 20:00 trece în ziua de luni; ora de vară se schimbă duminică la 02:00, când nu se tranzacționează;</li>
+<li>panta VWAP (<code>vwapAgainst</code>): nu trece de prima lumânare a zilei; cu o singură lumânare nu refuză; aceeași regulă la semnal și la <code>armed</code>;</li>
+<li>botul: <code>inVwapSession</code> (pauza, weekendul, închiderea devreme numai în data ei), <code>vwapSessionEnd</code>, <code>closeToday</code> cu ziua 23/5 (noaptea, închiderea din starea pieței e a zilei trecute, deci se folosesc regulile);</li>
+<li><code>sessionBars</code>: două zile 23/5 întregi, lumânările ca ale graficului.</li>
+</ul></li>
+<li><strong>Problemă găsită (datele noaptea):</strong> Nasdaq spune „închis” noaptea. Cu „închis”, barele CNBC (<code>cnbcIntraday</code>, <code>extBarsFor</code>, <code>sessionBars</code>) și prețurile (<code>readQuotes</code>) se recitesc o dată la 15 minute, și din cache-ul CNBC. După 6 dec. noaptea se tranzacționează, deci botul și Azi ar fi văzut lumânările nopții cu până la 15 minute întârziere. Am adăugat <code>quiet</code> = „închis” și nu e o noapte 23/5 (<code>in235Night</code>: 21:00–04:00, de duminică seara până vineri dimineața). Teste: noaptea de luni citește pe lângă cache, iar orele nopților sunt numărate corect.</li>
+<li><strong>Problemă găsită (text):</strong> rezumatul botului eToro spunea „de luni până vineri … în weekend … intră luni”. Zilele sunt acum cele 23/5, deci textul spune „de duminică la 21:00 până vineri la 20:00 … intră duminică seara”.</li>
+<li><strong>Problemă găsită (comentarii):</strong> <code>Charts.tsx</code> și <code>ios-core/chart.ts</code> spuneau „ziua de la 04:00”. Le-am corectat.</li>
+<li>Testele desenului: <code>vwap-draw.test.ts</code> așteptau textele zonelor și mișcarea măsurată pornite. Acum le pornesc explicit și verifică că sunt oprite implicit.</li>
+<li>Teste: rapide 854/856 înainte de reparații (cele 2 ale desenului, reparate: 6/6); <code>ext-hours</code> și <code>bots/vwap</code> 35/35; tsc curat. Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-392">Runda 392 — FD-VWAP235 (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparațiile rundei 391: <code>quiet</code> / <code>in235Night</code> (vineri dimineața e încă noapte de tranzacționare, sâmbăta nu, duminică de la 21:00 da), textul eToro, comentariile;</li>
+<li>că nu mai rămân ferestre, „15 minute” sau „de la 04:00” în textele VWAP (site, server, iOS);</li>
+<li>graficul, pe build-ul din scratchpad și o schemă de test aruncabilă (Chrome fără sunet, 1440 px, ETH/USDT 5m de azi): SHORT, un LONG oprit la stop loss și un LONG cu zonele lui, fără textele din zone și fără linia LOW OF DAY, ca în captură. RKLB nu se poate vedea intraday fără cheia Twelve Data a utilizatorului de test.</li>
+</ul></li>
+<li><strong>Problemă găsită (iOS, teste):</strong> <code>VwapTests.swift</code> căuta textul vechi („EMA 9 traversează VWAP”). Acum caută textul nou: „EMA 9 traversează în sus un VWAP plat sau în coborâre”.</li>
+<li><strong>Problemă găsită (iOS, text):</strong> descrierea strategiei VWAP din formularul botului spunea „fără avans” fără durată, iar site-ul spune „fără avans după 10 minute”. Am pus și pe iOS „după 10 minute”.</li>
+<li><strong>Problemă găsită (FD):</strong> ziua 23/5, la noi, începe la 03:00 (20:00 New York), nu la 04:00; prima tranzacție e la 04:00. Corectat.</li>
+<li>Teste: tsc; rapide 856/856; iOS 319/319 (după reparație). Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-393">Runda 393 — FD-VWAP235 (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>toate textele pentru utilizator, una lângă alta: Setări, Azi, formularul botului, explicațiile indicatorului, AI-ul, iOS. Toate spun aceeași regulă: VWAP plat sau în coborâre la LONG, ziua 23/5, 19:59 / 12:59, „după 10 minute”;</li>
+<li>rândurile noi din setări: pantă, numărul de lumânări, pragul; „Zone Text Size” e activ doar când e folosit;</li>
+<li><code>ChartCore.js</code>, reconstruit după ultimele schimbări: identic (md5 neschimbat);</li>
+<li>că nu au rămas resturi de depanare în diff.</li>
+</ul></li>
+<li>Testele cu baza de date, pe schemele de test (~15 s pe test, 30 de minute în total): 180/181.</li>
+<li><strong>Problemă găsită (test):</strong> testul FIX-BOTWEEKDAYS verifica textul vechi al botului eToro („de luni până vineri …”), schimbat în runda 391. Acum verifică textul nou: zilele 23/5 și „intră duminică seara”. Testele FIX-BOTWEEKDAYS: 2/2.</li>
+<li>Teste: tsc. Runda a găsit o problemă, deci urmează alta.</li>
+</ul>
+<h2 id="runda-394">Runda 394 — FD-VWAP235 (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparația rundei 393;</li>
+<li>că niciun alt test nu verifică textele schimbate (rezumatul eToro, descrierile strategiei);</li>
+<li>FD, TD și PROGRESS față de cod: orele (03:00 / 04:00 la noi, 19:59 / 02:59), valorile implicite (3 lumânări, 0,01%, 10 minute, texte oprite), zilele boților.</li>
+</ul></li>
+<li>Teste:
+<ul>
+<li>tsc;</li>
+<li>856 rapide;</li>
+<li>cu baza de date 181/181: 180 în suita lungă, plus cel reparat;</li>
+<li>fără bază de date (boți, piață): 84/84;</li>
+<li>iOS 319/319.</li>
+</ul></li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-395">Runda 395 — FD-VWAPCARD (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>tot diff-ul: site, server, nucleul iOS, Swift;</li>
+<li>tabelul [DE] VWAP nu mai apare nicăieri: <code>vwapTable</code>, <code>showTable</code> și rândurile VWAP din tabel au dispărut din cod, din formular și din <code>ChartCore.js</code>. <code>showTable</code> rămâne doar la Slingshot (FD-SSTABLE);</li>
+<li>cardul: trei rânduri și cu semnal, și fără („—” gri), deci înălțimea nu se schimbă;</li>
+<li>iOS citește atât un server fără <code>tp</code> / <code>sl</code> (cel publicat), cât și un motor care încă trimite <code>table</code>;</li>
+<li>textele: nicio descriere a [DE] VWAP nu mai pomenește tabelul.</li>
+</ul></li>
+<li>Teste: tsc; 856 rapide; <code>scanner.test.ts</code> pe schema de test (în 37/37); iOS 319/319. Suita lungă a motorului (30 de minute) nu e atinsă de schimbare, deci n-am rulat-o.</li>
+<li>Nevăzut pe ecran: pe o schemă de test, scannerul nu calculează carduri, așa că am verificat cardul doar prin teste.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-396">Runda 396 — FD-VWAPCARD: tabelul Slingshot (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>tot diff-ul;</li>
+<li><code>showTable</code> nu mai apare în cod (doar în cele două comentarii care spun că se citește fără el) și nici în <code>ChartCore.js</code>;</li>
+<li><code>mainOverlay</code> nu mai are alt folositor;</li>
+<li>tabelele Pine ale indicatorilor standard (<code>PineDrawings.table</code>) rămân, pentru că sunt altceva;</li>
+<li>tsc cu <code>--noUnusedLocals</code> pe fișierele atinse.</li>
+</ul></li>
+<li><strong>Problemă găsită (rest):</strong> <code>tfMs</code> din <code>scanner.runVwap</code> rămăsese nefolosit după FD-VWAP235. L-am scos.</li>
+<li>Graficul pe site, pe build-ul din scratchpad și o schemă de test aruncabilă (1440 și 390 px): se desenează fără erori și fără tabel, fără depășire pe telefon.</li>
+<li>Teste: tsc; 856 rapide; iOS 319/319. Runda a găsit o problemă, deci urmează alta.</li>
+</ul>
+<h2 id="runda-397">Runda 397 — FD-VWAPCARD (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparația rundei 396 (<code>tfMs</code> nu se mai folosea nicăieri în <code>runVwap</code>);</li>
+<li>FD, TD și PROGRESS față de cod.</li>
+</ul></li>
+<li>Teste: tsc, 856 rapide, iOS 319/319.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-398">Runda 398 — FD-INDTEMPLATES (5 dec 2026)</h2>
+<ul>
+<li>Verificat tot diff-ul:
+<ul>
+<li>schema, recuperarea și cheia per cont;</li>
+<li><code>lookOnLayout</code> pe ambele aranjări;</li>
+<li>oglinda graficului activ;</li>
+<li>meniul, ferestrele, mesajele;</li>
+<li>formularele standard și premium;</li>
+<li>foaia iOS (neschimbată);</li>
+<li><code>ChartCore.js</code> (nu folosește schema setărilor).</li>
+</ul></li>
+<li>Verificat în Chrome, pe build-ul din scratchpad și o schemă de test, la 1440 și 390 px:
+<ul>
+<li>salvarea, înlocuirea, aplicarea, ștergerea;</li>
+<li>„Aplică pe toate graficele” pe 4 grafice (inclusiv cel ascuns de aranjarea cu 2 și cel de telefon), cu a doua copie RSI de pe graficul apăsat neschimbată;</li>
+<li>[DE] VWAP;</li>
+<li>pe telefon, fără depășire și fără erori în consolă.</li>
+</ul></li>
+<li><strong>Probleme găsite și reparate:</strong>
+<ol>
+<li>Esc pe meniul deschis închidea și setările: sertarul își prindea tasta înaintea meniului. <code>usePopover</code> o prinde acum în faza de captură.</li>
+<li>După fereastra de nume sau de ștergere, focusul rămânea pe pagină: revine pe „Șablon”.</li>
+<li>FD-ul spunea „Anulează” și „sub butoane”. Corectat la „Renunță” (ca la ștergerea unei linii) și „deasupra”.</li>
+</ol></li>
+<li><strong>Problemă găsită în suita mare de după deploy-ul e886993e:</strong>
+<ul>
+<li><code>server.test.ts</code> aștepta încă <code>levels: 'VWAP Bands'</code> la [DE] VWAP, câmp scos de FD-VWAPEMA. Testul nu fusese rulat atunci, fiind în afara fișierelor atinse. Corectat: <code>levels</code> lipsește. Codul publicat era corect.</li>
+<li>Al doilea test picat (FIX-BOTDRAG) a fost un deadlock pe baza de test, cu două rulări în paralel; trece la reluare.</li>
+</ul></li>
+<li>Teste: tsc; 865 rapide; <code>users.test.ts</code> (șabloanele, memoria) 2/2; cele două teste picate, 2/2 la reluare. Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-399">Runda 399 — FD-INDTEMPLATES (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparațiile rundei 398, pe build-ul nou: Esc închide doar meniul (sertarul rămâne), iar focusul revine pe „Șablon”, la 1440 și 390 px;</li>
+<li>FD și TD față de cod;</li>
+<li>formatul fișierelor noi (Prettier);</li>
+<li><code>--noUnusedLocals</code> pe fișierele atinse.</li>
+</ul></li>
+<li>Teste: tsc, 865 rapide, plus <code>server.test.ts</code> și <code>users.test.ts</code> complete (rezultatul e în PROGRESS).</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-400">Runda 400 — FD-INDTEMPLATES după răspunsuri (5 dec 2026)</h2>
+<ul>
+<li>Verificat tot ce s-a schimbat după răspunsuri:
+<ul>
+<li>schema (ochiul și înălțimea în șablonul standard, <code>chart</code> în cel premium), <code>apply-all.ts</code> (toate copiile, premium), <code>ChartScreen.onAll</code>;</li>
+<li><code>StudySettings</code> și <code>IndicatorForm</code>: <code>pending</code>, „Salvează”, „Aplică pe toate graficele”, „Valorile implicite”, o salvare eșuată;</li>
+<li>nucleul iOS (<code>forms.ts</code>, <code>applyEverywhere</code>), <code>ChartEngineNative</code>, <code>ChartGrid.applyAll</code>, foaia și ecranul „Șabloane”;</li>
+<li>FD și TD față de cod.</li>
+</ul></li>
+<li>Verificat în Chrome (build în scratchpad, schemă de test), la 1440 și 390 px: alegerea nu schimbă serverul; „Salvează” aplică pe o copie cu ochiul și înălțimea; „Aplică pe toate graficele” pe 4 grafice (2 copii pe unul, cel ascuns, telefonul); LMA cu ochiul și panoul pe 2 (3 la 390 px); 390 px fără depășire.</li>
+<li>Verificat pe iPad (simulatorul 7DC53031, iOS 26.5, prin portul 4317 spre același server): foaia, „Șabloane”, alegerea (formularul 21, serverul neschimbat), „Salvează”, „Aplicat pe 4 grafice.” (și telefonul), înlocuirea pe loc cu numele nou, ștergerea din meniul contextual (glisarea pe carduri e din iOS 27), LMA „Aplicat pe 2 grafice.”.</li>
+<li><strong>Probleme găsite și reparate:</strong>
+<ol>
+<li>Pe un formular lung (LMA), nota verde de după „Aplică pe toate graficele” (și șablon salvat / șters) stătea la capătul formularului, nevăzută, pe site și în aplicație. Stă acum în bara fixă, unde e indiciul; pe iOS bara e un <code>safeAreaBar</code>, deci rândurile de sub ea se estompează și textul rămâne lizibil (înainte se suprapunea peste rânduri).</li>
+<li>După „Salvează ca șablon” (sau o ștergere), cu alt șablon încă în formular, indiciul dispărea, deși „Salvează” îl aplica în continuare. Apar acum amândouă (site; nucleul iOS și foaia), cu test în <code>templates.test.ts</code>.</li>
+<li>FD §6 spunea că „Aplică pe toate graficele” merge pe un grafic deschis peste o pagină; pe ambele platforme butonul lipsește acolo (aranjările nu sunt încărcate). FD corectat.</li>
+</ol></li>
+<li><strong>Găsite, neschimbate (întrebări în raport):</strong> „Error: Value is null” din lightweight-charts la LMA reapărută odată cu setările ei; rândul de butoane din legendă tăiat pe iPad în portret cu 2 grafice; „Setările au fost salvate.” nevăzut pe un formular lung (ultimele două existente dinainte).</li>
+<li>Teste: tsc; 871 rapide; iOS 319. Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-401">Runda 401 — FD-INDTEMPLATES (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparațiile rundei 400: în Chrome, indiciul și „Șablonul „Nou” a fost salvat.” împreună în bara fixă, apoi „Salvează” aplică șablonul așteptat (21, ascuns, 0,6), fără erori în consolă; pe iPad, aceleași două rânduri, lizibile, și nota pe formularul lung al LMA;</li>
+<li>FD și TD față de cod, inclusiv indiciul;</li>
+<li>formatul fișierelor noi (Prettier); <code>ChartCore.js</code> refăcut.</li>
+</ul></li>
+<li>Teste: tsc; 871 rapide; iOS 319; <code>server.test.ts</code> + <code>users.test.ts</code> (bază de date) 119/119.</li>
+<li><strong>Zero probleme rămase</strong> în afara celor trei întrebări din raport.</li>
+</ul>
+<h2 id="runda-402">Runda 402 — FIX-FOUND5DEC (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>cauza lui „Value is null”, pe un build de audit cu pachetul de dezvoltare al bibliotecii, instrumentat: rândurile RSI 14 … 1498, 0 după ce harta punctelor de timp s-a golit la un <code>setData</code> al lumânărilor (TD-FOUND5DEC §1); codul lui 5.3.0 și notele versiunii (#2158);</li>
+<li>schimbările de comportament din 5.3.0 față de codul Sentiq (date, tipuri de linii, formate, <code>series.data()</code>, culorile separatorului);</li>
+<li><code>package-lock.json</code>: doar <code>lightweight-charts</code>; <code>ChartCore.js</code> (iOS) nu conține biblioteca;</li>
+<li>mesajul salvat în bara fixă (site: <code>StudySettings</code>, <code>IndicatorForm</code>; iOS: foaia), cu aceleași condiții; nota se golește înaintea fiecărei salvări.</li>
+</ul></li>
+<li>Verificat în Chrome (build în scratchpad, schemă de test): scenariul LMA (Ascuns, Reset, Panou, Reset, Ambele, Reset, cu „Salvează” și „Aplică pe toate graficele”) dădea 5–18 erori cu 5.2.1 și dă 0 cu 5.3.0. Graficele cu Slingshot, LMA, [DE] VWAP, EMA și RSI, la 1440 și 390 px: fără erori, fără depășire. „Setările au fost salvate.” se vede la LMA și RSI, la ambele lățimi.</li>
+<li>Verificat pe iPad (7DC53031): rândul de butoane al legendei se derulează (după o glisare: „setări” și „scoate” la vedere și apăsabile; deschid setările LMA). Problema raportată la punctul 2 nu există (FIX-LEGENDROOM), deci nu se schimbă nimic. „Setările au fost salvate.” se vede pe formularul lung al LMA.</li>
+<li><strong>Problemă găsită și reparată:</strong> TD-INDTEMPLATES spunea încă „„Setările au fost salvate.” rămâne unde era”. Corectat.</li>
+<li>Teste: tsc; 871 rapide; iOS 319. Runda a găsit o problemă, deci urmează alta.</li>
+</ul>
+<h2 id="runda-403">Runda 403 — FIX-FOUND5DEC (5 dec 2026)</h2>
+<ul>
+<li>Verificat: FD și TD față de cod, inclusiv TD-INDTEMPLATES; <code>git status</code> (niciun fișier de audit în depozit, <code>dist/</code> neatins).</li>
+<li>Teste: tsc; 871 rapide; iOS 319 (după ultima schimbare de cod).</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-404">Runda 404 — FD-LAYOUTPROFILES (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>serverul: <code>ProfileService</code> (fiecare operație în tranzacția cu lacătul de scriere: două „Salvează ca…” cu același nume nu fac dubluri), rutele, citirea strictă (un profil necitibil vine cu <code>layout: null</code>);</li>
+<li>site-ul: <code>ChartScreen</code> (prima aranjare a fiecărei lățimi, starea tabului, profilul încărcat, „modificat”), <code>LayoutPicker</code>, <code>LayoutProfiles.tsx</code>, <code>tab-layout.ts</code>;</li>
+<li>iOS: <code>ChartSession</code>, <code>ChartGrid</code> (profilurile), <code>LayoutProfiles.swift</code>, <code>LayoutProfilesSection.swift</code>, nucleul JS (<code>profiles</code>);</li>
+<li>FD și TD față de cod (§7 iOS și TD §6 completate după designul aprobat).</li>
+</ul></li>
+<li>Verificat în Chrome (build în scratchpad, schemă de test), la 1440 și 390 px:
+<ul>
+<li>tab nou: un grafic; F5: același; copia unui tab viu: un grafic, cu id propriu;</li>
+<li>„Salvează ca…”, „modificat”, „Salvează”, „Revino”, încărcarea cu întrebare, redenumirea refuzată peste alt nume, înlocuirea, ștergerea;</li>
+<li>„Aplică pe toate graficele” ajunge în celălalt tab.</li>
+</ul></li>
+<li>Verificat pe iPad (7DC53031, schemă de test):
+<ul>
+<li>un grafic la pornire (deși erau 4 salvate);</li>
+<li>secțiunea cum e în design;</li>
+<li>încărcare, „salvat” / „modificat”, ambele întrebări, „Salvează”, „Salvează ca…” cu înlocuire, redenumire (refuzată, apoi reușită), ștergere (și a celui încărcat);</li>
+<li>8 grafice păstrate la trecerea pe Azi și înapoi; după repornire, un grafic, iar 8 aduce înapoi cele 8, în ordine.</li>
+</ul></li>
+<li><strong>Probleme găsite și reparate:</strong>
+<ul>
+<li><code>tsc</code> pica pe testele noi (<code>server.test.ts</code>: tipul <code>payload</code>; <code>layout-profiles.test.ts</code>: grafice de profil fără <code>own</code>). Testele treceau; tipurile sunt corectate;</li>
+<li>4 fișiere noi nu erau formatate cu Prettier;</li>
+<li>site: după un 404 sau 409 (profil șters sau nume salvat în altă parte cu meniul deschis), lista rămânea veche până la redeschidere. Acum se citește din nou; verificat în Chrome: „Profilul nu mai există.” și „Niciun profil încărcat”, apoi „Există deja profilul „Doi”.” și, la a doua încercare, întrebarea de înlocuire;</li>
+<li>iOS: limita de 20 nu era verificată local (mesajul exista, dar nu era folosit). Acum, ca pe site, se verifică înainte de cerere;</li>
+<li>iOS: un profil încărcat, rescris între timp de o versiune mai nouă, ar fi apărut ca „un grafic”. Acum apare „Nu se poate încărca”;</li>
+<li>iOS: VoiceOver citea starea ca „Opt monede,  · salvat”. Acum are etichete explicite („Profilul Opt monede, salvat”).</li>
+</ul></li>
+<li>Teste: tsc; 885 rapide; iOS 322. Runda a găsit probleme, deci urmează alta.</li>
+</ul>
+<h2 id="runda-405">Runda 405 — FD-LAYOUTPROFILES (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>reparațiile rundei 404 față de cod și TD (§5 <code>fresh</code>, §6 limita de 20);</li>
+<li>formatul fișierelor noi (Prettier); <code>ChartCore.js</code> refăcut;</li>
+<li>niciun avertisment nou în build-ul iOS;</li>
+<li><code>git status</code>: niciun fișier de audit în depozit, <code>dist/</code> neatins; serverul de verificare oprit (schema ștearsă), simulatorul oprit.</li>
+</ul></li>
+<li>Teste: tsc; 885 rapide; iOS 322 (după ultima schimbare de cod); <code>server.test.ts</code> + <code>users.test.ts</code> (bază de date) 120/120, cu testul nou al API-ului de profiluri.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-406">Runda 406 — FIX-TPLFOCUS (5 dec 2026)</h2>
+<ul>
+<li>Reprodus înainte de corectură, în Playwright WebKit, cu un clic real în „Nume” din „Salvează șablonul” ([DE] VWAP): focusul trece pe „Închide” la 1390 ms, iar textul scris nu ajunge în câmp. În Chrome nu se reproduce.</li>
+<li>Verificat după corectură:
+<ul>
+<li>cele 26 de folosiri ale lui <code>Modal</code>: cele cu <code>onClose</code> stabil se comportă la fel (efectul nu rula din nou nici înainte); la cele cu <code>onClose</code> nou la fiecare randare, focusul nu mai sare; Esc folosește <code>onClose</code> de acum;</li>
+<li>WebKit, 1440 px (mouse) și 390 px (atingere): focusul rămâne în câmp după 2,5 s; „Sesiune …” salvat și prezent în meniul „Șablon”; fereastra se închide după salvare; același lucru la numele unui profil de aranjare („Dimineața …”);</li>
+<li>Chrome, 1440 px: neschimbat (focusul rămâne, textul ajunge);</li>
+<li>FD și TD față de cod.</li>
+</ul></li>
+<li>Găsit pe drum, nereparat (întrebare în raport): fereastra pune focusul inițial pe „Închide” din antet, nu pe primul câmp, pentru că <code>querySelector</code> cu o listă de selectori ia primul element în ordinea documentului.</li>
+<li>Teste: tsc; 654 (site și shared).</li>
+<li><strong>Zero probleme rămase</strong> în corectură.</li>
 </ul>
 </body></html>

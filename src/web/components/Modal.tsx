@@ -30,6 +30,11 @@ export function Modal({
   const titleId = useId();
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
+  // FIX-TPLFOCUS: the latest `onClose`, read when needed. The focus is set once, when the window opens: a caller's
+  // `onClose` is often new at each of its renders, and with it in the effect's dependencies every render of the page
+  // behind (in Safari, one right after a click in a field) moved the focus out of the field being typed into.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   // FD-SCROLLLOCK: only the window scrolls while it is open.
   useScrollLock();
   const area = useVisibleArea();
@@ -40,7 +45,7 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
-        if (!lockedRef.current) onClose();
+        if (!lockedRef.current) onCloseRef.current();
       } else if (e.key === 'Tab') {
         const els = focusable();
         if (!els.length) return;
@@ -60,7 +65,7 @@ export function Modal({
       window.removeEventListener('keydown', onKey);
       opener?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   return (
     // FD-MODALFIT: as tall as the part of the window seen at most (`vh` is more than that on iPhone / iPad), above the keyboard.
     <div className={clsx('fixed inset-0 z-50 flex items-start justify-center px-3 pt-[6vh] pb-6 sm:px-4', !clear && 'bg-scrim backdrop-blur-sm')} style={area} onMouseDown={(e) => e.target === e.currentTarget && !locked && onClose()}>

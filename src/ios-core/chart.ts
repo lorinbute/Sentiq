@@ -11,7 +11,7 @@ import { chartStyleSchema, type ChartStyle } from '../shared/chart-style.ts';
 import type { Study, StudyId } from '../shared/studies.ts';
 import type { Timeframe } from '../shared/time.ts';
 import { buildSegments, slingshotShapes } from '../web/chart/slingshot-draw.ts';
-import { vwapSegments, vwapShapes, vwapTable } from '../web/chart/vwap-draw.ts';
+import { vwapSegments, vwapShapes, vwapZones } from '../web/chart/vwap-draw.ts';
 import { vwapIndParamsSchema, type VwapIndParams } from '../shared/indicator/vwap-params.ts';
 import { runVwapIndicator } from '../shared/indicator/vwap-indicator.ts';
 import { SHARE_VWAP_ZONE, UTC_ZONE } from '../shared/indicator/vwap.ts';
@@ -104,8 +104,6 @@ export interface ChartModel {
     slowStyle: string;
     shapes: ReturnType<typeof slingshotShapes>;
     segments: ReturnType<typeof buildSegments>;
-    /** The TP/SL table's rows (empty: no table: off, nothing to show, or Show TP/SL Table unticked). */
-    table: Array<{ side: 'long' | 'short'; tp: number; sl: number; tpColor: string; slColor: string }>;
     warnings: SlingshotResult['warnings'];
   } | null;
   /** FD-VWAPIND: [DE] VWAP, drawn only (null when off or hidden). */
@@ -126,10 +124,16 @@ export interface ChartModel {
     lowerStyle: string;
     /** The fill between the bands, in its own colour (null: none). */
     fill: string | null;
+    /** FD-VWAPEMA: the EMA whose cross through VWAP is the signal (null where not drawn); hidden: `emaColor` null. */
+    ema: (number | null)[];
+    emaColor: string | null;
+    emaWidth: number;
+    emaStyle: string;
     shapes: ReturnType<typeof vwapShapes>;
+    /** The TP / SL levels and FD-VWAPEMA's measured move (the day's low / high to the entry, with its label). */
     segments: ReturnType<typeof vwapSegments>;
-    /** The TP/SL table's rows (a take profit after the band: null). */
-    table: ReturnType<typeof vwapTable>;
+    /** FD-VWAPEMA: each signal's reward and risk zones (rectangles under the candles, their texts inside by an edge). */
+    zones: ReturnType<typeof vwapZones>;
   } | null;
   lma: {
     signal: (number | null)[];
@@ -183,13 +187,12 @@ export function computeChart(req: ComputeRequest): ChartModel {
   const lmaParams: LmaParams = lenient(lmaParamsSchema, req.lma);
   const look: ChartStyle = lenient(chartStyleSchema, req.chartStyle);
 
-  // ── Slingshot (the page always runs it: the table and the app's lists read it)
+  // ── Slingshot (the page always runs it: the app's lists read it)
   const result = n ? runSlingshot({ candles, htfCandles: req.htf, chartTfSec: req.chartTfSec, msTfSec: req.msTfSec, params: p, nowMs: req.nowMs }) : null;
   const slingshotDrawn = req.premium.slingshot === 'shown';
   let slingshot: ChartModel['slingshot'] = null;
   if (result) {
     const num = (vals: number[]) => vals.map((v) => (Number.isFinite(v) ? v : null));
-    const rows = slingshotDrawn && p.showTable ? [result.atr, result.atrShort].filter((a) => a !== null) : [];
     slingshot = {
       drawn: slingshotDrawn,
       upColor: p.cloudUpColor,
@@ -203,17 +206,16 @@ export function computeChart(req: ComputeRequest): ChartModel {
       slowStyle: p.slowEmaStyle,
       shapes: slingshotDrawn ? slingshotShapes(result.markers, candles, p) : [],
       segments: slingshotDrawn ? buildSegments(result, p, req.digits) : [],
-      table: rows.map((a) => ({ side: a.side, tp: a.tp, sl: a.sl, tpColor: a.side === 'short' ? p.shortTPColor : p.longTPColor, slColor: a.side === 'short' ? p.shortSLColor : p.longSLColor })),
       warnings: result.warnings,
     };
   }
 
-  // ── [DE] VWAP (drawn only; a share's day from the pre-market, 04:00 New York, FD-VWAPPRE; the rest from 00:00 UTC)
+  // ── [DE] VWAP (a share's 23/5 day from 20:00 New York the evening before, FD-VWAP235; the rest from 00:00 UTC)
   let vwap: ChartModel['vwap'] = null;
   if (req.premium.devwap === 'shown' && n) {
     const vp: VwapIndParams = lenient(vwapIndParamsSchema, req.vwapInd);
     const r = runVwapIndicator({ candles, zone: req.info.kind === 'stock' ? SHARE_VWAP_ZONE : UTC_ZONE, params: vp, tfMs: req.chartTfSec * 1000, nowMs: req.nowMs });
-    // Only where drawn (a share's regular session; a break between sessions).
+    // Only where drawn (a break between days).
     const num = (vals: number[]) => vals.map((v, i) => (r.drawn[i] && Number.isFinite(v) ? v : null));
     vwap = {
       vwap: num(r.vwap),
@@ -231,9 +233,13 @@ export function computeChart(req: ComputeRequest): ChartModel {
       lowerWidth: vp.lowerWidth,
       lowerStyle: vp.lowerStyle,
       fill: vp.showFill ? vp.fillColor : null,
+      ema: r.ema.map((v) => (Number.isFinite(v) ? v : null)),
+      emaColor: vp.showEma ? vp.emaColor : null,
+      emaWidth: vp.emaWidth,
+      emaStyle: vp.emaStyle,
       shapes: vwapShapes(r.markers, candles, vp),
       segments: vwapSegments(r, vp, n, req.digits),
-      table: vwapTable(r, vp),
+      zones: vwapZones(r, vp, n, req.digits),
     };
   }
 

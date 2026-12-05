@@ -15,7 +15,9 @@ import type { Candle } from './slingshot.ts';
  * zone, at the session's start (the chart's `zoneOf`): coins in UTC from 00:00; US shares in
  * New York from the regular open, 09:30. A share's pre-market candles (04:00–09:30) stay in the period before, as on
  * the chart (its context has the regular session only): Monday's pre-market in last week's, a holiday's next morning
- * in the last trading day's. No volume (an index): no VWAP (NaN).
+ * in the last trading day's. FD-VWAP235: a zone whose day starts the evening before (`eveningStartMin`: a share's 23/5
+ * day, from 20:00 New York) counts a candle at or after that minute in the next date's period. No volume (an index): no
+ * VWAP (NaN).
  */
 export type VwapAnchor = 'Session' | 'Week' | 'Month';
 
@@ -27,15 +29,22 @@ export interface VwapZone {
   sessionEndMin: number;
   /** The minute VWAP's day starts (its anchor; the regular session's start when absent). */
   anchorStartMin?: number;
+  /**
+   * FD-VWAP235: the day starts the evening before, at this minute: a time at or after it is the next date's. The session is
+   * the whole day, to an early close (13:00) on the NYSE's early-close days (`sessionStartMin` / `sessionEndMin` unused).
+   */
+  eveningStartMin?: number;
 }
 export const SHARE_ZONE: VwapZone = { timezone: 'America/New_York', sessionStartMin: 9 * 60 + 30, sessionEndMin: 16 * 60 };
 /**
- * FD-VWAPPRE (2 Dec 2026, the user: „eu văd volum în premarket… de la ora 11 a României există volum”, then „De la 04:00,
- * peste tot”): the VWAP strategy's share day starts with the pre-market, 04:00 New York, as TradingView's with the
- * extended hours: the pre-market's volume counts and VWAP goes on into the regular session. The chart's standard VWAP
- * and the AI's (`SHARE_ZONE`) keep the 09:30 open.
+ * FD-VWAPPRE (2 Dec 2026): the VWAP strategy's share day started with the pre-market, 04:00 New York. FD-VWAP235 (5 Dec
+ * 2026, the user: „urmează să se dea drumul la trading 23/5 începând cu 6 decembrie 2026. nu mai există pre și post. o
+ * pauză de o oră pe zi. în rest este non stop. ignorăm conceptul de pre market și post market”): the exchanges' 23/5 day,
+ * from 20:00 New York the evening before (the nightly pause 20:00–21:00; its first trades at 21:00, the night's trades
+ * dated the next day) to 20:00. Before 6 Dec no source has the night: the day's first candle is the pre-market's, 04:00,
+ * as before. The chart's standard VWAP and the AI's (`SHARE_ZONE`) keep the 09:30 open.
  */
-export const SHARE_VWAP_ZONE: VwapZone = { ...SHARE_ZONE, anchorStartMin: 4 * 60 };
+export const SHARE_VWAP_ZONE: VwapZone = { timezone: 'America/New_York', sessionStartMin: 0, sessionEndMin: 20 * 60, eveningStartMin: 20 * 60 };
 export const UTC_ZONE: VwapZone = { timezone: 'Etc/UTC', sessionStartMin: 0, sessionEndMin: 24 * 60 };
 
 /** The minute of the day of a time in the time zone. */
@@ -45,6 +54,14 @@ export const minuteOf = (t: number, timezone: string): number => dayOf(t, timezo
 export function clockOf(t: number, timezone: string): { day: string; min: number } {
   const { y, m, d, min } = dayOf(t, timezone);
   return { day: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`, min };
+}
+
+/** FD-VWAP235: how far a zone's day is ahead of the clock (ms): from its evening start on, the next date's. */
+const eveningShift = (zone: VwapZone): number => (zone.eveningStartMin === undefined ? 0 : (24 * 60 - zone.eveningStartMin) * 60_000);
+
+/** FD-VWAP235: the day (YYYY-MM-DD) a time's session is of: its date in the zone, the next one from the evening start. */
+export function sessionDayOf(t: number, zone: VwapZone): string {
+  return clockOf(t + eveningShift(zone), zone.timezone).day;
 }
 
 export interface VwapSeries {
@@ -111,9 +128,11 @@ export function vwapBands(candles: readonly Candle[], anchor: VwapAnchor, zone: 
     const s = (c.h + c.l + c.c) / 3;
     const v = Number.isFinite(c.v) ? c.v : Number.NaN;
     // Before the session's start (a share's pre-market) the candle is in the period before: its key does not change
-    // (the first candle's: the previous weekday's period, the session it follows).
-    const before = dayOf(c.t, zone.timezone).min < (zone.anchorStartMin ?? zone.sessionStartMin);
-    const key = before ? (i > 0 ? prevKey : anchorKey(previousWeekday(c.t, zone.timezone), anchor, zone.timezone)) : anchorKey(c.t, anchor, zone.timezone);
+    // (the first candle's: the previous weekday's period, the session it follows). FD-VWAP235: a day from the evening
+    // before counts its evening in the next date.
+    const evening = zone.eveningStartMin !== undefined;
+    const before = !evening && dayOf(c.t, zone.timezone).min < (zone.anchorStartMin ?? zone.sessionStartMin);
+    const key = before ? (i > 0 ? prevKey : anchorKey(previousWeekday(c.t, zone.timezone), anchor, zone.timezone)) : anchorKey(c.t + eveningShift(zone), anchor, zone.timezone);
     const start = i === 0 || key !== prevKey || Number.isNaN(prevSrc);
     prevKey = key;
     prevSrc = s;

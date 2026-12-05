@@ -33,6 +33,7 @@ export const TABLES = [
   'watch_list_sections',
   'watch_list_items',
   'watch_lists',
+  'chart_profiles',
   'chart_drawings',
   'watchlist',
   'cost_basis',
@@ -67,6 +68,7 @@ export const IDENTITY_TABLES = new Set([
   'trade_log',
   'watch_lists',
   'watch_list_sections',
+  'chart_profiles',
   'bots',
   'bot_trades',
   'bot_events',
@@ -769,6 +771,19 @@ export const MIGRATIONS: string[][] = [
   // instance still running on Azure wrote the admin's row again with its own keys only (no layouts) at the next save.
   // This one runs when the new instance starts, after the old one has stopped; where 23 held, it changes nothing.
   CHARTOWN_MOVE,
+  // FD-LAYOUTPROFILES (5 Dec 2026): each user's named profiles of the Charts screen (a layout with its charts), a row
+  // each: one saved, renamed or deleted at a time, never the whole list (out of the settings read on every page).
+  [
+    `CREATE TABLE chart_profiles (
+      id INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name ${t(50)} NOT NULL,
+      data ${t('MAX')} NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL
+    );
+    CREATE INDEX chart_profiles_user ON chart_profiles(user_id);`,
+  ],
 ];
 
 const VERSION_TABLE = "OBJECT_ID(QUOTENAME(SCHEMA_NAME()) + N'.schema_version', N'U')";

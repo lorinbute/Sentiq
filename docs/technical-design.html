@@ -11942,4 +11942,411 @@ Capsula primește <code>.frame(width: room, alignment: .leading)</code>: un cadr
 <li>iOS (<code>OneClickTests</code>): <code>OrderNote</code> (același text), semnătura stabilă, costul decodat; <code>EtoroCoinsTests</code>: <code>eligible</code> cu eToro primul, <code>listed</code> în ordinea lui.</li>
 </ul>
 
+<h2 id="td-fix-etoroamount">TD-FIX-ETOROAMOUNT — Suma unui ordin eToro e cea investită (5 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fix-etoroamount">FIX-ETOROAMOUNT</a>.</p>
+<ul>
+<li><code>EtoroTrader.normalize</code>, la o deschidere: <code>value = amountIn === 'quote' ? amount × lev : amount × last</code>; <code>amount</code> (unitățile previzualizării, și <code>OrderResult.amount</code>) = <code>amount × lev ÷ last</code> la o sumă. <code>margin = value ÷ lev</code> rămâne. Avertismentul de disponibil (<code>value ÷ lev</code>) și <code>etoroMinimum(...).of(value, lev)</code> primesc astfel suma investită, respectiv valoarea poziției.</li>
+<li><code>etoroSize(rules, t, last)</code> primește și <code>leverage</code>: <code>amountOnly</code> cu unități trimite <code>units × last ÷ lev</code>, <code>unitsOnly</code> cu o sumă trimite <code>amount × lev ÷ last</code>. Folosită de <code>normalize</code> și de <code>openBody</code> (ordinul și cererea de cost).</li>
+<li>Teste (<code>trading/brokers.test.ts</code>): 1.500 la 5× → valoarea 7.500, marja 1.500, 37,5 unități, fără avertisment la 5.000 disponibili; 6.000 la 5× → „Disponibil: 5000 USD; poziția cere 6000”; minimul de 25 la 2×: 20 refuzat, 25 primit (înainte, refuzat); 0,002 BTC la 2× trimit 90 USD; 100 USD la 2× trimit 0,00222222 BTC.</li>
+</ul>
+
+<h2 id="td-vwapema">TD-VWAPEMA — implementează FD-VWAPEMA (5 dec 2026)</h2>
+<p>Funcțional: <a href="functional-design.html#fd-vwapema">FD-VWAPEMA</a>. Un singur motor, <code>runVwapIndicator</code>, folosit de grafic (site și iOS), de Azi (scanner) și de botul VWAP. Strategia veche (<code>runVwapStrategy</code>, benzile ca niveluri, „Ieșire după bandă”, „Doar în direcția zilei”) se scoate.</p>
+
+<h3>§1 <code>shared/indicator/vwap-params.ts</code></h3>
+<ul>
+<li>Scoase: <code>dayTrend</code>, <code>levels</code>, <code>slPct</code>, <code>tpPct</code>, <code>afterBand</code>, <code>VWAP_LEVEL_MODES</code>. Schema nu e strictă, deci setările salvate cu ele se citesc fără ele.</li>
+<li>Noi (implicit): <code>emaLength</code> 9 (2–200), <code>morningWindow</code> / <code>middayWindow</code> da, <code>flatFilter</code> da, <code>flatBars</code> 3 (1–50), <code>flatPct</code> 0,01 (0,0001–5), <code>stallExit</code> da, <code>stallMin</code> 15 (1–240), <code>vwapExit</code> nu; desenul: <code>showEma</code>, <code>emaColor</code> #FF9800, <code>emaWidth</code> 1, <code>emaStyle</code> Solid, <code>showZones</code>, <code>rewardColor</code> #08998133, <code>riskColor</code> #F2364533, <code>showZoneText</code>, <code>zoneTextSize</code> Small, <code>showMove</code>, <code>moveColor</code> #B2B5BE, <code>moveWidth</code> 1, <code>moveStyle</code> Dotted.</li>
+<li>Ferestrele: <code>VWAP_WINDOWS</code> = dimineața [600, 645] și prânzul [646, 810], în minute New York, capetele incluse (ora la care începe lumânarea).</li>
+</ul>
+
+<h3>§2 <code>shared/indicator/vwap-indicator.ts</code></h3>
+<ul>
+<li>Seriile: <code>vwapBands</code> (ca acum, 04:00 / 00:00 UTC) și <code>emaSeries(closes, length)</code>: ca <code>ta.ema</code> (<code>Ema</code> din <code>pine.ts</code>): NaN până la <code>length</code> închideri, pornită cu media lor simplă, apoi α·C + (1−α)·EMA.</li>
+<li>O trecere pe fiecare parte, cu <code>dir</code> = +1 (LONG) / −1 (SHORT); toate comparațiile sunt <code>dir × (a − b)</code>, deci SHORT-ul e oglinda exactă (test pe prețuri negate). Starea unei părți se resetează la începutul zilei VWAP (<code>periodStart</code>): <code>extreme</code>, <code>extremeBar</code>, <code>valid</code> (extrema e dincolo de VWAP), <code>crossed</code> (EMA a închis dincolo de VWAP după extremă), <code>consumed</code> (un semnal după extremă), <code>dead</code> (EMA plată), <code>turned</code>, <code>flatRun</code>.</li>
+<li>Pe lumânarea i, în ordinea asta: (a) semnalul, cu starea de dinaintea ei: sesiune normală, partea pornită, extremă validă, nici <code>crossed</code>, nici <code>consumed</code>, nici <code>dead</code>, <code>dir·(EMA[i−1] − VWAP[i−1]) ≤ 0</code>; K = (VWAP[i−1] − (1−α)·EMA[i−1]) / α; atinsă dacă <code>dir·(fav − K) ≥ 0</code> (fav = maximul la LONG), intrarea la deschidere dacă <code>dir·(O − K) ≥ 0</code>, altfel K; altfel, la închidere, dacă <code>dir·(EMA[i] − VWAP[i]) > 0</code>, intrarea la C (pe lumânarea deschisă: <code>provisional</code>); în afara ferestrelor sau cu EMA plată: <code>skipped</code> cu motivul, fără semnal; unitatea <code>dir·(intrare − extremă)</code> > 0; (b) extrema cu lumânarea i (sesiune normală, <code>dir·(ext − extremă) ≤ 0</code>): resetează starea; (c) un semnal pe i consumă setup-ul (după reset); (d) o închidere care traversează: <code>crossed</code>; (e) EMA plată, după <code>extremeBar</code>: întoarcerea la prima creștere peste prag, apoi <code>flatRun</code> lumânări cu |ΔEMA| ≤ <code>flatPct</code>% × |C|, iar la <code>flatBars</code> setup-ul e <code>dead</code>.</li>
+<li>Ieșirile (fiecare parte are semnalul ei activ): pe lumânarea intrării la K, TP dacă <code>dir·(fav − TP) ≥ 0</code>, SL dacă lumânarea e închisă și <code>dir·(C − SL) ≤ 0</code>, sau, când s-a deschis dincolo de K (<code>dir·(O − K) ≥ 0</code>: intrarea e deschiderea, toată lumânarea e după ea), dacă <code>dir·(adv − SL) ≤ 0</code>, închisă sau nu (ambele: SL); apoi, pe fiecare lumânare: sesiunea (<code>eod</code> pe j−1), SL, TP, iar la închidere „fără avans” (o singură dată, la prima lumânare cu <code>t + tfMs − ora intrării ≥ stallMin</code>; ora intrării e începutul lumânării, sau sfârșitul ei la o intrare la închidere; ieșire dacă <code>dir·(C − intrare) &lt; unitate / 3</code>) și „înapoi la VWAP” (<code>vwapExit</code>). Pe lumânarea deschisă: doar atingerile.</li>
+<li>Rezultatul: în plus <code>ema</code>, <code>skipped</code> (<code>{ side, bar, time, reason: 'flat' | 'window' }</code>), <code>armed</code> (pentru botul de pe lumânarea de după ultima închisă: <code>{ side, time, level, extreme, extremeTime }</code>, când starea permite un semnal și ora ei e într-o fereastră). Semnalul are <code>extreme</code>, <code>extremeBar</code>, <code>level</code> (K sau null), <code>atClose</code>, <code>exit</code> (prețul ieșirii). <code>VwapLast</code> și <code>vwapSlope</code> se mută aici; <code>vwap-strategy.ts</code> dispare.</li>
+<li>Stările: <code>active | tp | sl | stall | vwap | eod</code>, cu <code>VWAP_IND_OUTCOME_RO</code>.</li>
+</ul>
+
+<h3>§3 Desenul (<code>web/chart/vwap-draw.ts</code>, <code>primitives.ts</code>, <code>CandleChart.tsx</code>)</h3>
+<ul>
+<li><code>vwapZones(r, p, n, precision)</code>: pentru fiecare semnal, zona câștigului și a riscului (<code>Zone { fromBar, toBar, top, bottom, fill, texts: { text, color, size, edge }[] }</code>), de la lumânarea lui la ieșire (activ: ultima lumânare + <code>levelExtend</code>). Textul are culoarea zonei fără transparență. Primitiva <code>Zones</code> desenează sub lumânări dreptunghiurile, iar textul îl scrie în interior, lângă marginea lui, doar dacă încape pe înălțime.</li>
+<li><code>vwapSegments</code>: în plus, linia mișcării măsurate a semnalelor arătate (extrema, de la lumânarea ei la intrare, cu eticheta).</li>
+<li>CandleChart: o serie linie pentru EMA (culoare, grosime, stil, ascunsă cu <code>showEma</code> oprit) și primitiva zonelor.</li>
+</ul>
+
+<h3>§4 iOS</h3>
+<ul>
+<li><code>ios-core/chart.ts</code>: modelul VWAP primește <code>ema</code> (cu aspectul) și <code>zones</code>. Formularul de setări vine din <code>VWAP_IND_GROUPS</code>, deci câmpurile noi apar singure.</li>
+<li>Swift (<code>ChartModel.swift</code>, <code>ChartRender.swift</code>): câmpurile noi, opționale la decodare; linia EMA (intră și în scara prețului, ca seria de pe site) și zonele (dreptunghi sub lumânări + text), ca pe site.</li>
+<li>Azi (<code>VwapSignals.swift</code>): starea nouă „ieșit: fără avans”; „ieșit după bandă” dispare. Rândul rămâne gri, ca acum (aplicația nu colora starea nici înainte).</li>
+<li>Formularul botului (<code>BotForm.swift</code>): nivelurile „Mișcarea măsurată” / „Procente”, fără „Ieșire după bandă” și „Doar în direcția zilei”; un bot salvat cu <code>levels: 'vwap'</code> se deschide cu „Mișcarea măsurată”. Motivul <code>stall</code> în <code>BotsView.reason</code>.</li>
+<li><code>ChartCore.js</code> se reconstruiește cu <code>scripts/build-core.sh</code>.</li>
+</ul>
+
+<h3>§5 Azi (<code>scanner.ts</code>)</h3>
+<p><code>vwapRow</code> trimite <code>tfMs</code> al timeframe-ului (pentru „fără avans”) și <code>nowMs = max(acum, ultima lumânare + tfMs)</code>: lumânările primite sunt cele închise (una tăiată de închiderea sesiunii e închisă înainte de ora ei), deci niciuna nu e în formare. Rândul își păstrează forma (<code>VwapRow</code>); <code>outcome</code> are stările noi. Site-ul (<code>Today.tsx</code>) le colorează: verde TP, roșu SL, gri restul.</p>
+
+<h3>§6 Botul (<code>shared/bot.ts</code>, <code>server/bots/vwap.ts</code>, <code>engine.ts</code>, <code>inputs.ts</code>)</h3>
+<ul>
+<li><code>vwapSchema</code>: <code>levels: 'move' | 'percent'</code>; scoase <code>afterBand</code>, <code>dayTrend</code>. Un <code>z.preprocess</code> citește configurațiile vechi: scoate cheile vechi și transformă <code>levels: 'vwap'</code> în <code>'move'</code>. Clienții vechi (o aplicație iOS neactualizată) trimit tot forma veche și sunt citiți la fel.</li>
+<li><code>vbar</code>: <code>runVwapIndicator</code> pe lumânările închise (<code>nowMs = max(acum, ultima + tfMs)</code>), cu setările [DE] VWAP ale utilizatorului, ambele părți pornite (direcția e a botului), și <code>tfMs</code> al botului. <code>VwapBar</code> poartă și regulile (<code>rules</code>), pentru ieșiri. Ultima citire stă în memoria motorului (<code>BotEngine.vwapLast</code>, cheia <code>id:simbol</code>); <code>armed</code> se ține în starea botului (<code>ps.vwapArmed[sym]</code>), deci trece de o repornire.</li>
+<li>La fiecare privire (5 s), după lumânările citite: <code>vwapCross</code>, pentru fiecare simbol cu un <code>armed</code> al lumânării în curs, atins de prețul de acum (<code>dir·(p − level) ≥ 0</code>): candidat cu intrarea semnalului = K (sau deschiderea lumânării în curs, când s-a deschis dincolo de K: lumânarea din lista citită, altfel închiderea de dinainte), SL / TP din intrare și extremă, dacă prețul e cel mult cu 10% din drumul spre TP mai rău (<code>VWAP_LATE_TOLERANCE</code>); mai departe, jurnalul spune o dată de ce nu intră. Lumânarea închisă de unde vine nivelul se ia din memorie sau, după o repornire, se citește din nou. „Luat” după ora lumânării, deci semnalul aceleiași lumânări citit la închidere nu intră a doua oară. Un refuz al regulilor la traversare se spune o dată (<code>noteOnce</code>), ca la intrările târzii.</li>
+<li>La o lumânare închisă: ieșirile „fără avans” (<code>pos.vwapStall</code> = { at, from, risk, min }: ora primei închideri de verificat, de la ora intrării semnalului ca pe grafic; traversarea; o treime de unitate; o dată) și „înapoi la VWAP” (cu <code>vwapExit</code>); apoi <code>armed</code> pentru lumânarea următoare; <code>skipped</code> al lumânării, în jurnal o dată; apoi semnalele lumânării (la închidere, sau la K neprins) și cele târzii, cu toleranța de 10% din drumul spre TP. La o intrare târzie după momentul verificării graficului (semnalul a trecut-o, altfel nu mai era activ), „fără avans” nu se mai verifică.</li>
+<li><code>vwapLevelsFor</code>: „move”, SL-ul și TP-ul semnalului (prețul trebuie să fie între ele); „percent”, procentele de la preț. TP-ul se trimite la broker în ambele cazuri.</li>
+<li>Motivul nou <code>stall</code> („fără avans”) în <code>BotTradeReason</code>, <code>TRADE_REASON_RO</code> și push. <code>reversal</code> rămâne pentru istoric.</li>
+<li>AI-ul: <code>SYSTEM_VWAP</code> și <code>vwapLines</code> spun regula nouă, extrema, unitatea și R:R 1:3.</li>
+</ul>
+
+<h3>§7 Teste</h3>
+<ul>
+<li><code>vwap-indicator.test.ts</code>, rescris: lumânări construite care dau minimul, întoarcerea și traversarea; K și intrarea la K, la deschidere și la închidere; TP / SL / R:R 1:3; ferestrele; EMA plată; un semnal pe minim, iar un minim nou rearmează; minimul peste VWAP nu dă semnal; ieșirile (SL, TP, ambele, fără avans, VWAP, sesiune); lumânarea deschisă; oglinda SHORT = LONG pe prețuri negate; <code>armed</code>.</li>
+<li><code>vwap-draw</code>: zonele, textul și linia mișcării. <code>bots/vwap.test.ts</code>: candidații la închidere și târzii, toleranța, oglinda SHORT, traversarea (în lumânarea ei, luată, direcția, prea departe), nivelurile. Testele VWAP din <code>engine.test.ts</code>: intrarea la K în lumânare (nu sub K), o singură intrare pe lumânare, „fără avans” la 15 minute, TP, prețul prea departe (spus o dată), în afara ferestrelor (spus o dată), sfârșitul sesiunii, configurațiile vechi citite, rezumatul. <code>scanner.test.ts</code>: semnalul din fereastra de dimineață.</li>
+</ul>
+
+
+<h2 id="td-vwap235">TD-VWAP235 — implementează FD-VWAP235 (5 dec 2026)</h2>
+
+<h3>§1 Ziua 23/5 (<code>shared/indicator/vwap.ts</code>, <code>vwap-indicator.ts</code>)</h3>
+<ul>
+<li><code>VwapZone.eveningStartMin</code> (nou): ziua începe cu o seară înainte, la acest minut. <code>SHARE_VWAP_ZONE</code> devine <code>{ timezone: New York, eveningStartMin: 20·60 }</code>; <code>sessionStartMin</code> / <code>sessionEndMin</code> nu se mai folosesc pentru ea. <code>SHARE_ZONE</code> (VWAP-ul standard al graficului și al AI-ului) nu se schimbă.</li>
+<li><code>sessionDayOf(t, zone)</code> (nou): data zonei pentru <code>t + (24·60 − eveningStartMin)</code> minute, adică data de mâine de la 20:00 încolo. Pauza (20:00–21:00) și weekendul n-au lumânări, deci schimbarea orei de vară (duminică, 02:00) nu cade într-o zi de tranzacționare.</li>
+<li><code>vwapBands</code>: cu <code>eveningStartMin</code>, cheia perioadei e <code>anchorKey(t + shift)</code>, fără regula „înainte de deschidere”. Înainte de 6 dec. prima lumânare după 20:00 e cea de la 04:00, deci VWAP-ul zilelor trecute e același ca înainte (ancora 04:00).</li>
+<li><code>regularSessionOf</code>: cu <code>eveningStartMin</code>, toată ziua e în sesiune, în afară de intervalul dintre închiderea devreme (13:00, <code>earlyCloseDay</code>) și 20:00.</li>
+<li><code>runVwapIndicator</code>:
+<ul>
+<li><code>sameDay</code> (pentru <code>armed</code>) și <code>sessionOver</code> folosesc <code>sessionDayOf</code>.</li>
+<li><code>sessionOver</code> pe zona 23/5: altă zi, sau <code>!regular(now)</code> (după o închidere devreme).</li>
+<li><code>bounded</code> rămâne doar pentru zona cu sesiune normală.</li>
+</ul></li>
+</ul>
+
+<h3>§2 Fără ferestre, panta VWAP, 10 minute (<code>vwap-params.ts</code>, <code>vwap-indicator.ts</code>)</h3>
+<ul>
+<li>Scoase: <code>VWAP_WINDOWS</code>, <code>morningWindow</code>, <code>middayWindow</code>, <code>inVwapWindow</code>, motivul <code>'window'</code>. <code>z.object</code> elimină cheile necunoscute, deci setările salvate cu ferestre se citesc fără ele.</li>
+<li>Noi: <code>vwapSlopeFilter</code> (true), <code>vwapSlopeBars</code> (3, 1–50), <code>vwapSlopePct</code> (0,01, 0,0001–5).</li>
+<li><code>vwapAgainst(i, dir)</code> lucrează pe <code>to = i − 1</code> și <code>from</code>: cu <code>vwapSlopeBars</code> înapoi, dar nu înainte de prima lumânare a zilei (<code>periodStart</code>). Rezultatul e <code>dir·(vwap[to] − vwap[from]) &gt; (to − from)·pct/100·|close[to]|</code>. Cu <code>from = to</code> sau un VWAP lipsă: nu e împotrivă.</li>
+<li><code>vwapAgainst</code> se folosește în <code>signalAt</code> (motivul <code>'slope'</code>, după <code>'flat'</code>) și în <code>armed</code> (<code>vwapAgainst(closed + 1, dir)</code>, din lumânările închise).</li>
+<li>Implicite noi: <code>stallMin</code> 10; <code>showZoneText</code> și <code>showMove</code> false.</li>
+<li><code>VwapRuleParams</code> are câmpurile noi în locul ferestrelor.</li>
+</ul>
+
+<h3>§3 Botul (<code>server/bots/vwap.ts</code>, <code>engine.ts</code>)</h3>
+<ul>
+<li>Funcții noi:
+<ul>
+<li><code>shareSessionDay(t)</code> = <code>sessionDayOf(t, SHARE_VWAP_ZONE)</code>;</li>
+<li><code>shareWeekday(t)</code>: ziua 23/5 cade luni–vineri;</li>
+<li><code>earlyClose(day, todayClose)</code>: închiderea din starea pieței când e înainte de 16:00, altfel regulile NYSE (13:00), altfel null;</li>
+<li><code>NIGHT_START</code> = 21·60.</li>
+</ul></li>
+<li><code>vwapSessionEnd('stock')</code>: 20:00 New York al zilei 23/5, sau închiderea devreme.</li>
+<li><code>vwapSessionKey('stock')</code>: <code>shareSessionDay</code>.</li>
+<li><code>inRegularSession</code> devine <code>inVwapSession</code>: întoarce adevărat când e <code>shareWeekday</code>, nu e în pauză (20:00–21:00) și nu e după închiderea devreme din aceeași dată.</li>
+<li><code>engine.ts</code>:
+<ul>
+<li><code>closeToday</code> compară data din <code>closesAt</code> cu <code>shareSessionDay(now)</code>;</li>
+<li><code>nyWeekday</code> = <code>shareWeekday</code> (FIX-BOTWEEKDAYS, toți boții pe acțiuni);</li>
+<li>mesajul de refuz pentru panta VWAP; <code>windowsWords</code> e scos.</li>
+</ul></li>
+<li>Textele: <code>SYSTEM_VWAP</code> (AI), <code>BotFormView</code> (sfârșitul sesiunii la 19:59 / 12:59 și ziua 23/5), <code>BotsDialog</code> („fără avans după 10 minute”), <code>Settings</code>, <code>Today</code>, <code>VWAP_IND_INTRO</code>, iar în iOS <code>BotForm.swift</code>, <code>TodayView.swift</code>, <code>VwapSignals.swift</code>.</li>
+</ul>
+
+<h3>§4 Azi (<code>market/stocks.ts</code>, <code>scanner.ts</code>)</h3>
+<ul>
+<li><code>sessionBars</code> păstrează toate barele CNBC ale ultimelor două zile 23/5 (<code>sessionDayOf</code>), fără filtrul 04:00–închidere. Lumânările se fac cu <code>cnbcCandles(bars, tfMs, sessionsByRules(azi))</code>, ca graficul și botul: fiecare parte de la începutul ei, after-hours-ul fără volum.</li>
+<li>Întoarce <code>end(t) = candleEnd(t, tfMs, sessionOf)</code> în locul lui <code>close</code> / <code>preEnd</code>.</li>
+<li><code>aggregateSession</code> rămâne fără folosire și e scos.</li>
+<li><code>quiet(status, now)</code> (nou): starea pieței e „închis” și nu e o noapte 23/5. Noaptea se recunoaște cu <code>in235Night</code> din <code>ext-hours.ts</code>: 21:00–04:00 New York, cu ziua 23/5 <code>shareWeekday</code>. <code>quiet</code> înlocuiește <code>status.state === 'closed'</code> în <code>cnbcIntraday</code> (vechimea barelor), <code>extBarsFor</code> (ttl și citirea pe lângă cache-ul CNBC), <code>sessionBars</code> și <code>readQuotes</code> (prețurile).</li>
+<li><code>shareWeekday</code> și <code>NIGHT_START</code> stau în <code>ext-hours.ts</code>; <code>bots/vwap.ts</code> le reexportă.</li>
+<li>În <code>scanner.ts</code>, ultima lumânare e în formare cât timp <code>now &lt; end(lastT)</code>.</li>
+</ul>
+
+<h3>§5 Formularul și iOS</h3>
+<ul>
+<li><code>VWAP_IND_GROUPS</code>:
+<ul>
+<li>fără rândurile ferestrelor;</li>
+<li>rânduri noi: „No Entry Against VWAP Slope”, „VWAP Slope Bars”, „Flat VWAP Max Move %”;</li>
+<li>explicația VWAP spune ziua 23/5;</li>
+<li>„Zone Text Size” e activ doar cu textele pornite sau cu mișcarea măsurată.</li>
+</ul></li>
+<li>iOS ia formularul din <code>VWAP_IND_GROUPS</code>. <code>ChartCore.js</code> se reconstruiește (<code>Sentiq.iOS/scripts/build-core.sh</code>, cu zsh).</li>
+</ul>
+
+<h3>§6 Teste</h3>
+<ul>
+<li><code>vwap-indicator.test.ts</code>:
+<ul>
+<li>ziua 23/5: perioada de la 21:00, LONG noaptea din minimul nopții, minimul din pre-market al unei zile vechi;</li>
+<li>panta: refuz spus o dată, SHORT-ul în oglindă, <code>armed</code> gol, pragul mai larg, VWAP ținut plat de volum;</li>
+<li>„fără avans” la 10 minute;</li>
+<li>sfârșitul zilei: la 20:00, după ultima lumânare, Ajunul Crăciunului la 13:00;</li>
+<li>valorile implicite; ferestrele vechi citite fără ele.</li>
+</ul></li>
+<li><code>bots/vwap.test.ts</code>: <code>shareSessionDay</code>, <code>shareWeekday</code>, <code>inVwapSession</code> (pauza, weekendul, închiderea devreme din reguli și din starea pieței), <code>vwapSessionEnd</code>.</li>
+<li><code>engine.test.ts</code> (<code>vwapRules</code> pentru setări):
+<ul>
+<li>„fără avans” la 10 minute;</li>
+<li>intrare la 07:30 New York (fără ferestre);</li>
+<li>panta: fără nivel pregătit, refuzul spus o dată.</li>
+</ul></li>
+<li><code>ext-hours.test.ts</code>: <code>sessionBars</code> pe zile 23/5 (after-hours fără volum, închiderea devreme, <code>end</code>; noaptea de duminică e a zilei de luni).</li>
+<li><code>vwap-draw.test.ts</code>: textele zonelor și mișcarea măsurată sunt oprite implicit.</li>
+</ul>
+
+
+<h2 id="td-vwapcard">TD-VWAPCARD — implementează FD-VWAPCARD (5 dec 2026)</h2>
+<h3>§1 Cardul</h3>
+<ul>
+<li><code>scanner.ts</code>: <code>VwapRow.last</code> primește <code>tp</code> și <code>sl</code>, ale semnalului. <code>upper</code>, <code>lower</code> și <code>vwap</code> rămân, pentru σ.</li>
+<li><code>card-levels.ts</code>: <code>vwapLevels(last)</code> întoarce Intrare (neutru), Take profit (verde), Stop loss (roșu); fără semnal, <code>value: null</code>. <code>Today.tsx</code> scrie „—” gri pentru <code>null</code>.</li>
+<li>iOS:
+<ul>
+<li><code>VwapScan.Signal</code> are <code>tp</code> și <code>sl</code> opționale, pentru că serverul publicat încă nu le trimite;</li>
+<li><code>TodayView.vwapLevels</code> are rândurile „Intrare / σ” și „TP / SL”;</li>
+<li><code>levels</code> (Slingshot) rămâne neschimbat.</li>
+</ul></li>
+</ul>
+<h3>§2 Tabelul</h3>
+<ul>
+<li>Scoase:
+<ul>
+<li><code>showTable</code> din <code>vwap-params.ts</code> (<code>z.object</code> elimină cheia din setările salvate);</li>
+<li>rândul ei din <code>VWAP_IND_GROUPS</code>;</li>
+<li><code>vwapTable</code> / <code>VwapTableRow</code> din <code>vwap-draw.ts</code>;</li>
+<li>rândurile VWAP și prefixul „VWAP ” din tabelul de pe <code>Charts.tsx</code>;</li>
+<li><code>table</code> din modelul VWAP al <code>ios-core/chart.ts</code>;</li>
+<li><code>VwapModel.table</code> / <code>VwapModel.Row</code> și rândurile VWAP din <code>NativeChartView.tpSlTable</code> în Swift.</li>
+</ul></li>
+<li>Un motor mai vechi care încă trimite <code>table</code> e citit fără el, pentru că decodarea ignoră cheile necunoscute.</li>
+<li>Slingshot:
+<ul>
+<li>scoase <code>showTable</code> din <code>params.ts</code> și rândul lui din formular;</li>
+<li>tabelul întreg (<code>tpSl</code>) din <code>Charts.tsx</code>, iar din <code>CandleChart.tsx</code> proprietatea <code>mainOverlay</code>, care îl purta;</li>
+<li><code>table</code> din modelul Slingshot al <code>ios-core/chart.ts</code>;</li>
+<li>în Swift, <code>SlingshotModel.table</code> / <code>Row</code>, <code>NativeChartView.tpSlTable</code> și <code>tableRow</code>;</li>
+<li><code>core.test.ts</code> verifică acum că modelul nu mai are tabel, chiar cu <code>showTable</code> salvat, iar formularul salvează altă bifă (<code>showLines</code>).</li>
+</ul></li>
+<li><code>scanner.ts</code>: am scos și <code>tfMs</code>, rămas nefolosit în <code>runVwap</code> după FD-VWAP235.</li>
+<li><code>ChartCore.js</code> e reconstruit.</li>
+</ul>
+<h3>§3 Teste</h3>
+<ul>
+<li><code>card-levels.test.ts</code>: cele trei niveluri și rândurile goale fără semnal.</li>
+<li><code>scanner.test.ts</code>: <code>last.tp</code> / <code>last.sl</code> la 1:3 în jurul intrării.</li>
+<li><code>vwap-draw.test.ts</code>: nu există tabel, iar <code>showTable</code> salvat se citește fără el.</li>
+<li><code>VwapTests.swift</code>: rândul cu și fără <code>tp</code> / <code>sl</code>; modelul fără <code>table</code>.</li>
+</ul>
+
+<h2 id="td-indtemplates">TD-INDTEMPLATES — implementează FD-INDTEMPLATES (5 dec 2026)</h2>
+<h3>Date</h3>
+<ul>
+<li><code>src/shared/indicator-templates.ts</code> (nou):
+<ul>
+<li><code>indicatorTemplatesSchema</code>: un obiect cu câte o listă opțională pentru fiecare cheie din <code>TEMPLATE_KEYS</code> (<code>slingshot</code>, <code>lma</code>, <code>devwap</code> și cele 118 <code>STUDY_IDS</code>);</li>
+<li>o listă are cel mult <code>TEMPLATE_MAX</code> = 20 de șabloane, iar numele sunt unice fără deosebire între litere mari și mici (<code>toLocaleLowerCase('ro')</code>);</li>
+<li>numele e tăiat la capete și are 1–50 de caractere;</li>
+<li>un indicator standard păstrează <code>studySchema.pick({ inputs, plots, hlines, fills, visible, height })</code> + <code>name</code>, strict (răspunsul 2: ochiul și înălțimea panoului intră în șablon; <code>visible</code> implicit <code>true</code>, <code>height</code> 0,05–3 ca la copie);</li>
+<li>unul premium păstrează <code>{ name, params, chart }</code>: <code>params</code> verificat de schema lui (<code>slingshotParamsSchema</code>, cu migrarea și regula „o parte cel puțin”, <code>lmaParamsSchema</code>, <code>vwapIndParamsSchema</code>), deci cu valorile implicite completate; <code>chart</code> = <code>premiumChartSchema</code> <code>{ hidden (implicit false), pane? (0,1–0,7, doar LMA) }</code>, strict, <code>prefault({})</code> (un șablon fără el = vizibil);</li>
+<li><code>transform</code> scoate listele goale; <code>z.object</code> scoate cheile necunoscute (un indicator scos), fără să refuze salvarea.</li>
+</ul></li>
+<li><code>salvageIndicatorTemplates</code>: la citirea setărilor salvate de o versiune mai nouă, păstrează fiecare șablon care trece, al indicatorilor cunoscuți, fără nume repetate, până la limită.</li>
+<li>Ajutoarele meniului: <code>withTemplate</code> (înlocuiește pe loc un șablon cu același nume, altfel adaugă; <code>full</code> la limită), <code>withoutTemplate</code>, <code>sortedTemplates</code> (<code>localeCompare('ro')</code>) și <code>TEMPLATES_FULL</code>.</li>
+<li><code>src/shared/settings.ts</code>: cheia <code>indicatorTemplates</code> (implicit <code>{}</code>).</li>
+<li><code>src/server/settings.ts</code>: <code>indicatorTemplates</code> în <code>USER_KEYS</code> (al fiecărui cont, în <code>user_settings</code>, deci fără migrare) și în <code>salvage</code>. Un patch <code>{ indicatorTemplates: { rsi: [...] } }</code> înlocuiește doar lista RSI (<code>deepMerge</code> unește obiectele cheie cu cheie, iar listele le înlocuiește).</li>
+</ul>
+<h3>Aplicarea</h3>
+<ul>
+<li><code>src/web/chart/apply-all.ts</code> (nou):
+<ul>
+<li><code>StudyLook</code> = <code>inputs, plots, hlines, fills, visible, height</code>; <code>lookOf</code>, <code>withLook</code> (păstrează <code>uid</code> și <code>id</code>);</li>
+<li><code>PREMIUM_PREF_KEYS</code> (<code>showX</code> / <code>XHidden</code> pentru <code>slingshot</code>, <code>lma</code>, <code>devwap</code>), <code>premiumChartOf(key, prefs)</code> (ochiul și, la LMA, <code>lmaPane</code> ale graficului) și <code>premiumChartPrefs(key, chart)</code> (invers);</li>
+<li><code>Everywhere</code> = <code>{ kind: 'study', id, look }</code> | <code>{ kind: 'premium', key, chart }</code>;</li>
+<li><code>onOwn(own, what)</code>: <code>null</code> dacă graficul nu are indicatorul; altfel toate copiile lui primesc <code>look</code> (răspunsul 4), sau preferințele premium ale graficului primesc <code>chart</code>;</li>
+<li><code>onLayout(layout, common, what)</code>: fiecare grafic al aranjării, inclusiv cele ascunse (răspunsul 5); unul fără <code>own</code> pornește de la indicatorii comuni. Întoarce și numărul graficelor;</li>
+<li><code>appliedNote(n)</code>: „Aplicat pe N grafice.” („de” de la 20), sau mesajul pentru niciun alt grafic.</li>
+</ul></li>
+<li><code>ChartScreen.tsx</code>: <code>CellCtl.onAll(what, extra?)</code>:
+<ul>
+<li><code>onLayout</code> pe aranjarea ecranului (<code>layoutRef</code>, cu graficele ascunse) și pe cealaltă (wide / phone, din setările din cache);</li>
+<li>o singură cerere, fără afișare optimistă: <code>extra</code> (<code>studyMemory</code> sau setările premium), <code>chartLayouts</code> (cealaltă aranjare doar dacă are indicatorul) și oglinda graficului activ (<code>commonPatch</code>);</li>
+<li>după răspuns, ecranul primește <code>onLayout</code> peste aranjarea de atunci; promisiunea întoarce numărul graficelor din ambele aranjări.</li>
+</ul></li>
+<li><code>Charts.tsx</code>:
+<ul>
+<li><code>applyStudyAll</code>: <code>c.onAll({ kind: 'study', id, look: lookOf(next) }, { studyMemory })</code>;</li>
+<li><code>premiumPanel</code> (<code>PremiumPanel</code>: <code>chart</code>, <code>save</code>, <code>applyAll</code>): <code>save</code> cu un <code>chart</code> din șablon trimite setările și ochiul / panoul graficului într-o singură cerere (<code>onOwn(…, { extra })</code>), fără el doar setările; <code>applyAll</code> = <code>onAll({ kind: 'premium', key, chart }, { [cheia setărilor]: values })</code>, doar în grilă;</li>
+<li><code>templatesPanel</code>: <code>of</code> / <code>save</code> / <code>remove</code>; o salvare pornește de la lista din cache, ca două salvări rapide să conteze amândouă, și trimite doar lista acelui indicator, fără afișare optimistă;</li>
+<li><code>onApplyAll</code> doar în grilă (un grafic peste o pagină nu are aranjările încărcate).</li>
+</ul></li>
+</ul>
+<h3>Interfața (site)</h3>
+<ul>
+<li><code>src/web/components/TemplateMenu.tsx</code> (nou):
+<ul>
+<li>„Șablon ˅”, cu meniul în sus (<code>bottom-full</code>, lățime <code>min(280px, 100vw − 2.5rem)</code>, rânduri de 36 px, 44 px la atingere);</li>
+<li><code>NameDialog</code>: numele, apoi întrebarea de înlocuire. <code>stopPropagation</code> pe <code>submit</code>, pentru că React trimite evenimentul și prin portal, la formularul setărilor;</li>
+<li><code>DeleteDialog</code>;</li>
+<li>ferestrele stau în <code>overlayRoot()</code> (și pe ecran complet), iar focusul revine pe „Șablon”.</li>
+</ul></li>
+<li><code>src/web/popover.ts</code> (nou): <code>usePopover</code>, mutat din <code>Watchlist.tsx</code>. Esc e prins în faza de captură, ca să închidă meniul înaintea sertarului (care verifică <code>defaultPrevented</code>). Și meniul listelor din <code>Watchlist</code> îl folosește.</li>
+<li><code>StudySettings.tsx</code>:
+<ul>
+<li><code>pending</code> = <code>{ template, visible, height }</code>: șablonul ales și neaplicat; se golește la o salvare reușită, la „Valorile implicite” și când copia salvată se schimbă;</li>
+<li><code>checked</code>: verificarea comună lui „Salvează”, șabloanelor și „Aplică pe toate graficele”, cu mesajul pe tabul cu problema; pune ochiul și înălțimea din <code>pending</code>;</li>
+<li><code>applyTemplate</code>: doar formularul (intrări, stil) și <code>pending</code>, fără cerere (răspunsul 1);</li>
+<li><code>applyAll</code>, cu <code>appliedNote</code>;</li>
+<li>bara fixă de jos: indiciul gri <code>templateWaiting</code> (cât există <code>pending</code>), nota verde (<code>appliedNote</code>, <code>templateSaved</code>, <code>templateDeleted</code>), apoi [Șablon ˅] [Aplică pe toate graficele] [Valorile implicite], apoi [Salvează]. „Setările au fost salvate.” a venit și el aici (FIX-SAVEDNOTE).</li>
+</ul></li>
+<li><code>IndicatorForm</code> (Slingshot, LMA, [DE] VWAP), în <code>Charts.tsx</code>: la fel, cu <code>pending = { template, chart }</code>; mutația trimite <code>pending?.chart</code> la „Salvează” și <code>pending?.chart ?? chart</code> la „Aplică pe toate graficele”; un șablon nou salvează <code>chart</code> din <code>pending</code> sau al graficului.</li>
+</ul>
+<h3>Aplicația iOS</h3>
+<ul>
+<li>Nucleul <code>src/ios-core/forms.ts</code> (în <code>ChartCore.js</code>, <code>zsh scripts/build-core.sh</code>):
+<ul>
+<li>sesiunea formularului are <code>key</code>, <code>templates</code>, <code>pending</code>, <code>chart</code>, <code>sending</code>, <code>note</code>; <code>open</code> primește <code>indicatorTemplates</code> și <code>charts</code>;</li>
+<li>operații noi: <code>template</code> (formularul și <code>pending</code>), <code>saveTemplate { name, replace? }</code> (<code>problem</code>: nume prea lung, formular greșit, listă plină; <code>ask</code>: numele existent), <code>deleteTemplate</code>, <code>applyAll { settings.studyMemory }</code> (întoarce <code>all: { what, extra }</code>);</li>
+<li><code>saved { error?, count? }</code>: după un șablon, lista nouă și nota; după o salvare, copia / ochiul premium noi, <code>pending</code> golit, nota <code>appliedNote(count)</code>; cu <code>error</code>, nimic nu se schimbă;</li>
+<li><code>save</code> premium cu un <code>pending</code> adaugă <code>charts: premiumChartPrefs(…)</code> la patch;</li>
+<li><code>HostForm</code>: <code>templates</code>, <code>hint</code> (cât există <code>pending</code>, în afară de trimitere și de un formular greșit; rămâne și după salvarea altui șablon), <code>note</code> (doar după o cerere reușită);</li>
+<li><code>applyEverywhere({ what, here, there, common })</code> (operația <code>applyAll</code> din <code>core.ts</code>): <code>onLayout</code> pe ambele aranjări, cu <code>own</code> normalizat de <code>chartOwnSchema</code>.</li>
+</ul></li>
+<li><code>ChartEngineNative.swift</code>: <code>onAll</code>; <code>FormAnswer</code> cu <code>ask</code>, <code>problem</code>, <code>all</code>; <code>formTemplate</code>, <code>formSaveTemplate</code> (→ <code>TemplateSave</code>: <code>sent</code> / <code>ask</code> / <code>problem</code>), <code>formDeleteTemplate</code>, <code>formSend</code> (comun cu <code>formSave</code>), <code>canApplyAll</code>, <code>formApplyAll</code>.</li>
+<li><code>ChartGrid.swift</code>: <code>applyAll</code> cheamă nucleul cu aranjarea ecranului, cealaltă aranjare și indicatorii comuni, salvează un singur patch (<code>chartLayouts</code>, oglinda graficului activ, <code>extra</code>), apoi pune <code>own</code> nou pe graficele ecranului. Un grafic peste o pagină (<code>single</code>) are <code>onAll = nil</code>.</li>
+<li><code>IndicatorSheets.swift</code>: <code>IndicatorFormSheet</code> cu <code>NavigationStack(path:)</code>; în bară „Șabloane” și „Valorile implicite”; jos, într-un <code>safeAreaBar</code> (rândurile de sub el se estompează), indiciul sau nota, „Aplică pe toate graficele” (<code>WideGlassButton</code>; iPad lângă „Salvează”, iPhone deasupra) și „Salvează”. <code>IndicatorTemplatesScreen</code>: <code>EmptyScreen</code>, carduri cu <code>IconChip</code>, glisare (<code>SwipeActionsContainer</code>, iOS 27) și meniu contextual, + în bară, alertele de nume, înlocuire, problemă și ștergere.</li>
+<li><code>ChartReports.swift</code>: <code>HostForm</code> cu <code>templates</code>, <code>hint</code>, <code>note</code>.</li>
+</ul>
+<h3>Teste</h3>
+<ul>
+<li><code>indicator-templates.test.ts</code>: limitele, numele, cheile necunoscute, listele goale; ochiul și înălțimea (4 refuzat); regulile premium și <code>chart</code> (implicit vizibil, panoul 0,4 primit, 0,9 refuzat, chei necunoscute refuzate); cheia din setări; recuperarea șablon cu șablon; înlocuirea, adăugarea, limita, ștergerea; ordinea în română.</li>
+<li><code>apply-all.test.ts</code>: aspectul (uid păstrat), toate copiile de pe un grafic, aranjarea cu graficul ascuns și cel fără <code>own</code>, premium (ochiul și panoul), nota.</li>
+<li><code>src/ios-core/templates.test.ts</code> (nou): șablonul în formular (indiciul rămâne după salvarea altui șablon) și „Salvează” cu ochiul și înălțimea; salvare ca șablon (întrebarea de înlocuire, ștergerea, eroarea, lista plină); premium cu ochiul și panoul LMA, Slingshot refuzat; „Aplică pe toate graficele” pe ambele aranjări și nota.</li>
+<li><code>users.test.ts</code> (bază de date): șabloanele sunt ale contului, cu ochiul, înălțimea și <code>chart</code>; listele se înlocuiesc una câte una, iar cea golită dispare; cazurile refuzate cu 400 (inclusiv panoul LMA 2); recuperarea după o versiune mai nouă.</li>
+<li>Verificarea în Chrome (build în scratchpad, schemă de test), la 1440 și 390 px: șablonul ales nu schimbă nimic pe server, „Salvează” aplică pe o copie, „Aplică pe toate graficele” pe 4 grafice (2 copii pe unul, cel ascuns, telefonul), LMA cu ochiul și panoul; 390 px fără depășire.</li>
+<li>Verificarea pe iPad (simulatorul 7DC53031, iOS 26.5, același server): foaia, ecranul „Șabloane”, alegerea, „Salvează”, „Aplică pe toate graficele” (RSI pe 4 grafice, LMA pe 2), înlocuirea, ștergerea din meniul contextual, nota lizibilă pe formularul lung al LMA.</li>
+</ul>
+
+<h2 id="td-found5dec">TD-FOUND5DEC — implementează FIX-FOUND5DEC (5 dec 2026)</h2>
+<h3>§1 FIX-LWCPOINTS</h3>
+<ul>
+<li><code>package.json</code> / <code>package-lock.json</code>: <code>lightweight-charts</code> 5.2.1 → 5.3.0 (versiune exactă, ca până acum).</li>
+<li>Cauza, găsită cu un build de audit cu pachetul de dezvoltare al bibliotecii, instrumentat (în scratchpad, nu în depozit):
+<ul>
+<li><code>DataLayer._internal_setSeriesData</code>, cu o singură serie cu rânduri: <code>_pointDataByTimePoint.clear()</code>, apoi obiecte noi pentru fiecare timp;</li>
+<li><code>_replaceTimeScalePoints</code> întorcea <code>-1</code> (aceleași timpuri, aceeași lungime) fără să înlocuiască <code>_sortedTimePoints</code>: harta ținea obiectele noi, lista sortată pe cele vechi;</li>
+<li>indicatorii (<code>setData</code>) se legau de obiectele din hartă. La următorul <code>setData</code> al lumânărilor, <code>mapping.delete</code> golea obiectele vechi din listă, iar <code>_cleanupPointsData</code> ștergea din hartă cheile lor, adică toate: 0 puncte;</li>
+<li>apoi <code>series.update</code> al RSI (<code>IndicatorRenderer.setData</code>) crea un punct nou cu indexul 0 → rândurile RSI 14 … 1498, 0 → <code>PlotList</code> nesortat → <code>SeriesBarColorer._findBar</code> întorcea <code>null</code> → <code>ensureNotNull</code> („Value is null”) în <code>SeriesLinePaneView._fillRawPoints</code>, la fiecare cadru până la următorul <code>setData</code>.</li>
+</ul></li>
+<li>5.3.0: <code>_replaceTimeScalePoints</code> pune <code>_sortedTimePoints = newTimePoints</code> și pe ramura fără schimbare („Times and length are unchanged, but the point objects may be new”).</li>
+<li>Verificat că schimbările de comportament din 5.3.0 nu ating codul: nicio dată de tip șir, <code>LineType.Simple</code> / <code>WithSteps</code>, niciun format <code>percent</code>, nicio actualizare istorică; <code>series.data()</code> (în <code>primitives.ts</code>, OHLC după timp) primește tot câmpurile OHLC; <code>minMove: 1 / 10 ** digits</code> rotunjește la 0 zecimale.</li>
+</ul>
+<h3>§3 FIX-SAVEDNOTE</h3>
+<ul>
+<li><code>StudySettings.tsx</code> și <code>IndicatorForm</code> (<code>Charts.tsx</code>): „Setările au fost salvate.” trece din corpul formularului în bara <code>sticky</code>, pe rândul notei (<code>note ?? 'Setările au fost salvate.'</code>), cu aceleași condiții (salvat, nu în curs, fără valoare greșită).</li>
+<li><code>IndicatorSheets.swift</code>: eticheta din <code>ScrollView</code> trece în <code>safeAreaBar</code>, pe rândul notei (<code>f.note ?? "Setările au fost salvate."</code>, când <code>f.saved</code>).</li>
+</ul>
+
+<h2 id="td-layoutprofiles">TD-LAYOUTPROFILES — implementează FD-LAYOUTPROFILES (5 dec 2026)</h2>
+<h3>§1 Unde stau profilurile</h3>
+<ul>
+<li>Tabel nou, <code>chart_profiles</code> (migrația 25): <code>id INT IDENTITY</code>, <code>user_id</code> (cu <code>ON DELETE CASCADE</code>), <code>name NVARCHAR(50)</code>, <code>data NVARCHAR(MAX)</code> (aranjarea, JSON), <code>created_at</code>, <code>updated_at</code>; index pe <code>user_id</code>.</li>
+<li>De ce nu în setări: în producție, o aranjare salvată are ~750 de octeți pe grafic. 20 de profiluri de câte 9 grafice ar ajunge la ~140 KB (mai mult cu mulți indicatori), trimiși la fiecare citire a setărilor și la fiecare schimbare a unui grafic (răspunsul unui PATCH e toate setările). Ar depăși și limita de 256 KB a unei cereri la o listă înlocuită întreagă (<code>deepMerge</code> înlocuiește tablourile). Fiecare operație pe un singur rând evită și pierderea unui profil salvat în alt tab, care s-ar întâmpla dacă două taburi ar înlocui lista întreagă.</li>
+<li>Migrația doar creează un tabel (nu mută date), deci o aplică noua instanță la pornire (regula „data migrations vs the old instance”).</li>
+</ul>
+<h3>§2 Shared: <code>src/shared/layout-profiles.ts</code></h3>
+<ul>
+<li><code>PROFILE_MAX</code> = 20, <code>PROFILE_NAME_MAX</code> = 50, <code>PROFILES_FULL</code>, <code>profileName</code> (trim), <code>sameProfileName</code> (<code>toLocaleLowerCase('ro')</code>), <code>profileNameSchema</code>, <code>sortedProfiles</code> (<code>localeCompare</code> „ro”).</li>
+<li><code>profileLayoutSchema</code>: <code>{ id, cells, active }</code>, strict. <code>id</code> e o aranjare cunoscută; <code>cells</code> are exact numărul ei de grafice (doar cele arătate), fiecare cu <code>own</code> obligatoriu (<code>chartOwnSchema</code>); <code>active</code> e mai mic decât acel număr.</li>
+<li>Funcții pure, folosite de site (iOS le are în Swift, §6):
+<ul>
+<li><code>profileFromScreen(screen, common)</code>: graficele arătate, cu <code>own ?? common</code> trecut prin <code>chartOwnSchema</code>; activul limitat la ele;</li>
+<li><code>withProfile(screen, p)</code>: graficele profilului, apoi cele ținute minte ale ecranului de după ele (FIX-LAYOUTKEEP);</li>
+<li><code>sameAsProfile(screen, p, common)</code>: aceeași aranjare și, la fiecare grafic arătat, același simbol, interval și <code>sameOwn</code> (activul nu contează);</li>
+<li><code>fitsPhone(p)</code>: cel mult <code>PHONE_LAYOUT_MAX</code> grafice;</li>
+<li><code>firstChart(saved, urlKey, tf, sync, common)</code>: §1 din FD. Rezultatul e <code>{ id: '1-1', active: 0 }</code>, cu primul grafic <code>{ urlKey, tf, common }</code> și după el graficele ținute minte, fără cel activ salvat (el e cel unic). Cu „Simbol” sincronizat, toate primesc <code>urlKey</code>, ca în <code>cellsFor</code>.</li>
+</ul></li>
+</ul>
+<h3>§3 Server</h3>
+<ul>
+<li><code>src/server/layouts/profiles.ts</code>, <code>ProfileService</code>. Fiecare operație întoarce lista întreagă (<code>{ profiles: ProfileView[] }</code>, <code>ProfileView = { id, name, layout | null, updatedAt }</code>, sortată):
+<ul>
+<li><code>list</code>;</li>
+<li><code>create(name, layout, replace)</code>, într-o tranzacție: același nume fără <code>replace</code> → <code>ConflictError</code> („Există deja profilul „X”.”); cu <code>replace</code> → <code>UPDATE</code> pe acel rând (ia și numele nou); al 21-lea → <code>ValidationError(PROFILES_FULL)</code>;</li>
+<li><code>save(id, layout)</code>: rând lipsă → <code>NotFoundError</code> („Profilul nu mai există.”);</li>
+<li><code>rename(id, name)</code>: numele altui profil → <code>ConflictError</code>; rând lipsă → <code>NotFoundError</code>;</li>
+<li><code>remove(id)</code>: idempotent.</li>
+</ul></li>
+<li>Toate interogările au <code>user_id = ?</code>: un profil al altui utilizator e „lipsă”.</li>
+<li>Citirea: <code>profileLayoutSchema.safeParse</code>. Un profil care nu trece (salvat de o versiune mai nouă) vine cu <code>layout: null</code>.</li>
+<li>Rute: <code>GET /api/chart-profiles</code>; <code>POST /api/chart-profiles</code> <code>{ name, layout, replace? }</code>; <code>PUT /api/chart-profiles/:id</code> <code>{ layout }</code> sau <code>{ name }</code> (exact unul); <code>DELETE /api/chart-profiles/:id</code>.</li>
+</ul>
+<h3>§4 Site: aranjarea fiecărui tab (<code>src/web/chart/tab-layout.ts</code>)</h3>
+<ul>
+<li>În <code>sessionStorage</code>, cheia <code>sentiq.chartTab</code>: <code>{ id, wide?: { layout, profile }, phone?: … }</code>, scrisă la fiecare schimbare. <code>sessionStorage</code> rămâne la F5, Înapoi / Înainte și la restaurarea tabului; un tab nou pornește gol.</li>
+<li><strong>Tab clonat:</strong> Chrome copiază <code>sessionStorage</code> la „Duplicate”, iar unele browsere și la un link deschis cu opener. La încărcare, un tab cu stare întreabă pe <code>BroadcastChannel('sentiq-chart-tabs')</code> dacă alt tab viu are același <code>id</code>. Un răspuns în 250 ms înseamnă că e o clonă: tabul ia un <code>id</code> nou și pornește gol. Un tab reîncărcat nu primește răspuns (documentul vechi nu mai există). <code>tabReady</code> e o promisiune pe care ecranul o așteaptă înaintea primei aranjări.</li>
+<li><strong>„Aplică pe toate graficele” în celelalte taburi:</strong> același canal duce <code>{ t: 'applied', what }</code>. Fiecare alt tab face <code>onLayout</code> pe aranjarea lui și pe starea celeilalte lățimi.</li>
+<li>Funcțiile primesc storage-ul și canalul ca parametri (testele rulează în Node, cu obiecte false).</li>
+</ul>
+<h3>§5 Site: ecranul și meniul</h3>
+<ul>
+<li><code>ChartScreen</code>:
+<ul>
+<li>prima aranjare a unei lățimi, după <code>ready</code> și <code>tabReady</code>: starea tabului (cu simbolul adresei pe graficul activ), altfel <code>firstChart</code>;</li>
+<li>scrierea pe server a <code>chartLayouts</code> (memoria FIX-LAYOUTKEEP, <code>defaultTf</code>, indicatorii comuni) rămâne;</li>
+<li><code>profile</code> (id-ul încărcat) e o stare a fiecărei lățimi, salvată cu tabul.</li>
+</ul></li>
+<li><code>ChartsPage</code>, la <code>/charts</code> fără simbol (linkul „Grafice”): simbolul activ al tabului, dacă are, înaintea celui ținut minte pe server, care poate fi al altui tab.</li>
+<li>Lista: <code>useQuery(['layoutProfiles'])</code>, cerută din nou la fiecare deschidere a meniului. Răspunsul fiecărei operații o înlocuiește (<code>setQueryData</code>). Un <code>profile</code> care nu mai e în listă devine <code>null</code>. Un 404 sau 409 la „Salvează ca…”, „Salvează” sau „Redenumește” (schimbat în altă parte cât meniul era deschis) cere lista din nou (<code>fresh</code>): profilul șters nu mai e încărcat, iar a doua încercare a aceluiași nume întreabă de înlocuire.</li>
+<li><code>LayoutPicker</code>:
+<ul>
+<li>meniul se derulează întreg (<code>max-height</code> din locul lui pe ecran);</li>
+<li>poziția e limitată la ecran: lățimea e <code>min(420, innerWidth − 16)</code>, iar <code>right = min(max(8, innerWidth − r.right), innerWidth − w − 8)</code>. Înainte, pe telefon, meniul pornea la <code>left −74 px</code>;</li>
+<li>secțiunea vine din <code>src/web/components/LayoutProfiles.tsx</code>: antetul, „Salvează”, „Salvează ca…”, rândurile cu <code>LayoutIcon</code>, <code>SquarePen</code> și <code>X</code>;</li>
+<li>ferestrele: nume (salvare / redenumire), ștergere, încărcare cu schimbări nesalvate. Toate trec prin <code>Modal</code> în <code>overlayRoot()</code>, deci merg și pe ecran complet. Meniul se închide când se deschide una.</li>
+</ul></li>
+</ul>
+<h3>§6 iOS (designul aprobat pe 5 dec. 2026)</h3>
+<ul>
+<li><strong>Pornirea (FD §1):</strong> <code>ChartSession</code> (<code>ChartLayouts.swift</code>, <code>@MainActor</code>, un singleton) ține, cât trăiește procesul, aranjarea fiecărei lățimi (phone / wide) și profilul încărcat.
+<ul>
+<li><code>ChartGrid.layoutFromSettings</code> și <code>setPhone</code> iau aranjarea din sesiune (<code>ChartLayouts.atAddress</code>, portul lui <code>atAddress</code>: simbolul cerut, dacă diferă, pe graficul activ). Fără ea, <code>ChartLayouts.firstChart</code> (portul lui <code>firstChart</code>), cu limita 4 pe iPhone.</li>
+<li>Didset-ul lui <code>screen</code> și al lui <code>profile</code> scrie sesiunea, doar după ce au venit setările (<code>loaded</code>): o aranjare făcută din valori implicite nu e a utilizatorului.</li>
+<li>„Aplică pe toate graficele” pune noile <code>own</code> și în sesiunea celeilalte lățimi, pe locurile cu același simbol.</li>
+<li><code>SessionStore.forget</code> (ieșirea din cont) face <code>ChartSession.shared.reset()</code>.</li>
+</ul></li>
+<li><strong>Regulile profilurilor, din nucleul JS:</strong> <code>src/ios-core/profiles.ts</code>, apelul <code>profiles</code> din <code>ChartCore.js</code>:
+<ul>
+<li><code>{ op: 'fromScreen', screen, common }</code> întoarce <code>profileFromScreen</code> (<code>own</code> trecut prin <code>chartOwnSchema</code>);</li>
+<li><code>{ op: 'same', screen, profile, common }</code> întoarce <code>sameAsProfile</code>; un profil care nu trece <code>profileLayoutSchema</code> dă <code>false</code>.</li>
+</ul>
+Astfel, „modificat” și profilul salvat se calculează cu exact codul site-ului. <code>ChartCore.js</code> se reface cu <code>Sentiq.iOS/scripts/build-core.sh</code>.</li>
+<li><strong><code>LayoutProfiles.swift</code>:</strong>
+<ul>
+<li><code>LayoutProfile { id, name, layout: Screen?, raw: JSONValue? }</code>;</li>
+<li><code>LayoutProfiles</code>: <code>layout(_:)</code> (întreg sau nimic: aranjare cunoscută, exact numărul ei de grafice, <code>own</code> obligatoriu, activul în ele), <code>withProfile</code>, <code>fitsPhone</code>, <code>name</code>, <code>sameName</code> (<code>lowercased</code> ro_RO), <code>charts</code>;</li>
+<li><code>LayoutProfilesStore</code> (<code>@Observable</code>): <code>list</code>, <code>error</code>, <code>load</code>, <code>create</code>, <code>save</code>, <code>rename</code>, <code>remove</code> prin <code>APIClient</code>; un 404 citește lista din nou.</li>
+</ul></li>
+<li><strong><code>ChartGrid</code>:</strong>
+<ul>
+<li><code>profiles</code> (store-ul), citit la pornire și la fiecare deschidere a foii (<code>readProfiles</code>: un profil încărcat care nu mai e în listă devine <code>nil</code>);</li>
+<li><code>modified</code>, recalculat prin <code>profiles/same</code> la fiecare schimbare a lui <code>screen</code> sau <code>profile</code> (un contor ignoră răspunsurile vechi);</li>
+<li><code>loadProfile</code> (<code>withProfile</code>, <code>apply</code>, <code>save</code>), <code>saveProfileAs</code> (numele, întrebarea de înlocuire locală, limita de 20 ca pe site, apoi POST; un 409 citește lista și întreabă), <code>saveProfile</code>, <code>renameProfile</code> (numele altui profil e refuzat înainte de cerere), <code>deleteProfile</code>.</li>
+</ul></li>
+<li><strong><code>LayoutProfilesSection.swift</code></strong> (în <code>LayoutSheet</code>, între aranjări și sincronizare):
+<ul>
+<li>iPhone: <code>statusCard</code> și rânduri (<code>rowCard</code>, <code>LayoutThumb</code> 34 pt, <code>RowIconButton</code> <code>square.and.pencil</code>);</li>
+<li>iPad: <code>statusLine</code> și <code>LazyVGrid</code> cu 3 coloane;</li>
+<li><code>swipeActions</code> și <code>contextMenu</code> (<code>ProfileActions</code>); <code>LayoutSheet</code> are <code>SwipeActionsContainer</code>;</li>
+<li>alertele: Salvează profilul (<code>TextField</code>, cel mult 50), înlocuirea, Redenumește (redeschisă cu motivul), Șterge, Încarcă / Revino și eroarea. O alertă care urmează imediat după alta așteaptă 450 ms, cât se închide prima.</li>
+</ul></li>
+</ul>
+<h2 id="td-tplfocus">TD-TPLFOCUS — implementează FIX-TPLFOCUS (5 dec 2026)</h2>
+<ul>
+<li><code>src/web/components/Modal.tsx</code>: efectul care pune focusul în fereastră, ascultă Esc / Tab și, la închidere, readuce focusul la deschizător avea dependența <code>[onClose]</code>. Un <code>onClose</code> nou la fiecare randare a apelantului (o funcție inline, de exemplu în <code>TemplateMenu</code> și <code>LayoutPicker</code>) îl repornea: cleanup-ul dădea focusul deschizătorului, apoi <code>requestAnimationFrame</code> îl punea pe primul element focusabil, butonul „Închide” din antet.</li>
+<li>Acum <code>onClose</code> e citit dintr-un ref (<code>onCloseRef</code>, ca <code>lockedRef</code>), iar efectul are <code>[]</code>: rulează o dată la montare și o dată la demontare.</li>
+<li>Reprodus în Playwright WebKit (silențios, clic real cu mouse-ul): înainte, <code>focusout</code> din câmp și <code>focusin</code> pe „Închide” la 1390 ms; după, focusul rămâne în câmp, iar textul scris ajunge în el.</li>
+</ul>
 </body></html>

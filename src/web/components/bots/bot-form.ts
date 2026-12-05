@@ -119,17 +119,15 @@ export const DEFAULT_PREMIUM: PremiumConfig = {
 };
 
 /**
- * FD-VWAPBOT: the VWAP bot's start: the user's rule with the take profit at the band („VWAP”), the options off, the
- * score and the budget as Slingshot's.
+ * FD-VWAPBOT: the VWAP bot's start: [DE] VWAP's strategy with its levels (FD-VWAPEMA: the measured move), the options
+ * off, the score and the budget as Slingshot's.
  */
 export const DEFAULT_VWAP: VwapConfig = {
   direction: 'long',
   maxPerTrade: 250,
-  levels: 'vwap',
+  levels: 'move',
   slPct: 1,
   tpPct: 2,
-  afterBand: false,
-  dayTrend: false,
   exitAtEntry: false,
   exitAtEntryPct: 0.5,
   longMin: 50,
@@ -311,15 +309,11 @@ function shownPremium(p: Text<PremiumConfig>): Text<PremiumConfig> {
   return out;
 }
 
-/**
- * FD-VWAPBOT: what the VWAP form hides: the percents with „VWAP” (the take profit's also with „Ieșire după bandă”), as
- * Slingshot's (`shownPremium`).
- */
+/** FD-VWAPBOT: what the VWAP form hides: the percents with „Mișcarea măsurată”, as Slingshot's (`shownPremium`). */
 function shownVwap(p: Text<VwapConfig>): Text<VwapConfig> {
   const d = DEFAULT_VWAP;
   const out = { ...p };
-  if (p.levels === 'vwap') Object.assign(out, { slPct: keepHidden(p.slPct, d.slPct, 0.1, 50), tpPct: keepHidden(p.tpPct, d.tpPct, 0.1, 500) });
-  if (p.afterBand) out.tpPct = keepHidden(p.tpPct, d.tpPct, 0.1, 500);
+  if (p.levels === 'move') Object.assign(out, { slPct: keepHidden(p.slPct, d.slPct, 0.1, 50), tpPct: keepHidden(p.tpPct, d.tpPct, 0.1, 500) });
   if (!p.exitAtEntry) out.exitAtEntryPct = keepHidden(p.exitAtEntryPct, d.exitAtEntryPct, 0.1, 50);
   if (p.direction === 'long') out.shortMax = keepHidden(p.shortMax, d.shortMax, 0, 100, true);
   if (p.direction === 'short') out.longMin = keepHidden(p.longMin, d.longMin, 0, 100, true);

@@ -499,7 +499,7 @@ export class BotService {
           // live one, 04:00–20:00 New York).
           warnings.push(
             etoro
-              ? 'La eToro, botul tranzacționează acțiunile de luni până vineri, la orice oră (pre-market, sesiunea, after-hours și noaptea), la prețul eToro; eToro decide dacă ordinul se execută. În weekend urmărește semnalele și intră luni, dacă semnalul mai e valabil. Sumele lui sunt în USD; un cont în altă monedă plătește în moneda lui.'
+              ? 'La eToro, botul tranzacționează acțiunile în zilele burselor (23/5: de duminică la 21:00 până vineri la 20:00, ora New York-ului), la orice oră, la prețul eToro; eToro decide dacă ordinul se execută. În weekend urmărește semnalele și intră duminică seara, dacă semnalul mai e valabil. Sumele lui sunt în USD; un cont în altă monedă plătește în moneda lui.'
               : 'Pe acțiuni, botul tranzacționează de luni până vineri, cât are un preț live: pre-market, sesiunea și after-hours (04:00–20:00, ora New York-ului). Sumele lui sunt în USD; un cont în altă monedă plătește în moneda lui.',
           );
         }
@@ -584,11 +584,10 @@ export class BotService {
         ? ', fără filtrul scorului pieței („Aria trebuie să fie de acord” e oprită)'
         : p.direction === 'both' ? `: long când scorul pieței e cel puțin ${p.longMin}, short când e cel mult ${p.shortMax}` : p.direction === 'long' ? `, când scorul pieței e cel puțin ${p.longMin}` : `, când scorul pieței e cel mult ${p.shortMax}`;
       summary.push(
-        `Intră ${dirRo} pe semnalele VWAP de pe ${input.tf}: o lumânare închide ${p.direction === 'short' ? 'sub' : 'peste'} VWAP după una ${p.direction === 'short' ? 'peste' : 'sub'} el${p.direction === 'both' ? ' (short: invers)' : ''}${p.dayTrend ? ', doar în direcția zilei (față de închiderea de ieri)' : ''}${when}.${p.ai === 'confirm' ? ' AI-ul confirmă fiecare intrare.' : ''}`,
+        `Intră ${dirRo} pe semnalele [DE] VWAP de pe ${input.tf}, cu setările indicatorului: după ${p.direction === 'short' ? 'maximul' : 'minimul'} zilei, la traversarea EMA prin VWAP, fără să aștepte închiderea lumânării${p.direction === 'both' ? ' (short: de la maximul zilei, în jos)' : ''}${when}.${p.ai === 'confirm' ? ' AI-ul confirmă fiecare intrare.' : ''}`,
       );
-      const levels = p.levels === 'vwap' ? 'SL la banda opusă de la semnal' : `SL ${fmtNum(p.slPct)}% de la intrare`;
-      const tp = p.afterBand ? 'fără TP: după ce prețul atinge banda, iese la 2 lumânări la rând în sens opus' : p.levels === 'vwap' ? 'TP la bandă, mutat la fiecare lumânare' : `TP ${fmtNum(p.tpPct)}% de la intrare (risc : câștig ${rrText(p.slPct, p.tpPct)})`;
-      summary.push(`${levels}; ${tp}. Iese și la o închidere înapoi peste / sub VWAP, iar cu un minut înainte de sfârșitul sesiunii închide pozițiile.`);
+      const levels = p.levels === 'move' ? 'TP la o unitate de la intrare, SL la o treime (unitatea: de la minimul / maximul zilei la intrarea semnalului; 1:3)' : `SL ${fmtNum(p.slPct)}% și TP ${fmtNum(p.tpPct)}% de la intrare (risc : câștig ${rrText(p.slPct, p.tpPct)})`;
+      summary.push(`${levels}. Iese și la o închidere înapoi peste / sub VWAP, dacă e bifată în setările [DE] VWAP, iar cu un minut înainte de sfârșitul sesiunii închide pozițiile.`);
       const reach = scoreReach(p.weights);
       if (p.areaVeto && p.direction !== 'short' && p.longMin > reach) warnings.push(`Cu ponderile alese, scorul pieței ajunge cel mult la ${fmtNum(reach, 1)}: cu minimul ${p.longMin}, botul nu intră niciodată long.`);
       const weightSum = VWAP_WEIGHT_KEYS.reduce((a, k) => a + p.weights[k], 0);

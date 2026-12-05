@@ -46,6 +46,18 @@ export function cellsFor(saved: SavedLayout | undefined, urlKey: string, tf: Tim
   return { id: def.id, cells: out, active };
 }
 
+/**
+ * FD-LAYOUTPROFILES §1: a tab's own layout again (a reload, back from another page): as it was, the active one clamped
+ * to the shown charts; an address naming another symbol (typed, a link in the same tab) puts it on the active chart (with
+ * the symbol synced, on all of them), as a change of address does.
+ */
+export function atAddress(l: ScreenLayout, urlKey: string, sync: Pick<LayoutSync, 'symbol'>): ScreenLayout {
+  const def = layoutById(l.id) ?? layoutById(DEFAULT_LAYOUT_ID)!;
+  const { cells, active } = resizeCells(l.cells, def.count, l.active);
+  if (cells[active]?.symbol === urlKey) return { id: def.id, cells, active };
+  return { id: def.id, cells: cells.map((c, i) => (i === active || sync.symbol ? { ...c, symbol: urlKey } : c)), active };
+}
+
 /** Same layout, charts (their indicators too) and active one (what is saved already). */
 export const sameLayout = (a: ScreenLayout, b: SavedLayout | undefined): boolean =>
   !!b &&

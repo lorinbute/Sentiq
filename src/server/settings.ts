@@ -5,6 +5,7 @@ import { salvageChartStyle } from '../shared/chart-style.ts';
 import { salvageChartLayouts } from '../shared/layouts.ts';
 import { isFavoriteId, STUDY_MAX, studyMemoryEntrySchema, studySchema, type FavoriteId, type Study, type StudyMemoryEntry } from '../shared/studies.ts';
 import { salvageOrderTicket } from '../shared/trading.ts';
+import { salvageIndicatorTemplates } from '../shared/indicator-templates.ts';
 import { isValidTimeZone, systemTimeZone } from '../shared/time.ts';
 import { parsePublicUrl, type AppConfig } from './config.ts';
 import type { Db } from './db/database.ts';
@@ -97,6 +98,7 @@ export const USER_KEYS = [
   'studies',
   'studyFavorites',
   'studyMemory',
+  'indicatorTemplates',
   'orderTicket',
   'stockNews',
   'chartLines',
@@ -238,6 +240,7 @@ export class SettingsService {
       else if (key === 'studies') out.studies = salvageStudies(stored.studies);
       else if (key === 'studyFavorites') out.studyFavorites = salvageFavorites(stored.studyFavorites);
       else if (key === 'studyMemory') out.studyMemory = salvageStudyMemory(stored.studyMemory);
+      else if (key === 'indicatorTemplates') out.indicatorTemplates = salvageIndicatorTemplates(stored.indicatorTemplates);
       else if (key === 'orderTicket') out.orderTicket = salvageOrderTicket(stored.orderTicket);
       else if (key === 'chartLines') out.chartLines = salvageChartLines(stored.chartLines, CHART_SYMBOL_RE);
       else if (key === 'chartStyle') out.chartStyle = salvageChartStyle(stored.chartStyle);

@@ -13,8 +13,11 @@ export type BotStatus = (typeof BOT_STATUSES)[number];
 export type BotEndAction = 'close' | 'finish' | 'leave';
 export type BotSide = 'long' | 'short';
 /** FD-BOTBREAKEVEN: `breakeven`, the stop moved to the entry once the price went the chosen percent in the trade's favour. */
-/** FD-VWAPBOT: `vwap`, a close back across VWAP; `reversal`, two candles the other way after the band; `session`, its end. */
-export type BotTradeReason = 'tp' | 'sl' | 'tp_signal' | 'flip' | 'opposite' | 'grid' | 'end' | 'stop' | 'liquidation' | 'external' | 'loss_limit' | 'grid_stop' | 'edit' | 'breakeven' | 'vwap' | 'reversal' | 'session';
+/**
+ * FD-VWAPBOT: `vwap`, a close back across VWAP; `reversal`, two candles the other way after the band (the strategy before
+ * FD-VWAPEMA: its trades keep it); `session`, its end. FD-VWAPEMA: `stall`, no progress after the entry.
+ */
+export type BotTradeReason = 'tp' | 'sl' | 'tp_signal' | 'flip' | 'opposite' | 'grid' | 'end' | 'stop' | 'liquidation' | 'external' | 'loss_limit' | 'grid_stop' | 'edit' | 'breakeven' | 'vwap' | 'reversal' | 'session' | 'stall';
 /** FD-BOTEDIT §3: what becomes of the positions the new settings cannot keep (they finish with the old ones, or close now). */
 export type PositionsMode = 'finish' | 'close';
 export type BotEventKind = 'start' | 'signal' | 'skip' | 'enter' | 'exit' | 'order' | 'problem' | 'info' | 'end';
@@ -60,6 +63,7 @@ export const TRADE_REASON_RO: Record<BotTradeReason, string> = {
   vwap: 'înapoi la VWAP',
   reversal: '2 lumânări opuse',
   session: 'sfârșitul sesiunii',
+  stall: 'fără avans',
 };
 
 export const WEIGHT_KEYS = ['day', 'area', 'general', 'symbol', 'slingshot'] as const;
@@ -212,19 +216,24 @@ export type PremiumConfig = z.infer<typeof premiumSchema>;
 
 /**
  * FD-VWAPBOT (2 Dec 2026): the VWAP bot's settings. The risk fields are Slingshot's, with the same names (the engine's
- * checks, sizing and AI read both); its own: `levels` (VWAP: the stop at the opposite band, the take profit at the band
- * its way, moved with every candle; or the user's percents), `afterBand` (no take profit: once the price reached the
- * band, out at two candles the other way) and `dayTrend` (a LONG only above yesterday's close, a SHORT only below it).
+ * checks, sizing and AI read both). FD-VWAPEMA (5 Dec 2026): the strategy's rules and exits are [DE] VWAP's settings (the
+ * chart's, Azi's); the bot's own `levels`: the signal's measured move (`move`) or the user's percents from the entry.
+ * A bot saved before it (its `afterBand`, `dayTrend`, its „VWAP” bands levels) is read without them, its levels the move's.
  */
-export const vwapSchema = z
+function upgradeVwap(v: unknown): unknown {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return v;
+  const { afterBand: _band, dayTrend: _day, ...rest } = v as Record<string, unknown>;
+  return rest.levels === 'vwap' ? { ...rest, levels: 'move' } : rest;
+}
+export const vwapSchema = z.preprocess(
+  upgradeVwap,
+  z
   .object({
     direction: z.enum(['long', 'short', 'both']),
     maxPerTrade: positive('Suma maximă pe tranzacție'),
-    levels: z.enum(['vwap', 'percent']),
+    levels: z.enum(['move', 'percent']),
     slPct: number('Stop loss-ul', 0.1, 50),
     tpPct: number('Take profit-ul', 0.1, 500),
-    afterBand: z.boolean(),
-    dayTrend: z.boolean(),
     exitAtEntry: z.boolean(),
     exitAtEntryPct: number('Profitul după care iese la intrare', 0.1, 50),
     longMin: whole('Scorul minim pentru long', 0, 100),
@@ -245,10 +254,11 @@ export const vwapSchema = z
     maxOpen: whole('Tranzacțiile deschise odată', 1, MAX_BOT_OPEN),
     cooldownMin: whole('Pauza după o pierdere', 0, 10_080),
   })
-  .strict();
+  .strict(),
+);
 export type VwapConfig = z.infer<typeof vwapSchema>;
 /** FD-VWAPBOT: the levels, as the form and the summary say them. */
-export const VWAP_LEVELS_RO: Record<VwapConfig['levels'], string> = { vwap: 'VWAP', percent: 'Risc / câștig' };
+export const VWAP_LEVELS_RO: Record<VwapConfig['levels'], string> = { move: 'Mișcarea măsurată', percent: 'Risc / câștig' };
 /** The strategies that trade signals on several symbols with the same risk settings (Slingshot, VWAP). */
 export const signalStrategy = (s: BotStrategy): s is 'premium' | 'vwap' => s === 'premium' || s === 'vwap';
 /** FIX-BOTSHORTS: the entry, as the form and the summary say it. */
@@ -341,8 +351,8 @@ function checkBot(b: BotInputBase & { grid?: GridConfig; dca?: DcaConfig; premiu
     const p = b.vwap;
     if (!(VWAP_BOT_TFS as readonly string[]).includes(b.tf)) fail(['tf'], 'VWAP-ul de sesiune: alege un timeframe de cel mult 4h (pe 1d are o singură lumânare pe zi).');
     const r = p.tpPct / p.slPct;
-    if (p.levels === 'percent' && !p.afterBand && !(r >= 0.5 - 1e-9 && r <= 10 + 1e-9)) fail(['vwap', 'tpPct'], `Raportul risc : câștig ${rrText(p.slPct, p.tpPct)} iese din limite: take profit-ul e între jumătate și de 10 ori distanța stop loss-ului (de la 2:1 la 1:10).`);
-    if (p.exitAtEntry && p.levels === 'percent' && !p.afterBand && p.exitAtEntryPct >= p.tpPct - 1e-9) fail(['vwap', 'exitAtEntryPct'], `Profitul după care iese la intrare (${fmtPctPlain(p.exitAtEntryPct)}) trebuie să fie sub take profit (${fmtPctPlain(p.tpPct)}): altfel take profit-ul închide tranzacția înainte.`);
+    if (p.levels === 'percent' && !(r >= 0.5 - 1e-9 && r <= 10 + 1e-9)) fail(['vwap', 'tpPct'], `Raportul risc : câștig ${rrText(p.slPct, p.tpPct)} iese din limite: take profit-ul e între jumătate și de 10 ori distanța stop loss-ului (de la 2:1 la 1:10).`);
+    if (p.exitAtEntry && p.levels === 'percent' && p.exitAtEntryPct >= p.tpPct - 1e-9) fail(['vwap', 'exitAtEntryPct'], `Profitul după care iese la intrare (${fmtPctPlain(p.exitAtEntryPct)}) trebuie să fie sub take profit (${fmtPctPlain(p.tpPct)}): altfel take profit-ul închide tranzacția înainte.`);
     if (VWAP_WEIGHT_KEYS.every((k) => p.weights[k] === 0)) fail(['vwap', 'weights'], 'Cel puțin o pondere a scorului trebuie să fie peste zero.');
   }
 }

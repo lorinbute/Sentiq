@@ -1,6 +1,7 @@
 // What the engine keeps of a bot between two looks (TD-BOT §4), in `bots.state`: only the engine writes it.
 import { botInputSchema, type BotEndAction, type BotInput, type BotLevelMove, type BotMarginMode, type BotMarket, type BotSide, type BotTradeReason, type PositionsMode } from '../../shared/bot.ts';
 import type { Timeframe } from '../../shared/time.ts';
+import type { VwapArmed } from '../../shared/indicator/vwap-indicator.ts';
 
 export interface BotPosition {
   symbol: string;
@@ -31,13 +32,7 @@ export interface BotPosition {
    * to the entry then, unless one was there or past it already). Once: a stop moved on the chart after it stays.
    */
   atEntry?: number;
-  /**
-   * FD-VWAPBOT: the band its way the bot last set (with „VWAP” its take profit, moved with every candle while `tp` is
-   * still it: one dragged on the chart stays the user's); with „Ieșire după bandă” the band the price must reach.
-   */
-  vwapTp?: number;
-  /** FD-VWAPBOT „Ieșire după bandă”: the start of the candle on which the price reached the band (then out at two the other way). */
-  band?: number;
+  // FIX-NOSTALL: no `vwapStall` any more (a position saved with one drops it at its next closed candle).
 }
 
 export interface PositionSetup {
@@ -129,6 +124,11 @@ export interface PremiumState {
   signalTaken?: Record<string, Partial<Record<BotSide, number>>>;
   /** FIX-LATEENTRY: per symbol and side, the last signal (its time) the AI said no to: not asked again at each look. */
   signalAiNo?: Record<string, Partial<Record<BotSide, number>>>;
+  /**
+   * FD-VWAPEMA: per symbol, the cross levels [DE] VWAP readied for the candle after the last closed one: reached by the
+   * price at a look while that candle is in progress, the bot enters there (at the cross, not at the close).
+   */
+  vwapArmed?: Record<string, VwapArmed[]>;
 }
 
 export interface BrokerRefs {

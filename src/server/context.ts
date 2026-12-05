@@ -6,6 +6,7 @@ import { TradingService, type TraderFactory } from './exchange/trading/service.t
 import { CalendarService } from './calendar/service.ts';
 import { WatchlistService } from './watchlists/service.ts';
 import { DrawingService } from './watchlists/drawings.ts';
+import { ProfileService } from './layouts/profiles.ts';
 import { RetagQueue } from './news/retag-queue.ts';
 import { retagRecent } from './news/ingest.ts';
 import { SymbolProfiles } from './market/profile.ts';
@@ -97,6 +98,8 @@ export interface AppContext {
   watchlists: WatchlistService;
   /** FD-TVLAYOUT: the drawings of each chart's symbol. */
   drawings: DrawingService;
+  /** FD-LAYOUTPROFILES: the named profiles of the Charts screen. */
+  chartProfiles: ProfileService;
   /** FD-WATCHLISTS §3: a symbol's description and quarterly results. */
   profiles: SymbolProfiles;
   /** FD-STOCKLOGOS: the companies' logos, downloaded once from TradingView and kept for everyone. */
@@ -265,6 +268,7 @@ export async function createContext(config: AppConfig, log: Logger, overrides: C
   const throttle = new Throttle();
   const watchlists = new WatchlistService(db);
   const drawings = new DrawingService(db);
+  const chartProfiles = new ProfileService(db);
   const profiles = new SymbolProfiles(db, log, stocks.nasdaq);
   // FIX-LOGOBACKUP: a share TradingView has no logo for, from Twelve Data (the asking user's key).
   const stockLogos = new StockLogos(db, log, Date.now, (symbol, userId) => stocks.logoUrl(symbol, userId));
@@ -305,6 +309,7 @@ export async function createContext(config: AppConfig, log: Logger, overrides: C
     throttle,
     watchlists,
     drawings,
+    chartProfiles,
     profiles,
     stockLogos,
     newsMedia,

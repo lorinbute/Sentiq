@@ -1,6 +1,6 @@
 // Sentiq.iOS TD-V4-S2 §8: the engine the app runs in JavaScriptCore, called as the app calls it (JSON in, JSON out):
-// its answers, the TP/SL table's switch (FD-SSTABLE), the premium form's save, the trades' lines and the coin sound's
-// watch (FD-TRADESOUND).
+// its answers, no TP/SL table (FD-VWAPCARD), the premium form's save, the trades' lines and the coin sound's watch
+// (FD-TRADESOUND).
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { call } from './core.ts';
@@ -13,7 +13,7 @@ const candles = raw.map(([t, o, h, l, c, v]) => ({ t, o, h, l, c, v }));
 
 function compute(indicator: unknown, bars = candles) {
   const last = bars.at(-1)?.t ?? 0;
-  return ask<{ n: number; slingshot: { table: unknown[]; fast: (number | null)[] } | null }>('compute', {
+  return ask<{ n: number; slingshot: { table?: unknown[]; fast: (number | null)[] } | null }>('compute', {
     key: 'crypto|kucoin|BTC/USDT|1h',
     candles: bars,
     htf: null,
@@ -42,32 +42,42 @@ describe('the iOS chart engine', () => {
     expect(ask<{ timeframes: unknown[] }>('catalog').value?.timeframes.length).toBeGreaterThan(5);
   });
 
-  it('writes NaN as null and leaves the TP/SL table out when Show TP/SL Table is unticked (FD-SSTABLE)', () => {
+  it('writes NaN as null; FD-VWAPCARD: no TP/SL table, a setting saved with Show TP/SL Table read without it', () => {
     const all = compute({});
     expect(all.ok).toBe(true);
     expect(all.value?.n).toBe(candles.length);
     // The EMAs' warm-up: null, never NaN (JSON has none).
     expect(all.value?.slingshot?.fast[0]).toBeNull();
-    // A history that ends inside a trade: ticked (the default), its row; unticked, none.
-    let bars = candles;
-    let on = all;
-    for (let n = candles.length; n > 400 && !on.value?.slingshot?.table.length; n -= 20) {
-      bars = candles.slice(0, n);
-      on = compute({}, bars);
-    }
-    expect(on.value?.slingshot?.table.length).toBeGreaterThan(0);
-    expect(compute({ showTable: false }, bars).value?.slingshot?.table).toEqual([]);
+    expect(all.value?.slingshot && 'table' in all.value.slingshot).toBe(false);
+    const saved = compute({ showTable: true });
+    expect(saved.ok).toBe(true);
+    expect(saved.value?.slingshot && 'table' in saved.value.slingshot).toBe(false);
   });
 
   it("the premium form: the switch set, saved as the indicator's settings", () => {
     const opened = ask<{ id: number; form: unknown }>('form', { op: 'open', target: 'slingshot', settings: { indicator: {} } });
     const id = opened.value?.id ?? 0;
     expect(id).toBeGreaterThan(0);
-    expect(JSON.stringify(opened.value?.form)).toContain('showTable');
-    ask('form', { op: 'set', id, key: 'p:showTable', value: false });
-    const saved = ask<{ patch?: { indicator?: { showTable?: boolean } } }>('form', { op: 'save', id });
-    expect(saved.value?.patch?.indicator?.showTable).toBe(false);
+    expect(JSON.stringify(opened.value?.form)).not.toContain('showTable');
+    ask('form', { op: 'set', id, key: 'p:showLines', value: false });
+    const saved = ask<{ patch?: { indicator?: { showLines?: boolean } } }>('form', { op: 'save', id });
+    expect(saved.value?.patch?.indicator?.showLines).toBe(false);
     expect(ask<{ form: unknown }>('form', { op: 'close', id }).value?.form).toBeNull();
+  });
+
+  it('FD-LAYOUTPROFILES: the screen as a profile (its shown charts, indicators as the server keeps them); „modificat” as on the site', () => {
+    const common = { charts: { showLma: false }, studies: [] };
+    const screen = { id: '2-1', cells: [{ symbol: 'BTC/USDT', tf: '1h' }, { symbol: 'ETH/USDT', tf: '5m', own: { charts: { showPositions: false }, studies: [] } }, { symbol: 'SOL/USDT', tf: '1d' }], active: 1 };
+    const p = ask<{ id: string; cells: { symbol: string; own: { charts: { lmaPane: number; showLma: boolean } } }[]; active: number }>('profiles', { op: 'fromScreen', screen, common }).value;
+    expect(p?.cells.map((c) => c.symbol)).toEqual(['BTC/USDT', 'ETH/USDT']);
+    expect(p?.cells[0]?.own.charts).toMatchObject({ showLma: false, lmaPane: 0.25 });
+    expect(p?.active).toBe(1);
+    expect(ask('profiles', { op: 'same', screen, profile: p, common }).value).toBe(true);
+    // Another interval, or other common indicators (the first chart has none of its own): modified.
+    expect(ask('profiles', { op: 'same', screen: { ...screen, cells: [{ symbol: 'BTC/USDT', tf: '4h' }, ...screen.cells.slice(1)] }, profile: p, common }).value).toBe(false);
+    expect(ask('profiles', { op: 'same', screen, profile: p, common: { charts: { showLma: true }, studies: [] } }).value).toBe(false);
+    // A profile this version cannot read: never the same.
+    expect(ask('profiles', { op: 'same', screen, profile: { id: '2-1', cells: [], active: 0 }, common }).value).toBe(false);
   });
 
   it('„Șterge N indicatori”: all removed, each one remembered; „Anulează” puts them back before any added since', () => {

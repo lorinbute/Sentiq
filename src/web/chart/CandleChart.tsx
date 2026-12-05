@@ -28,7 +28,7 @@ import {
 import type { IndicatorResult } from 'oakscriptjs';
 import type { Candle, SlingshotResult } from '../../shared/indicator/slingshot.ts';
 import { buildSegments, slingshotShapes } from './slingshot-draw.ts';
-import { vwapSegments, vwapShapes } from './vwap-draw.ts';
+import { vwapSegments, vwapShapes, vwapZones } from './vwap-draw.ts';
 import type { VwapIndResult } from '../../shared/indicator/vwap-indicator.ts';
 import type { VwapIndParams } from '../../shared/indicator/vwap-params.ts';
 import type { SlingshotParams } from '../../shared/indicator/params.ts';
@@ -37,7 +37,7 @@ import type { LineStyleName } from '../../shared/indicator/lma-params.ts';
 import { toBars } from '../indicators/compute.ts';
 import type { StudyRuntime } from '../indicators/runtime.ts';
 import type { IndicatorRenderer, RenderableIndicator, RenderOptions } from '../indicators/vendor/render/index';
-import { type ChartBackground, CloudFill, CurrentPriceLabel, CURRENT_PRICE_COLORS, CURSOR_LABEL_COLOR, EdgeLabel, GradientFill, HLINE_CATCH_PX, HLines, HSegments, ShapeLabels, TradeLabels, TRADE_TOUCH_CATCH_PX } from './primitives.ts';
+import { type ChartBackground, CloudFill, CurrentPriceLabel, CURRENT_PRICE_COLORS, CURSOR_LABEL_COLOR, EdgeLabel, GradientFill, HLINE_CATCH_PX, HLines, HSegments, ShapeLabels, TradeLabels, TRADE_TOUCH_CATCH_PX, Zones } from './primitives.ts';
 import { LABEL_HEIGHT, LABEL_RIGHT, type TradeLabelSpec } from './trade-labels.ts';
 import { fade, formatColor, mixColor } from '../color.ts';
 import { fmtBarCountdown } from './countdown.ts';
@@ -188,8 +188,6 @@ interface Props {
   studies: readonly StudyDraw[];
   /** The indicator code (renderer); null until loaded. */
   runtime: StudyRuntime | null;
-  /** Drawn over the bottom-right corner of the price pane (e.g. the TP/SL table). */
-  mainOverlay?: ReactNode;
   /** Legends by pane ('main' or a key of `paneOrder`); `bar` is the bar under the cursor, or null. */
   legends: Readonly<Record<string, (bar: number | null) => ReactNode>>;
   /** Times (ms) of the first and last visible bar, 300 ms after the view stops moving; only when given. */
@@ -561,7 +559,6 @@ export function CandleChart({
   onPaneFactors,
   studies,
   runtime,
-  mainOverlay,
   legends,
   onVisibleRange,
   className,
@@ -636,7 +633,7 @@ export function CandleChart({
     cloud: CloudFill;
     segments: HSegments;
     /** FD-VWAPIND: [DE] VWAP's lines, the fill between its bands, its levels and its labels. */
-    vwap: { line: ISeriesApi<'Line'>; upper: ISeriesApi<'Line'>; lower: ISeriesApi<'Line'>; fill: CloudFill; segments: HSegments; markers: ShapeLabels };
+    vwap: { line: ISeriesApi<'Line'>; upper: ISeriesApi<'Line'>; lower: ISeriesApi<'Line'>; ema: ISeriesApi<'Line'>; fill: CloudFill; zones: Zones; segments: HSegments; markers: ShapeLabels };
     hlines: HLines;
     current: CurrentPriceLabel;
     lines: IPriceLine[];
@@ -814,13 +811,17 @@ export function CandleChart({
       lower: chart.addSeries(LineSeries, lineOpts),
       upper: chart.addSeries(LineSeries, lineOpts),
       line: chart.addSeries(LineSeries, lineOpts),
+      // FD-VWAPEMA: the 9 EMA, whose cross through VWAP is the signal; the risk / reward zones under the candles.
+      ema: chart.addSeries(LineSeries, lineOpts),
       fill: new CloudFill(),
+      zones: new Zones(),
       segments: new HSegments(),
       markers: new ShapeLabels(),
     };
     vwapSeries.markers.avoidOverlap = true;
     vwapSeries.segments.avoidOverlap = true;
     candle.attachPrimitive(vwapSeries.fill);
+    candle.attachPrimitive(vwapSeries.zones);
     candle.attachPrimitive(vwapSeries.segments);
     candle.attachPrimitive(vwapSeries.markers);
     // FD-HLINE: the user's horizontal lines, over everything else on the price pane.
@@ -1186,8 +1187,9 @@ export function CandleChart({
     const v = s.vwap;
     const vp = vwapParams;
     if (!vwap || !vp) {
-      for (const l of [v.line, v.upper, v.lower]) l.setData([]);
+      for (const l of [v.line, v.upper, v.lower, v.ema]) l.setData([]);
       v.fill.setData([], '#000000', '#000000');
+      v.zones.setData([]);
       v.segments.setData([]);
       v.markers.setData([]);
       return;
@@ -1201,6 +1203,10 @@ export function CandleChart({
     v.upper.setData(line(vwap.upper, vp.showUpper));
     v.lower.setData(line(vwap.lower, vp.showLower));
     v.fill.setData(vp.showFill ? candles.map((c, i) => ({ time: toTime(c.t), fast: vwap.drawn[i] ? (vwap.upper[i] as number) : NaN, slow: vwap.lower[i] as number, up: true })) : [], vp.fillColor, vp.fillColor, 1);
+    // FD-VWAPEMA: the EMA on every candle it has a value (it runs through the pre-market and the after-hours).
+    v.ema.applyOptions({ color: vp.emaColor, lineWidth: vp.emaWidth as 1 | 2 | 3 | 4, lineStyle: LINE_STYLE[vp.emaStyle] });
+    v.ema.setData(vp.showEma ? candles.map((c, i) => (Number.isFinite(vwap.ema[i] as number) ? { time: toTime(c.t), value: vwap.ema[i] as number } : { time: toTime(c.t) })) : []);
+    v.zones.setData(vwapZones(vwap, vp, candles.length, digits));
     v.markers.setData(vwapShapes(vwap.markers, candles, vp));
     v.segments.setData(vwapSegments(vwap, vp, candles.length, digits));
   }, [chartApi, candles, vwap, vwapParams, digits]);
@@ -2147,11 +2153,6 @@ export function CandleChart({
       {/* `isolate`: the chart's canvases (z-index 1–2) and pane separators (49–50) stay below the overlays and the page. */}
       {/* FD-CHARTTV §5: a cross on the chart (the library leaves the panes' cursor to its host; the scales keep theirs). */}
       <div ref={host} className="absolute inset-0 isolate cursor-crosshair" aria-label="Grafic lumânări" role="img" />
-      {mainOverlay && main && boxes.plotWidth > 0 && (
-        <div className="pointer-events-none absolute transition-transform" style={{ ...place(main), transform: showLatest ? `translateY(-${LATEST_SIZE + 10}px)` : undefined }}>
-          {mainOverlay}
-        </div>
-      )}
       {showLatest && (
         <button
           type="button"

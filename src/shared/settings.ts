@@ -12,6 +12,7 @@ import { chartLinesSchemaFor, hlineStyleSchema } from './hlines.ts';
 import { chartStyleSchema } from './chart-style.ts';
 import { CHART_SYMBOL_RE, chartLayoutsSchema } from './layouts.ts';
 import { chartOwnPrefsShape } from './chart-own.ts';
+import { indicatorTemplatesSchema } from './indicator-templates.ts';
 
 /** The exchanges crypto prices can come from (FD-MARKETSRC §1: Kraken and Coinbase lack the pairs and the history). */
 export const MARKET_EXCHANGES = ['kucoin', 'binance', 'bybit', 'okx', 'bitget'] as const;
@@ -101,6 +102,11 @@ export const settingsSchema = z.object({
   studyFavorites: studyFavoritesSchema.default([]),
   /** The last settings of each indicator, for when it is added again (FD-STUDYMEMORY). */
   studyMemory: studyMemorySchema.default([]),
+  /**
+   * FD-INDTEMPLATES: the named templates of each indicator's settings („Șablon ˅” in its settings); a patch of one
+   * indicator replaces its list. A key of its own: templates that no longer parse are dropped one by one.
+   */
+  indicatorTemplates: indicatorTemplatesSchema.default({}),
   /** The order form's last choices, per account (FD-TICKETMEMORY). */
   orderTicket: orderTicketMemorySchema.prefault({}),
   /** The stock news and score: all, or only the companies of the indices picked (FD-INDEXNEWS). */

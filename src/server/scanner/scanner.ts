@@ -24,7 +24,10 @@ export const TODAY_VIEW_MS = 3 * 60_000;
 /** FIX-TDBOTS: shares read with a user's key in one run (each 1–2 credits), the rest in the next ones: no burst. */
 export const SCAN_KEY_READS = 8;
 
-/** FD-VWAPSIG: a card's VWAP: where the last closed candle is, its levels, the last signal of this session or the one before. */
+/**
+ * FD-VWAPSIG: a card's VWAP: where the last closed candle is, its levels, the last signal of this session or the one
+ * before. FD-VWAPCARD: the signal's take profit and stop loss too (the card's rows).
+ */
 export interface VwapRow {
   above: boolean;
   /** (C − VWAP) / σ; null while σ is 0. */
@@ -32,7 +35,7 @@ export interface VwapRow {
   vwap: number;
   upper: number;
   lower: number;
-  last: { side: VwapIndSide; time: number; entry: number; outcome: VwapIndOutcome } | null;
+  last: { side: VwapIndSide; time: number; entry: number; tp: number; sl: number; outcome: VwapIndOutcome } | null;
 }
 /** FD-VWAPSIG: a VWAP row's errors the cards write in their own words. */
 export const VWAP_NO_VOLUME = 'VWAP_NO_VOLUME';
@@ -83,9 +86,11 @@ export function vwapRow(
   now: number,
   params: VwapIndParams = DEFAULT_VWAP_IND_PARAMS,
 ): ScanRow {
-  // The closed candles only (the forming one is not looked at): none is forming for the indicator.
-  const r = runVwapIndicator({ candles: candles.slice(0, closed + 1), zone: zone === 'share' ? SHARE_VWAP_ZONE : UTC_ZONE, params, tfMs: 0, nowMs: now });
+  // The closed candles only (the forming one is not looked at): none is forming for the indicator (one cut by the session's
+  // close is closed before its time). FD-VWAPEMA: the candle's length, for „Exit Without Progress”.
   const lastC = candles[closed];
+  const tfMs = tfSeconds(base.tf) * 1000;
+  const r = runVwapIndicator({ candles: candles.slice(0, closed + 1), zone: zone === 'share' ? SHARE_VWAP_ZONE : UTC_ZONE, params, tfMs, nowMs: Math.max(now, (lastC?.t ?? 0) + tfMs) });
   const dayAgoT = (lastC?.t ?? 0) - 86_400_000;
   const ref = tfSeconds(base.tf) <= 86_400 ? [...candles.slice(0, closed + 1)].reverse().find((c) => c.t <= dayAgoT) : undefined;
   const row: ScanRow = { ...base, strategy: 'vwap', ok: true, price: lastC?.c, change24h: lastC && ref ? ((lastC.c - ref.c) / ref.c) * 100 : null, pricePrecision: precision };
@@ -104,7 +109,7 @@ export function vwapRow(
   return {
     ...row,
     uptrend: L.above,
-    vwap: { above: L.above, sigma: L.sigma, vwap: L.vwap, upper: L.upper, lower: L.lower, last: sig ? { side: sig.side, time: sig.time, entry: sig.entry, outcome: sig.outcome } : null },
+    vwap: { above: L.above, sigma: L.sigma, vwap: L.vwap, upper: L.upper, lower: L.lower, last: sig ? { side: sig.side, time: sig.time, entry: sig.entry, tp: sig.tp, sl: sig.sl, outcome: sig.outcome } : null },
   };
 }
 
@@ -376,7 +381,6 @@ export class Scanner {
     const now = Date.now();
     // FD-VWAPIND: the user's [DE] VWAP (two users with other inputs get their own rows).
     const params = (await this.settings.forUser(userId)).vwapInd;
-    const tfMs = tfSeconds(tf) * 1000;
     const daily = !(VWAP_SIGNAL_TFS as readonly string[]).includes(tf);
     for (const w of coins) {
       if (signal?.aborted) return null;
@@ -403,11 +407,11 @@ export class Scanner {
         try {
           if (!this.stocks) throw new Error('datele pentru acțiuni nu sunt disponibile');
           const r = await this.stocks.sessionBars(w.coin, tf, now);
-          // The forming candle is not looked at; one whose session has closed is (the last one is cut by the close, a
-          // pre-market one by the open, FD-VWAPPRE). Only the last candle can be forming.
+          // The forming candle is not looked at; one cut by its part's end is closed then (as the chart's: a pre-market
+          // one by the open, the session's by its close). Only the last candle can be forming.
           let closed = r.candles.length - 1;
           const lastT = closed >= 0 ? (r.candles[closed] as Candle).t : 0;
-          if (closed >= 0 && now < Math.min(lastT + tfMs, r.close(lastT), r.preEnd(lastT))) closed--;
+          if (closed >= 0 && now < r.end(lastT)) closed--;
           row = vwapRow(base, r.candles, closed, precisionOf(r.candles), 'share', now, params);
         } catch (err) {
           row = { ...base, ok: false, error: (err as Error).message.slice(0, 200) };

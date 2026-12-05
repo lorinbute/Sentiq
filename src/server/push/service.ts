@@ -81,6 +81,7 @@ const REASONS: Record<BotTradeReason, string> = {
   vwap: 'înapoi la VWAP',
   reversal: '2 lumânări opuse după bandă',
   session: 'sfârșitul sesiunii',
+  stall: 'fără avans',
 };
 
 /** BTC/USDT:USDT → BTC/USDT; a share stays itself. */

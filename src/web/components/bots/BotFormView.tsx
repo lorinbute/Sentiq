@@ -463,42 +463,29 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
               </Field>
             )}
             <Field label="Stop loss și take profit" group>
-              <Seg label="Stop loss și take profit" value={form.vwap.levels} options={[{ value: 'vwap', label: VWAP_LEVELS_RO.vwap }, { value: 'percent', label: VWAP_LEVELS_RO.percent }]} onChange={(v) => setVwap({ levels: v })} />
+              <Seg label="Stop loss și take profit" value={form.vwap.levels} options={[{ value: 'move', label: VWAP_LEVELS_RO.move }, { value: 'percent', label: VWAP_LEVELS_RO.percent }]} onChange={(v) => setVwap({ levels: v })} />
             </Field>
             <p className="text-[12.5px] text-muted sm:col-span-2">
-              <span className="text-text">Semnalul:</span> o lumânare închide peste VWAP după una sub el sau pe el (short: invers), în aceeași sesiune; botul intră la prețul de atunci. VWAP-ul e cel de pe grafic: sesiunea, benzile la ±1σ.{' '}
-              <span className="text-text">VWAP:</span> stop loss-ul la banda opusă de la semnal (trimis la broker), take profit-ul la banda din direcție, mutat de bot la fiecare lumânare.{' '}
-              <span className="text-text">Risc / câștig:</span> SL și TP la procentele tale de la intrare.
+              <span className="text-text">Semnalul</span> e al indicatorului [DE] VWAP, cu setările lui de pe grafic: după minimul zilei (sub VWAP), EMA (implicit 9) traversează în sus un VWAP plat sau în coborâre (short: invers, de la maximul zilei, printr-un VWAP plat sau în urcare). Botul intră la traversare, fără să aștepte închiderea lumânării.{' '}
+              <span className="text-text">Mișcarea măsurată:</span> unitatea e distanța de la minimul zilei la intrarea semnalului; take profit-ul la o unitate, stop loss-ul la o treime (1:3), trimise amândouă la broker.{' '}
+              <span className="text-text">Risc / câștig:</span> SL și TP la procentele tale de la intrare.{' '}
+              Botul iese și la o închidere înapoi peste / sub VWAP, dacă e bifată în setările indicatorului, iar cu un minut înainte de sfârșitul sesiunii închide.
             </p>
             {form.vwap.levels === 'percent' && (
               <>
                 <Field label="Stop loss (% de la intrare)">
                   <Num value={form.vwap.slPct} onChange={(v) => setVwap({ slPct: v })} />
                 </Field>
-                {form.vwap.afterBand ? (
-                  <ReadOnly label="Take profit">fără („Ieșire după bandă”)</ReadOnly>
-                ) : (
-                  <Field label="Take profit (% de la intrare)">
-                    <Num value={form.vwap.tpPct} onChange={(v) => setVwap({ tpPct: v })} />
-                  </Field>
-                )}
-                {!form.vwap.afterBand && (
-                  <p className="text-[13px] text-muted sm:col-span-2">
-                    Raportul risc : câștig: <span className="num text-text">{ratioOf(form.vwap.slPct, form.vwap.tpPct)}</span> (calculat din cele două procente).
-                  </p>
-                )}
+                <Field label="Take profit (% de la intrare)">
+                  <Num value={form.vwap.tpPct} onChange={(v) => setVwap({ tpPct: v })} />
+                </Field>
+                <p className="text-[13px] text-muted sm:col-span-2">
+                  Raportul risc : câștig: <span className="num text-text">{ratioOf(form.vwap.slPct, form.vwap.tpPct)}</span> (calculat din cele două procente).
+                </p>
               </>
             )}
           </div>
           <div className="flex flex-col gap-2">
-            <Check checked={form.vwap.afterBand} onChange={(on) => setVwap({ afterBand: on })}>
-              Ieșire după bandă
-              <span className="mt-0.5 block text-[12.5px] text-muted">Fără take profit. Până când prețul atinge banda din direcție, botul iese la o închidere înapoi peste / sub VWAP; după ce a atins-o, iese la 2 lumânări la rând în sens opus (la long, roșii). Închiderea înapoi peste / sub VWAP rămâne și după bandă, dacă vine prima.</span>
-            </Check>
-            <Check checked={form.vwap.dayTrend} onChange={(on) => setVwap({ dayTrend: on })}>
-              Doar în direcția zilei
-              <span className="mt-0.5 block text-[12.5px] text-muted">Long doar când închiderea semnalului e peste închiderea de ieri, short doar sub ea.</span>
-            </Check>
             <Check checked={form.vwap.exitAtEntry} onChange={(on) => setVwap({ exitAtEntry: on })}>
               Ieși la prețul de intrare
               <span className="mt-0.5 block text-[12.5px] text-muted">După ce prețul a mers în favoarea ta cu profitul de mai jos, stop loss-ul se mută la prețul de intrare. Dacă prețul revine acolo, tranzacția se închide pierzând doar comisionul.</span>
@@ -510,7 +497,7 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
             </Field>
             <span className="hidden sm:block" />
           </fieldset>
-          <p className="text-[12.5px] text-muted">Mereu: botul iese la o închidere înapoi peste / sub VWAP și cu un minut înainte de sfârșitul sesiunii (la acțiuni 15:59 New York, la crypto 23:59 UTC); atunci nu mai intră. La acțiuni intră doar în sesiunea normală.</p>
+          <p className="text-[12.5px] text-muted">Mereu: botul închide pozițiile cu un minut înainte de sfârșitul sesiunii (la acțiuni 19:59 New York, 12:59 în zilele cu închidere devreme; la crypto 23:59 UTC); atunci nu mai intră. La acțiuni, sesiunea e ziua 23/5: de la 21:00 New York seara de dinainte la 20:00, cu pauza 20:00–21:00.</p>
         </Section>
       )}
 
