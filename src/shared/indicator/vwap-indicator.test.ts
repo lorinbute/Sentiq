@@ -1,6 +1,6 @@
 // FD-VWAPEMA: [DE] VWAP's rules (FD-LOCALLOW the local low, FD-VWAPHUG the 9 EMA's first touch of VWAP after it at a
 // close, the entry that close, the EMA hugging VWAP, the measured move), its filters (the flat EMA, FD-VWAP235 VWAP's
-// slope, FD-LOCALLOW the fees), its exits, the candle not yet closed, the SHORT as the exact mirror of the LONG, and
+// slope, FD-VWAPNEAR the EMA near VWAP, FD-LOCALLOW the fees), its exits, the candle not yet closed, the SHORT as the exact mirror of the LONG, and
 // FD-VWAP235 a share's 23/5 day; FD-VWAPONE one trade at a time, the EMA back at VWAP its end.
 import { describe, expect, it } from 'vitest';
 import type { Candle } from './slingshot.ts';
@@ -249,6 +249,74 @@ describe('[DE] VWAP (FD-VWAPEMA): the video’s filters', () => {
     // The SHORT's mirror.
     expect(run(negate(all), { feePct: fee }).signals.map((x) => [x.side, x.bar])).toEqual([['short', b + 3]]);
     expect(run(negate(all), { feePct: fee }).skipped).toEqual([{ side: 'short', bar: b, time: all[b]!.t, reason: 'fees', targetPct: expect.closeTo(t1, 9) }]);
+  });
+});
+
+describe('[DE] VWAP (FD-VWAPNEAR): no entry after the EMA stayed near VWAP', () => {
+  /**
+   * An hour at 100 (a coin's session to 23:59 UTC), then the next day (VWAP from 00:00 UTC): 40 candles at 100, a dip
+   * with a wick to 99 (the low) and a climb: the EMA within 0.04 % of VWAP all along; the cross: candle 105, the 45th
+   * of its session.
+   */
+  const day = (): Candle[] => {
+    const cs = path(Date.UTC(2026, 11, 1, 23, 0), [...Array<number>(100).fill(100), 99.95, 99.9, 99.9, 99.95, 100, 100.05, 100.1, 100.15, 100.2, 100.3, 100.4, 100.5]);
+    (cs[101] as Candle).l = 99;
+    return cs;
+  };
+  const CROSS = 105;
+  /** The largest EMA – VWAP distance (a percent of the close) on candles from..to. */
+  const widest = (r: VwapIndResult, cs: Candle[], from: number, to: number) => Math.max(...Array.from({ length: to - from + 1 }, (_, k) => Math.abs(gapOf(r, cs, from + k))));
+
+  it('the cross after 30 candles near VWAP: skipped (said once); the filter off: the LONG; on by default (30 candles, 0.15 %)', () => {
+    const cs = day();
+    const r = run(cs);
+    expect(r.signals).toEqual([]);
+    expect(r.skipped).toEqual([{ side: 'long', bar: CROSS, time: cs[CROSS]!.t, reason: 'near' }]);
+    expect(widest(r, cs, CROSS - 30, CROSS - 1)).toBeLessThan(0.04);
+    const off = run(cs, { nearFilter: false });
+    expect(off.signals.map((x) => [x.side, x.bar, x.extreme])).toEqual([['long', CROSS, 99]]);
+    expect(off.skipped).toEqual([]);
+  });
+
+  it('the window: the N candles before the cross’s (not its own), each at most the distance (equal: near)', () => {
+    const cs = day();
+    const r = run(cs, { nearFilter: false });
+    // One candle: 104 only (0.022 %); two: 103 too (0.031 %).
+    const one = widest(r, cs, CROSS - 1, CROSS - 1);
+    const two = widest(r, cs, CROSS - 2, CROSS - 1);
+    expect(two).toBeGreaterThan(one);
+    expect(run(cs, { nearBars: 1, nearPct: one }).skipped.map((x) => x.reason)).toEqual(['near']);
+    expect(run(cs, { nearBars: 1, nearPct: one * 0.999 }).signals).toHaveLength(1);
+    expect(run(cs, { nearBars: 2, nearPct: one }).signals).toHaveLength(1);
+    expect(run(cs, { nearBars: 2, nearPct: two }).signals).toHaveLength(0);
+  });
+
+  it('only its session’s candles: 45 before the cross skip it, 46 do not (the day before, near VWAP too, does not count)', () => {
+    const cs = day();
+    expect(run(cs).periodStart[60]).toBe(true);
+    expect(run(cs, { nearBars: 45 }).skipped.map((x) => x.reason)).toEqual(['near']);
+    expect(run(cs, { nearBars: 46 }).signals.map((x) => x.bar)).toEqual([CROSS]);
+  });
+
+  it('a skipped cross does not use the low up: the EMA further than the distance before the next touch, the LONG from the same low', () => {
+    // After the cross (105): back down to 99.6 (lows above the wick's 99), the EMA 0.16 % under VWAP, then up again.
+    const cs = path(Date.UTC(2026, 11, 1, 23, 0), [...Array<number>(100).fill(100), 99.95, 99.9, 99.9, 99.95, 100, 100.05, 100, 99.9, 99.8, 99.7, 99.6, 99.7, 99.8, 99.9, 100, 100.1, 100.2, 100.3, 100.4, 100.5]);
+    (cs[101] as Candle).l = 99;
+    const r = run(cs);
+    expect(r.skipped.map((x) => [x.bar, x.reason])).toEqual([[CROSS, 'near']]);
+    expect(r.signals.map((x) => [x.side, x.bar, x.extreme])).toEqual([['long', 116, 99]]);
+    expect(widest(r, cs, 116 - 30, 115)).toBeGreaterThan(0.15);
+  });
+
+  it('the SHORT is the mirror; a signal forming is skipped too', () => {
+    const cs = day();
+    expect(run(negate(cs)).skipped).toEqual([{ side: 'short', bar: CROSS, time: cs[CROSS]!.t, reason: 'near' }]);
+    expect(run(negate(cs), { nearFilter: false }).signals.map((x) => [x.side, x.bar])).toEqual([['short', CROSS]]);
+    // The cross's candle not closed yet: no signal forming; the filter off: one.
+    const open = cs.slice(0, CROSS + 1);
+    const now = open[CROSS]!.t + 30_000;
+    expect(run(open, {}, now).forming).toBeNull();
+    expect(run(open, { nearFilter: false }, now).forming).toMatchObject({ side: 'long', bar: CROSS, provisional: true });
   });
 });
 
@@ -534,7 +602,7 @@ describe('[DE] VWAP (FD-VWAPEMA): the candle not yet closed', () => {
     expect(p).not.toHaveProperty('morningWindow');
     expect(p).not.toHaveProperty('middayWindow');
     expect(p.bandMult).toBe(2);
-    expect(DEFAULT_VWAP_IND_PARAMS).toMatchObject({ emaLength: 9, flatFilter: true, flatBars: 3, flatPct: 0.01, vwapSlopeFilter: true, vwapSlopeBars: 3, vwapSlopePct: 0.01, feeFilter: true, feePct: 0.3, hugPct: 0.05, touchPct: 0.01, emaExit: true, vwapExit: false, showEma: true, showZones: true, showZoneText: false, showMove: false });
+    expect(DEFAULT_VWAP_IND_PARAMS).toMatchObject({ emaLength: 9, flatFilter: true, flatBars: 3, flatPct: 0.01, vwapSlopeFilter: true, vwapSlopeBars: 3, vwapSlopePct: 0.01, feeFilter: true, feePct: 0.3, nearFilter: true, nearBars: 30, nearPct: 0.15, hugPct: 0.05, touchPct: 0.01, emaExit: true, vwapExit: false, showEma: true, showZones: true, showZoneText: false, showMove: false });
     expect(vwapIndParamsSchema.safeParse({ vwapSlopeBars: 0 }).success).toBe(false);
     expect(vwapIndParamsSchema.safeParse({ emaLength: 1 }).success).toBe(false);
     // FD-LOCALLOW: a setting saved before the fees gets them on; the fees from 0 to 5 %.
@@ -548,6 +616,12 @@ describe('[DE] VWAP (FD-VWAPEMA): the candle not yet closed', () => {
       expect(vwapIndParamsSchema.safeParse({ [key]: 0 }).success).toBe(true);
       expect(vwapIndParamsSchema.safeParse({ [key]: -0.01 }).success).toBe(false);
       expect(vwapIndParamsSchema.safeParse({ [key]: 5.1 }).success).toBe(false);
+    }
+    // FD-VWAPNEAR: a setting saved before gets it on (30 candles, 0.15 %); from 1 to 500 candles, above 0 to 5 %.
+    expect(vwapIndParamsSchema.parse({ flatFilter: false })).toMatchObject({ nearFilter: true, nearBars: 30, nearPct: 0.15 });
+    for (const [key, bad, good] of [['nearBars', [0, 501, 1.5], [1, 500]], ['nearPct', [0, 5.1], [0.0001, 5]]] as const) {
+      for (const v of bad) expect(vwapIndParamsSchema.safeParse({ [key]: v }).success).toBe(false);
+      for (const v of good) expect(vwapIndParamsSchema.safeParse({ [key]: v }).success).toBe(true);
     }
     // FIX-NOSTALL: the old „Exit Without Progress” keys are read without them.
     expect(vwapIndParamsSchema.safeParse({ stallExit: true, stallMin: 0 }).success).toBe(true);

@@ -193,6 +193,12 @@ export class SettingsService {
   private cached: { value: Settings; at: number } | null = null;
   private publicCached: { value: PublicInstance | null; at: number } | null = null;
   private readonly userCache = new Map<number, { value: Settings; at: number }>();
+  /**
+   * FIX-SETCACHE: raised after every write here (the global ones; a user's). A read started before one may have read the
+   * values from before it: it answers them, but does not keep them in the cache.
+   */
+  private globalGen = 0;
+  private readonly userGen = new Map<number, number>();
   private readonly listeners: Listener[] = [];
   private readonly db: Db;
   private readonly box: SecretBox;
@@ -225,8 +231,9 @@ export class SettingsService {
 
   async get(): Promise<Settings> {
     if (this.cached && this.now() - this.cached.at < SETTINGS_TTL_MS) return this.cached.value;
+    const gen = this.globalGen;
     const value = await this.load();
-    this.cached = { value, at: this.now() };
+    if (gen === this.globalGen) this.cached = { value, at: this.now() };
     return value;
   }
 
@@ -267,6 +274,7 @@ export class SettingsService {
   }
 
   private afterGlobal({ next, prev }: { next: Settings; prev: Settings }): void {
+    this.globalGen++;
     this.cached = { value: next, at: this.now() };
     // Every user's view carries the global keys too.
     this.userCache.clear();
@@ -312,7 +320,7 @@ export class SettingsService {
       const own = Object.fromEntries(Object.entries(stored).filter(([k]) => isUserKey(k)));
       await this.db.run('INSERT INTO user_settings(user_id, value) VALUES (?, ?)', [adminId, JSON.stringify(own)]);
     });
-    this.userCache.delete(adminId);
+    this.forget(adminId);
   }
 
   /**
@@ -373,8 +381,10 @@ export class SettingsService {
   async forUser(userId: number): Promise<Settings> {
     const cached = this.userCache.get(userId);
     if (cached && this.now() - cached.at < SETTINGS_TTL_MS) return cached.value;
+    const global = this.globalGen;
+    const mine = this.userGen.get(userId) ?? 0;
     const out = await this.loadFor(userId, await this.get());
-    this.userCache.set(userId, { value: out, at: this.now() });
+    if (global === this.globalGen && mine === (this.userGen.get(userId) ?? 0)) this.userCache.set(userId, { value: out, at: this.now() });
     return out;
   }
 
@@ -391,7 +401,7 @@ export class SettingsService {
       return g;
     });
     if (global) this.afterGlobal(global);
-    this.userCache.delete(userId);
+    this.forget(userId);
     return this.forUser(userId);
   }
 
@@ -403,10 +413,15 @@ export class SettingsService {
     return [...new Set(zones)];
   }
 
-  /** Forgets cached personal settings (a user was deleted, or tests). */
+  /** Forgets cached personal settings (a user was deleted or saved, or tests); FIX-SETCACHE: reads under way keep nothing. */
   forget(userId?: number): void {
-    if (userId === undefined) this.userCache.clear();
-    else this.userCache.delete(userId);
+    if (userId === undefined) {
+      this.globalGen++;
+      this.userCache.clear();
+    } else {
+      this.userGen.set(userId, (this.userGen.get(userId) ?? 0) + 1);
+      this.userCache.delete(userId);
+    }
   }
 
   /**

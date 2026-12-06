@@ -20939,4 +20939,63 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 <li>Aplicația iPhone / iPad: graficul primește regula și zona nouă doar printr-un build nou din Xcode (nucleul <code>ChartCore.js</code> e în aplicație). Azi și boții, calculate pe server, le primesc la deploy.</li>
 <li>BTC/USDT 1m, 5 dec., cu regulile noi: nicio tranzacție nu se suprapune (LONG 12:43 → ieșit la VWAP 12:49, SHORT 12:49 → SL 12:51; LONG 19:23 → SL 20:36; SHORT 20:37 → SL 23:32; LONG 23:32 → SL 00:34; SHORT 00:35 deschis).</li>
 </ul>
+<h2 id="fd-vwapnear">FD-VWAPNEAR — [DE] VWAP: fără intrare după EMA lipită de VWAP (6 dec 2026)</h2>
+<p>Cerut (6 dec. 2026, pe o captură SMH 1m): „ce setări trebuie să fac ca să elimin acest trade acolo, de short … și în stânga lui și în dreapta lui, din punctul meu de vedere, EMA este plat. Stă prea mult aproape de VWAP”; „Nu intri dacă EMA a stat fucking flat, pentru că ăsta nu este un indicator de volatilitate sau de o schimbare agresivă în direcție, care să ne permită strategia noastră de risk-to-reward ratio de 1 la 3. Hugging the VWAP nu dă schimbări radicale … nu vreau să văd aceste trade-uri dacă setez opțiunea asta în setările indicatorului.” La întrebări: definiția de mai jos „da”; 30 de lumânări și 0,15% „da”; pornită implicit „da”.</p>
+
+<h3>§0 Ce s-a văzut</h3>
+<ul>
+<li>SHORT pe SMH 1m, 3 dec., 21:29 (ora României): intrare 464,86, maximul 467,01, ieșit pe stop loss. EMA 9 stătea de o oră la cel mult 0,18% de VWAP.</li>
+<li>„No Entry After Flat EMA” nu îl putea opri, la nicio valoare. Regula măsoară mișcarea EMA de la o lumânare la alta după întoarcerea de la extrem, nu apropierea de VWAP. Schimbarea valorilor ei aducea alte tranzacții. De aici impresia că setările nu se salvează.</li>
+<li>Cercetarea (<a href="research.html#21-ema-lipită-de-vwap-cercetare-6-dec-2026">research §21</a>):
+<ul>
+<li>pe 31 de simboluri, regula de mai jos la 30 de lumânări / 0,15% oprește 2.363 din 29.824 de tranzacții;</li>
+<li>tranzacțiile oprite pierd din preț −2,83 $ pe tranzacție, față de media de −2,17 $;</li>
+<li>strategia nu devine profitabilă.</li>
+</ul></li>
+</ul>
+
+<h3>§1 Regula (LONG și SHORT la fel)</h3>
+<ul>
+<li>Setare nouă în Strategy: <strong>„No Entry Near VWAP”</strong>, pornită implicit. Câmpurile ei:
+<ul>
+<li><strong>„Near VWAP Bars”</strong>: 30 implicit, între 1 și 500;</li>
+<li><strong>„Near VWAP Max Distance %”</strong>: 0,15 implicit, între 0,0001 și 5.</li>
+</ul>
+Câmpurile sunt active doar cu setarea pornită, ca la celelalte filtre.</li>
+<li>O traversare care ar fi semnal nu se ia dacă, pe fiecare dintre ultimele N lumânări închise dinaintea lumânării ei, EMA a stat la cel mult X% din închiderea acelei lumânări de VWAP, deasupra sau dedesubt.</li>
+<li>Se numără doar lumânările din aceeași sesiune. VWAP-ul pornește de la zero la începutul sesiunii: pentru o acțiune, ziua 23/5, de la 20:00 New York; pentru o monedă, de la 00:00 UTC.</li>
+<li>Cu mai puțin de N lumânări în sesiune înaintea traversării, regula nu se aplică. La fel dacă pe o lumânare din fereastră EMA sau VWAP lipsesc.</li>
+<li>Se numără lumânări, nu minute: o lumânare lipsă din date nu se socotește.</li>
+<li>Lumânarea traversării nu intră în fereastră. La ea EMA atinge VWAP-ul oricum: atingerea e chiar semnalul.</li>
+<li>Se aplică și unui semnal în formare (lumânarea neînchisă): nu apare nici ca în formare.</li>
+</ul>
+
+<h3>§2 Ce se întâmplă după o traversare oprită</h3>
+<ul>
+<li>Exact ca la celelalte filtre (EMA plată, panta VWAP-ului, comisioanele): nu e semnal, nu închide tranzacția deschisă a celeilalte părți (FD-VWAPONE §1) și nu consumă minimul local.</li>
+<li>Dacă EMA se depărtează apoi de VWAP mai mult decât „EMA Hug Band %”, minimul e consumat și următorul se caută de după acea lumânare (FD-VWAPHUG). Dacă EMA revine fără să se fi depărtat, următoarea atingere de la același minim e verificată din nou, cu fereastra ei.</li>
+<li>Ordinea motivelor, când mai multe opresc aceeași traversare: EMA plată, panta VWAP-ului, EMA lângă VWAP, apoi comisioanele. Se trece doar primul. Fiecare motiv se trece o singură dată pe minim, ca până acum.</li>
+</ul>
+
+<h3>§3 Boții VWAP</h3>
+<ul>
+<li>Citesc aceleași setări [DE] VWAP ca graficul, deci nu intră pe o traversare oprită.</li>
+<li>Jurnalul, la lumânarea închisă a traversării: „LONG: EMA 9 a stat la cel mult 0,15% de VWAP în ultimele 30 de lumânări: fără intrare.” (SHORT la fel; cu o singură lumânare: „pe ultima lumânare”).</li>
+<li>Azi (semnalele calculate pe server) le folosește și el.</li>
+</ul>
+
+<h3>§4 Unde se vede</h3>
+<ul>
+<li>Pe site: graficul, Azi, boții VWAP și formularul de setări [DE] VWAP, cu cele trei rânduri noi după „Round-Trip Fees %” și explicațiile lor.</li>
+<li>Setările salvate înainte și șabloanele primesc regula pornită, cu 30 / 0,15%. Pe SMH, 3 dec., SHORT-ul de la 21:29 nu mai apare.</li>
+<li>Aplicația iPhone / iPad: graficul și formularul primesc regula doar printr-un build nou din Xcode, fiindcă nucleul <code>ChartCore.js</code> e în aplicație. Până atunci, aplicația instalată desenează fără regulă. Azi și boții, calculate pe server, o primesc la deploy.</li>
+</ul>
+<h2 id="fix-setcache">FIX-SETCACHE — o citire de setări pornită înainte de o salvare nu mai ține valorile vechi în cache (6 dec 2026)</h2>
+<p>Găsit (6 dec. 2026) în timp ce verificam „Setările flatMap nu se salvează mereu”. Nu a fost cauza a ce ai văzut tu (aceea e <a href="#fd-vwapnear">FD-VWAPNEAR</a>). La întrebare, corectarea: „da”.</p>
+<ul>
+<li><strong>Problema:</strong> serverul ține setările fiecărui utilizator (și pe cele comune) în memorie 30 de secunde. O citire pornită chiar înainte de „Salvează” se poate termina după salvare. Atunci punea în memorie valorile de dinainte, pentru 30 de secunde, deși în baza de date erau cele noi. Citesc des: graficul, la fiecare cerere de lumânări; boții VWAP; scannerul pentru Azi. În acele 30 de secunde, un bot sau o reîncărcare a paginii puteau vedea setările vechi.</li>
+<li><strong>Acum:</strong> o citire pornită înainte de o salvare nu mai pune nimic în memorie. Răspunde doar celui care a cerut-o, cu ce era atunci. Prima citire de după salvare vine din baza de date, cu valorile noi.</li>
+<li>Același lucru pentru setările comune (ale adminului) și pentru „uită setările” (un utilizator șters).</li>
+<li>Neschimbate: cele 30 de secunde pentru schimbările făcute de alt proces pe aceeași bază de date (Mac-ul și Azure).</li>
+</ul>
 </body></html>

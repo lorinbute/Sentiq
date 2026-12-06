@@ -1,9 +1,9 @@
 // FD-VWAPEMA: the VWAP bot's pure parts: the signals it may enter at a closed candle (FD-VWAPHUG: at the close the EMA
-// touched VWAP on), the levels of a trade, FD-VWAPONE a position's exits at a close.
+// touched VWAP on), the levels of a trade, FD-VWAPONE a position's exits at a close, FD-VWAPNEAR a skip's journal words.
 import { describe, expect, it } from 'vitest';
 import type { VwapIndSignal } from '../../shared/indicator/vwap-indicator.ts';
 import { inVwapSession, shareSessionDay, shareWeekday, vwapCandidates, vwapLevelsFor, vwapSessionEnd, vwapSessionKey } from './vwap.ts';
-import { vwapCloseExit, type VwapBar } from './engine.ts';
+import { vwapCloseExit, vwapSkipWords, type VwapBar } from './engine.ts';
 import { price } from './format.ts';
 import type { BotPosition } from './state.ts';
 import { DEFAULT_VWAP_IND_PARAMS } from '../../shared/indicator/vwap-params.ts';
@@ -79,6 +79,16 @@ describe('FD-VWAPONE: a VWAP position’s exits at a close, as the chart’s', (
     expect(vwapCloseExit(pos(), bar(4, { ...flat, signals: [{ ...short, provisional: true }] }))).toBeNull();
     expect(vwapCloseExit(pos({ signalTime: 3 * MIN }), bar(4, { ...flat, signals: [short] }))).toBeNull();
     expect(vwapCloseExit(pos(), bar(4, { ...flat, signals: [sig({ bar: 3, time: 3 * MIN })] }))).toBeNull();
+  });
+});
+
+describe('FD-VWAPNEAR: a cross skipped after the EMA stayed near VWAP, in the journal', () => {
+  it('says the distance and the candles (Romanian plural; one candle: the last)', () => {
+    const rules = { ...DEFAULT_VWAP_IND_PARAMS };
+    const k = { side: 'long' as const, bar: 5, time: 5 * MIN, reason: 'near' as const };
+    expect(vwapSkipWords(k, rules)).toBe('EMA 9 a stat la cel mult 0,15% de VWAP în ultimele 30 de lumânări: fără intrare');
+    expect(vwapSkipWords(k, { ...rules, nearBars: 12, nearPct: 0.0005 })).toBe('EMA 9 a stat la cel mult 0,0005% de VWAP în ultimele 12 lumânări: fără intrare');
+    expect(vwapSkipWords({ ...k, side: 'short' }, { ...rules, nearBars: 1 })).toBe('EMA 9 a stat la cel mult 0,15% de VWAP pe ultima lumânare: fără intrare');
   });
 });
 

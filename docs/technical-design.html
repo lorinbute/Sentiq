@@ -12394,4 +12394,53 @@ Astfel, „modificat” și profilul salvat se calculează cu exact codul site-u
 <li>iOS: <code>ChartCore.js</code> refăcut.</li>
 <li>Teste: <code>emaBackAt</code> (praguri, <code>NaN</code>, oglinda pe prețuri negate și pe aceleași prețuri); LONG încheiat la atingerea înapoi, cu SHORT-ul pornit pe aceeași lumânare și marcajele lor; trecerea dintr-odată; EMA care urcă rămâne; EMA în bandă după intrare nu iese, dincolo de bandă iese; setarea oprită; semnalul opus închide cu ieșirea oprită, nu cu SHORT oprit, nu în formare; oglinda SHORT. Botul: <code>vwapCloseExit</code> pur (privire ratată, semnalul propriu, fără <code>signalTime</code>, SHORT, semnal opus provizoriu sau dinainte); pe baza de test, LONG închis la VWAP și SHORT intrat, apoi cu ieșirea oprită închis de semnalul opus. Zona: deschisă până la ultima lumânare, crește cu una, cea în formare, liniile cu extensia.</li>
 </ul>
+<h2 id="td-vwapnear">TD-VWAPNEAR — implementează FD-VWAPNEAR (6 dec 2026)</h2>
+<ul>
+<li><code>vwap-params.ts</code>:
+<ul>
+<li><code>nearFilter: z.boolean().default(true)</code>;</li>
+<li><code>nearBars: z.number().int().min(1).max(500).default(30)</code>;</li>
+<li><code>nearPct: z.number().min(0.0001).max(5).default(0.15)</code>.</li>
+</ul>
+<code>VwapRuleParams</code> le are pe toate trei.</li>
+<li><code>vwap-indicator.ts</code>:
+<ul>
+<li><code>VwapIndSkip.reason</code> primește <code>'near'</code>.</li>
+<li><code>nearVwap(i)</code>: dacă <code>nearFilter</code> e oprit, întoarce <code>false</code>. Altfel merge înapoi de la <code>i − 1</code> și numără lumânările cu <code>|ema − vwap| / |c| × 100 ≤ nearPct</code>. O lumânare peste prag sau cu <code>NaN</code> întoarce <code>false</code>. Se oprește după lumânarea cu <code>periodStart</code> (prima a sesiunii) sau la <code>nearBars</code>. Întoarce <code>n ≥ nearBars</code>.</li>
+<li><code>signalAt</code>: <code>reason = dead ? 'flat' : vwapAgainst ? 'slope' : nearVwap(i) ? 'near' : null</code>. Apoi, ca până acum: comisioanele și „said once” pe setup.</li>
+<li>Comentariul de sus spune regula.</li>
+</ul></li>
+<li><code>premium-form.ts</code>: trei rânduri după „Round-Trip Fees %”. Rândurile 2 și 3 sunt active cu <code>nearFilter</code>; <code>step</code> 0,01.</li>
+<li><code>engine.ts</code>, <code>vwapSkipWords</code>: ramura <code>'near'</code>, înaintea textului pantei, care e ramura implicită.</li>
+<li>iOS: <code>scripts/build-core.sh</code> reface <code>ChartCore.js</code>. Fără cod Swift: formularul vine din nucleu.</li>
+<li>Teste:
+<ul>
+<li>o zi cu EMA lângă VWAP înaintea traversării: oprită (motivul <code>'near'</code>, o singură dată), cu fereastra exactă (N lumânări opresc, N + 1 cu una departe nu);</li>
+<li>pragul egal oprește, iar puțin peste nu;</li>
+<li>o sesiune mai scurtă decât N nu oprește;</li>
+<li>setarea oprită lasă semnalul;</li>
+<li>SHORT-ul e oglinda, pe prețuri negate;</li>
+<li>un semnal în formare e oprit și el;</li>
+<li>valorile implicite și limitele;</li>
+<li>textul din jurnalul botului.</li>
+</ul>
+Testele existente rulează cu valorile implicite, deci cu regula pornită. Cele pe care le schimbă regula se verifică unul câte unul.</li>
+</ul>
+<h2 id="td-setcache">TD-SETCACHE — implementează FIX-SETCACHE (6 dec 2026)</h2>
+<ul>
+<li><code>settings.ts</code>, <code>SettingsService</code>: <code>globalGen</code> (număr) și <code>userGen</code> (<code>Map&lt;userId, număr&gt;</code>).
+<ul>
+<li><code>get()</code> ține minte <code>globalGen</code> înainte de <code>load()</code> și pune în <code>cached</code> doar dacă nu s-a schimbat.</li>
+<li><code>forUser()</code> ține minte <code>globalGen</code> și <code>userGen(u)</code> înainte de citire și pune în <code>userCache</code> doar dacă amândouă au rămas la fel. Întoarce ce a citit, oricum.</li>
+<li>Cresc numerele: <code>afterGlobal</code> (<code>globalGen</code>, înainte de <code>cached = next</code>); <code>updateFor</code>, după tranzacție (<code>userGen(u)</code>, înainte de ștergerea din cache); <code>migrateLegacyToAdmin</code> (<code>userGen(admin)</code>); <code>forget(u)</code> (<code>userGen(u)</code>); <code>forget()</code> (<code>globalGen</code>).</li>
+<li>Creșterea vine după ce scrierea s-a terminat. O citire pornită în timpul tranzacției poate citi încă valorile vechi și găsește numărul vechi, deci nu le ține.</li>
+</ul></li>
+<li>Teste (<code>settings-cache.test.ts</code>, pe o bază falsă în memorie, cu o citire ținută în loc):
+<ul>
+<li>o citire a utilizatorului ținută peste o salvare: următoarea citire, în cele 30 de secunde, dă valorile noi, iar cea ținută le dă pe cele vechi;</li>
+<li>o citire globală ținută peste o salvare a adminului: <code>get()</code> și <code>forUser()</code> dau valorile noi;</li>
+<li><code>forget(u)</code> peste o citire ținută;</li>
+<li>fără scrieri, cache-ul rămâne folosit (o singură citire din bază în 30 de secunde).</li>
+</ul></li>
+</ul>
 </body></html>

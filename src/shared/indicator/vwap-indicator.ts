@@ -26,10 +26,12 @@ import { EARLY_CLOSE_MIN, earlyCloseDay } from '../nyse.ts';
  * - Not taken: a setup whose EMA went flat after its turn (`flatBars` candles in a row moving at most `flatPct` % of the
  *   price; the turn: the first candle after the low the EMA rose more than that), and FD-VWAP235 a cross through a VWAP
  *   rising on the closed candles before it (a SHORT's: falling; `vwapSlopeBars` candles, on average more than
- *   `vwapSlopePct` % of the price a candle; the video: „crossing down through a flat to rising VWAP”), and FD-LOCALLOW a
- *   target not past the fees (`feeFilter`: the unit, as a percent of the entry, at most `feePct`, the round trip's; the
- *   user: „dacă minimul este de așa natură încât să ne permită profit, intrăm”; it does not use the low up): said in
- *   `skipped`, once a low. FD-VWAP235: no time windows; signals at any time of the session.
+ *   `vwapSlopePct` % of the price a candle; the video: „crossing down through a flat to rising VWAP”), and FD-VWAPNEAR a
+ *   cross after the EMA stayed within `nearPct` % of the close from VWAP on each of the `nearBars` closed candles before
+ *   it, in its session (the user: „Stă prea mult aproape de VWAP … Hugging the VWAP nu dă schimbări radicale”), and
+ *   FD-LOCALLOW a target not past the fees (`feeFilter`: the unit, as a percent of the entry, at most `feePct`, the round
+ *   trip's; the user: „dacă minimul este de așa natură încât să ne permită profit, intrăm”; it does not use the low up):
+ *   said in `skipped`, once a low. FD-VWAP235: no time windows; signals at any time of the session.
  * - Its levels, from the measured move: the unit is the entry less the low; the take profit one unit above the entry,
  *   the stop loss a third of it below (risk : reward 1:3). Fixed.
  * - Its end, on each candle after it, in this order: the session ended (a new day: a share's at 20:00 New York, the
@@ -88,7 +90,7 @@ export interface VwapIndSkip {
   side: VwapIndSide;
   bar: number;
   time: number;
-  reason: 'flat' | 'slope' | 'fees';
+  reason: 'flat' | 'slope' | 'near' | 'fees';
   /** FD-LOCALLOW, `fees`: the target (the unit) as a percent of the entry. */
   targetPct?: number;
 }
@@ -142,6 +144,9 @@ export type VwapRuleParams = Pick<
   | 'vwapSlopePct'
   | 'feeFilter'
   | 'feePct'
+  | 'nearFilter'
+  | 'nearBars'
+  | 'nearPct'
   | 'hugPct'
   | 'touchPct'
   | 'emaExit'
@@ -292,6 +297,24 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
     if (isClosed) closeExits(sig, j);
   };
 
+  /**
+   * FD-VWAPNEAR: the EMA within `nearPct` % of each candle's close from VWAP (either side) on each of the `nearBars`
+   * closed candles before i, counted back to its session's first candle (VWAP starts over there); fewer in the session,
+   * or one without the EMA or VWAP: not.
+   */
+  const nearVwap = (i: number): boolean => {
+    if (!p.nearFilter) return false;
+    let n = 0;
+    for (let k = i - 1; k >= 0 && n < p.nearBars; k--) {
+      const e = ema[k] as number;
+      const w = s.vwap[k] as number;
+      if (!finite(e) || !finite(w) || (Math.abs(e - w) / Math.abs((candles[k] as Candle).c)) * 100 > p.nearPct) return false;
+      n++;
+      if (s.periodStart[k]) break;
+    }
+    return n >= p.nearBars;
+  };
+
   /** FD-LOCALLOW: a target (the unit from `entry`) at most the round trip's fees, as a percent of the entry. */
   const belowFees = (unit: number, entry: number): boolean => p.feeFilter && (unit / Math.abs(entry)) * 100 <= p.feePct;
 
@@ -303,7 +326,7 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
     if (entry === null) return null;
     const provisional = !provisionalOk;
     const c = candles[i] as Candle;
-    const reason: VwapIndSkip['reason'] | null = st.dead ? 'flat' : vwapAgainst(i, dir) ? 'slope' : null;
+    const reason: VwapIndSkip['reason'] | null = st.dead ? 'flat' : vwapAgainst(i, dir) ? 'slope' : nearVwap(i) ? 'near' : null;
     if (reason) {
       if (!provisional && !st.said.has(reason)) {
         st.said.add(reason);

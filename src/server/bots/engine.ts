@@ -2356,10 +2356,14 @@ function vwapEntryWords(cfg: Pick<VwapConfig, 'levels'>, rules: VwapRuleParams, 
   ];
   return `${where}; ${long ? 'minimul' : 'maximul'} local ${fmtP(v.extreme)}, unitatea ${fmtP(unit)}${levels}. Botul iese la ${exits.join(', ')}, iar cu un minut înainte de sfârșitul sesiunii închide.`;
 }
+/** „pe ultima lumânare” / „în ultimele 30 de lumânări”. */
+const lastCandlesRo = (n: number): string => (n === 1 ? 'pe ultima lumânare' : `în ultimele ${n}${n % 100 >= 20 || n % 100 === 0 ? ' de' : ''} lumânări`);
 /** A cross [DE] VWAP's rules did not take, in the journal: why. */
-function vwapSkipWords(k: VwapIndSkip, rules: VwapRuleParams): string {
+export function vwapSkipWords(k: VwapIndSkip, rules: VwapRuleParams): string {
   const long = k.side === 'long';
   if (k.reason === 'flat') return `EMA ${rules.emaLength} a stat plată înainte de traversare: fără intrare până la ${long ? 'un minim mai jos' : 'un maxim mai sus'} sau până la traversarea următoare`;
+  // FD-VWAPNEAR: the EMA near VWAP for long before the cross.
+  if (k.reason === 'near') return `EMA ${rules.emaLength} a stat la cel mult ${fmtN(rules.nearPct, 4)}% de VWAP ${lastCandlesRo(rules.nearBars)}: fără intrare`;
   // FD-LOCALLOW: the local low too close to pay the fees.
   if (k.reason === 'fees') return `ținta (${fmtN(k.targetPct ?? 0, 2)}%) nu acoperă comisioanele dus-întors (${fmtN(rules.feePct, 2)}%): fără intrare`;
   return `VWAP-ul ${long ? 'urca' : 'cobora'} înainte de traversare (${long ? 'LONG-ul cere un VWAP plat sau în coborâre' : 'SHORT-ul cere un VWAP plat sau în urcare'}): fără intrare`;

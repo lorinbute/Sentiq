@@ -2163,6 +2163,49 @@ Regulile s-au ales doar pe D și V, cu parametrii din literatură (RSI 2, SMA 20
 <li>La IBKR costul e de ~9 ori mai mic: 2,39 $ față de 22,50 $ pe tranzacție. Pierderea scade de la ~24,6 $ la ~4,5 $ pe tranzacție, dar rămâne pierdere: fără niciun cost, semnalele pierd 2,08 $ pe tranzacție din preț. O poziție odată, ~30 de tranzacții pe zi: ~−135 $ pe zi la IBKR CFD; cei 1.500 $ s-ar termina în ~11 zile de tranzacționare, față de 2 la eToro.</li>
 <li>Concluzia: comisionul eToro face din zero o pierdere mare; IBKR o micșorează de ~5 ori, dar metoda nu are câștig din preț de acoperit cu el.</li>
 </ul>
+<h2 id="21-ema-lipită-de-vwap-cercetare-6-dec-2026">21. EMA lipită de VWAP înainte de semnal (cercetare 6 dec 2026)</h2>
+<p>Cererea (6 dec. 2026, pe o captură SMH 1m): „ce setări trebuie să fac ca să elimin acest trade … și în stânga lui și în dreapta lui, din punctul meu de vedere, EMA este plat. Stă prea mult aproape de VWAP”; „Nu intri dacă EMA a stat flat … Hugging the VWAP nu dă schimbări radicale … nu vreau să văd aceste trade-uri dacă setez opțiunea asta în setările indicatorului.”</p>
+<h3>21.1 Cazul din captură</h3>
+<ul>
+<li>SHORT pe SMH, 3 dec., 21:29 (ora României; 14:29 New York). Intrare 464,86, maximul local 467,01 (21:24), SL 465,58, TP 462,71. Ieșire pe stop loss.</li>
+<li>EMA 9 față de VWAP, în % din închidere:
+<ul>
+<li>de la 20:29 la 21:28 (60 de lumânări) a stat la cel mult 0,183%;</li>
+<li>în ultimele 30 de lumânări (20:59–21:28), la cel mult 0,143%;</li>
+<li>după traversarea în sus de la 21:22, a urcat doar până la +0,072%.</li>
+</ul></li>
+<li>„Flat EMA” nu îl poate elimina, la nicio valoare. Regula măsoară mișcarea EMA de la o lumânare la alta după întoarcerea de la extrem, nu apropierea de VWAP. În plus, același prag decide și întoarcerea, așa că un prag mai mare adaugă semnale.</li>
+<li>Setările existente care îl elimină (fiecare singură): Round-Trip Fees 0,5%, EMA Hug Band 0,2%, EMA Touch 0,02%, Flat VWAP Max Move 0%, EMA Length 7 / 14 / 21. Pe date largi, niciuna nu îmbunătățește rezultatul pe tranzacție.</li>
+</ul>
+<h3>21.2 Regula studiată</h3>
+<ul>
+<li>Fără intrare dacă EMA a stat la cel mult <em>X</em>% din închidere de VWAP pe fiecare dintre ultimele <em>N</em> lumânări închise dinaintea lumânării semnalului, în aceeași sesiune.</li>
+<li>Cu mai puțin de <em>N</em> lumânări în sesiune, regula nu se aplică.</li>
+<li>Un semnal oprit e trecut la „neluate”, ca la celelalte filtre.</li>
+<li>Regula a rulat în motor, nu peste semnalele gata calculate. Un semnal oprit poate lăsa loc altuia mai târziu; acestea apar în coloana „Apărute”.</li>
+<li>Pe SMH, 3 dec., SHORT-ul e eliminat de: 15 lumânări de la 0,15%, 30 de la 0,15%, 45 și 60 de la 0,2%. La 0,1% rămâne la orice <em>N</em>.</li>
+</ul>
+<h3>21.3 Pe 31 de simboluri, 1 dec. 2025 – 4 dec. 2026</h3>
+<table>
+<thead><tr><th><em>N</em> / <em>X</em></th><th>Tranzacții</th><th>Eliminate (din preț / tranz.)</th><th>Apărute</th><th>Câștigătoare după comisioane</th><th>Din preț / tranz.</th><th>Net total (7.500 $, 22,50 $ / tranz.)</th></tr></thead>
+<tbody>
+<tr><td>fără regulă</td><td>29.824</td><td>—</td><td>—</td><td>20,1%</td><td>−2,17 $</td><td>−735.857 $</td></tr>
+<tr><td>15 / 0,15%</td><td>23.724</td><td>6.104 (−2,49 $)</td><td>4</td><td>20,5%</td><td>−2,10 $</td><td>−583.492 $</td></tr>
+<tr><td>30 / 0,1%</td><td>29.081</td><td>744 (−2,17 $)</td><td>1</td><td>20,2%</td><td>−2,17 $</td><td>−717.545 $</td></tr>
+<tr><td>30 / 0,15%</td><td>27.462</td><td>2.363 (−2,83 $)</td><td>1</td><td>20,3%</td><td>−2,12 $</td><td>−676.040 $</td></tr>
+<tr><td>30 / 0,2%</td><td>25.324</td><td>4.504 (−2,28 $)</td><td>4</td><td>20,4%</td><td>−2,15 $</td><td>−624.330 $</td></tr>
+<tr><td>30 / 0,3%</td><td>20.818</td><td>9.009 (−2,15 $)</td><td>3</td><td>20,3%</td><td>−2,19 $</td><td>−513.943 $</td></tr>
+<tr><td>45 / 0,2%</td><td>27.137</td><td>2.688 (−2,48 $)</td><td>1</td><td>20,3%</td><td>−2,14 $</td><td>−668.769 $</td></tr>
+<tr><td>60 / 0,2%</td><td>28.041</td><td>1.784 (−2,00 $)</td><td>1</td><td>20,2%</td><td>−2,19 $</td><td>−692.200 $</td></tr>
+<tr><td>60 / 0,3%</td><td>25.258</td><td>4.568 (−1,97 $)</td><td>2</td><td>20,2%</td><td>−2,21 $</td><td>−624.197 $</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Datele: CNBC, 1 minut, cu orele extinse. Comisionul: eToro, 0,15% pe parte, la 1.500 $ × 5. Fără spread.</li>
+<li>Tranzacțiile eliminate pierd din preț aproape cât restul: între −1,97 $ și −2,83 $ pe tranzacție, față de −2,17 $ media.</li>
+<li>Regula scade numărul de tranzacții, deci și comisioanele plătite. Rezultatul pe tranzacție rămâne însă ~−2,1 $ din preț și ~−24,6 $ după comisioane.</li>
+<li>Concluzie: regula oprește ce utilizatorul nu vrea să vadă (EMA lipită de VWAP), dar nu face strategia profitabilă. Valorile <em>N</em> și <em>X</em> le alege utilizatorul; nu le aleg eu după rezultat.</li>
+</ul>
 <h2 id="surse">Surse</h2>
 <ul>
 <li>PyneCore <code>ta.py</code>, <code>safe_convert.py</code>, <code>_math_stateful.py</code> — github.com/PyneSys/pynecore</li>

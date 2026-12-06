@@ -68,6 +68,14 @@ const vwapIndObject = z.object({
   /** The round trip's fees, a percent of the price: eToro's 0.15 % a side (FD-ETOROFEES). */
   feePct: z.number().min(0).max(5).default(0.3),
   /**
+   * FD-VWAPNEAR (the user: „EMA este plat. Stă prea mult aproape de VWAP … Hugging the VWAP nu dă schimbări radicale”):
+   * the EMA within `nearPct` % of the close from VWAP on each of the `nearBars` closed candles before the cross, in its
+   * session: no entry.
+   */
+  nearFilter: z.boolean().default(true),
+  nearBars: z.number().int().min(1).max(500).default(30),
+  nearPct: z.number().min(0.0001).max(5).default(0.15),
+  /**
    * FD-VWAPHUG (the user: „EMA-ul practic a îmbrățișat bara VWAP-ului … mi se pare normal să intrăm din nou în long și să
    * ținem cont de minimul anterior”): the EMA within this percent of the price from VWAP hugs it. 0: off.
    */

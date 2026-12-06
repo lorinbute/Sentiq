@@ -10780,4 +10780,104 @@ Fără alte probleme.</li>
 <li>Recitit diff-ul (motor, setări, formular, boți, AI, texte, zonă, teste) față de FD și TD. BTC/USDT 1m, 5 dec., cu regulile noi: nicio tranzacție suprapusă. Serverul local oprit, schema de test ștearsă.</li>
 <li><strong>Zero probleme rămase.</strong></li>
 </ul>
+<h2 id="runda-415">Runda 415 — „Setările nu se salvează mereu”: toate formularele (6 dec 2026)</h2>
+<ul>
+<li><strong>Site</strong>, în WebKit, cu tastatura, pe serverul local cu o schemă de test:
+<ul>
+<li>[DE] VWAP, Slingshot, LMA, RSI și setările graficului: o valoare schimbată, tastată înapoi și „Valorile implicite”, cu „Salvează” după fiecare. Serverul are la fiecare pas valoarea din câmp, iar formularul redeschis o arată.</li>
+<li>Comutatoarele [DE] VWAP (Flat EMA, VWAP slope, Fees, cele două ieșiri) oprite, salvate, repornite, salvate: serverul și formularul corecte.</li>
+<li>Graficul desenat revine identic după revenire, cu datele și ceasul paginii înghețate. Fără înghețare, lumânarea nouă din fiecare minut mută graficul, iar comparația pixelilor nu e validă.</li>
+<li>Câmpurile cu salvare la ieșire (textul unui desen, titlul unei secțiuni, aliasurile) salvează la Enter sau la ieșire, iar Escape renunță.</li>
+</ul></li>
+<li><strong>Serverul:</strong>
+<ul>
+<li><code>updateFor</code> citește din bază sub lacătul de scriere și înlocuiește valorile cu <code>deepMerge</code>.</li>
+<li>Azure rulează o singură instanță; răspunsul <code>/api/settings</code> nu are antete de cache; nu există service worker.</li>
+<li>În producție (SELECT) valorile [DE] VWAP ale contului sunt cele inițiale: revenirea utilizatorului a fost salvată.</li>
+</ul></li>
+<li><strong>Problemă găsită, nereprodusă:</strong> <code>forUser</code> nu are protecție de generație. O citire care pornește înainte de o salvare și se termină după ea (bucla lumânărilor, un bot) pune setările vechi înapoi în cache, pentru 30 s. Atunci chiar răspunsul la „Salvează” poate veni cu ele. Propus: un număr de generație pe utilizator, crescut la salvare; o citire mai veche nu mai scrie în cache. Întrebat.</li>
+<li><strong>Aplicația iOS:</strong> o cursă reală între ce se tasta și „Salvează”, corectată în FIX-FORMFLUSH; reviziile în jurnalul iOS.</li>
+<li><strong>Răspunsul utilizatorului:</strong> SMH 1m, valorile Flat EMA; tranzacțiile apărute la schimbare nu dispar. Pagina era deschisă după deploy, deci explicația cu deploy-ul a fost greșită. A trimis o captură: SHORT pe SMH 1m, 3 dec. ~21:29 (ora României), cu EMA lângă VWAP înainte și după; întreabă ce setare îl elimină.</li>
+<li><strong>Verificat pe aceleași lumânări</strong> (graficul lui folosește tot CNBC): SHORT 21:29, intrare 464,86, maxim 467,01 (21:24), SL 465,58, TP 462,71, ieșire pe stop loss.
+<ul>
+<li>Nicio valoare Flat EMA nu îl elimină (Bars 1 / 2, Max Move 0,02–0,1 %). Regula măsoară panta EMA pe lumânare după întoarcere, nu apropierea de VWAP.</li>
+<li>Un Max Move mai mare adaugă tranzacții, pentru că același prag marchează întoarcerea.</li>
+<li>Setările care îl elimină: Fees 0,5 %, Hug 0,2 / 0,3 %, Touch 0,02 / 0,05 %, Slope 0 %, EMA 5 / 7 / 14 / 21.</li>
+</ul></li>
+<li><strong>Pe 31 de simboluri, 1 dec. 2025 – 4 dec. 2026:</strong>
+<ul>
+<li>implicite: 29.824 de tranzacții, −2,17 $/tr. din preț;</li>
+<li>Fees 0,5 %: 22.581, −2,48 $;</li>
+<li>Hug 0,2 %: 28.893, −2,09 $;</li>
+<li>Touch 0,02 %: 29.822, −2,18 $.</li>
+</ul></li>
+<li><strong>Concluzie:</strong> setările se salvează, iar reacția graficului urmează regulile. „Flat EMA” nu acoperă ce vede utilizatorul (EMA lipită de VWAP). Propus: o regulă nouă; întrebat.</li>
+<li><strong>Cercetarea regulii noi</strong> (research §21), într-o copie a motorului din zona de lucru, nu în cod:
+<ul>
+<li>pe SMH 3 dec., SHORT-ul e eliminat de 15 / 0,15%, 30 / 0,15%, 45 / 0,2% și 60 / 0,2%;</li>
+<li>pe 31 de simboluri, tranzacțiile eliminate au −1,97 până la −2,83 $ pe tranzacție din preț, față de −2,17 $ media.</li>
+</ul>
+Întrebat utilizatorul: definiția, valorile implicite, pornită sau nu. Corectat: datele sunt din 1 dec. 2025 – 4 dec. 2026, nu „9 luni”.</li>
+</ul>
+<h2 id="runda-416">Runda 416 — FD-VWAPNEAR, implementarea (6 dec 2026)</h2>
+<ul>
+<li>Motorul: <code>nearVwap(i)</code> merge înapoi de la <code>i − 1</code> și se oprește după prima lumânare a sesiunii (<code>periodStart</code>). O lumânare peste prag sau fără EMA / VWAP întoarce <code>false</code>. Ordinea motivelor: plată, panta VWAP-ului, „near”, comisioanele. „Said once” pe setup, ca la celelalte.</li>
+<li>Verificat: VWAP-ul are valoare pe fiecare lumânare a perioadei, inclusiv în pauza de la 20:00 New York și după o închidere devreme, unde <code>reg</code> e fals. O traversare acolo nu e semnal oricum.</li>
+<li>Botul: <code>vwapSkipWords</code> avea textul pantei ca ramură implicită, deci „near” ar fi primit textul greșit fără ramura nouă. Ramura e adăugată înaintea textului pantei. Procentul se afișează cu până la 4 zecimale (0,0005 nu devine „0,00”), iar pluralul e scris corect: „30 de lumânări”, „12 lumânări”, „pe ultima lumânare”.</li>
+<li>Formularul: trei rânduri după „Round-Trip Fees %”; câmpurile sunt active doar cu regula pornită.</li>
+<li>iOS: <code>ChartCore.js</code> refăcut cu <code>scripts/build-core.sh</code>.</li>
+</ul>
+<h2 id="runda-417">Runda 417 — FD-VWAPNEAR, ce se vede (6 dec 2026)</h2>
+<ul>
+<li>Motorul real pe SMH 1m (CNBC), 3 dec.:
+<ul>
+<li>implicit: semnalul de la 15:32 LONG (TP); neluate: 20:36 SHORT plată, 21:29 SHORT „near”, 22:09 LONG plată;</li>
+<li>cu regula oprită: și 21:29 SHORT (SL).</li>
+</ul></li>
+<li>WebKit, fără sunet, pe site-ul construit în zona de lucru (nu în <code>dist/</code>) și pe o schemă de test ștearsă după:
+<ul>
+<li>desktop 1440 px și telefon 390 px: ordinea rândurilor corectă;</li>
+<li>valorile implicite 30 și 0,15, bifa pornită;</li>
+<li>etichetele centrate cu controalele (0 px), câmpurile cu aceeași margine dreaptă ca „Round-Trip Fees %”;</li>
+<li>fără depășire orizontală;</li>
+<li>regula oprită face câmpurile gri;</li>
+<li>45 / 0,2 salvate și citite înapoi, apoi readuse la 30 / 0,15;</li>
+<li>nicio eroare în consolă.</li>
+</ul></li>
+</ul>
+<h2 id="runda-418">Runda 418 — FD-VWAPNEAR, recitire (6 dec 2026)</h2>
+<ul>
+<li>FD §2 („nu consumă minimul”) era doar dedus din cod. Am adăugat un test: după traversarea oprită de la 105, EMA coboară la −0,16% fără un minim nou, iar la 116 se intră LONG de la același minim (99).</li>
+<li>Testele noi acoperă:
+<ul>
+<li>oprirea, cu motivul spus o singură dată;</li>
+<li>fereastra exactă (lumânarea traversării nu intră; pragul egal înseamnă „lângă”);</li>
+<li>doar sesiunea ei (45 de lumânări opresc, 46 nu, deși ziua dinainte stă și ea lângă VWAP);</li>
+<li>SHORT-ul, ca oglindă pe prețuri negate;</li>
+<li>semnalul în formare;</li>
+<li>valorile implicite și limitele, inclusiv setările salvate înainte;</li>
+<li>textul din jurnal.</li>
+</ul></li>
+<li>tsc curat. Motorul, botul și graficul trec. Probleme rămase: zero.</li>
+</ul>
+<h2 id="runda-419">Runda 419 — FIX-SETCACHE (6 dec 2026)</h2>
+<ul>
+<li>Cursa a fost reprodusă întâi, pe o bază falsă în memorie, cu o citire ținută în loc:
+<ul>
+<li>citirea utilizatorului peste o salvare: după ea, cache-ul dădea 30 în loc de 45;</li>
+<li>citirea globală peste o salvare a adminului: 90 în loc de 120, și în <code>get()</code>, și în <code>forUser()</code>;</li>
+<li><code>forget(u)</code> peste o citire ținută: 30 în loc de 50.</li>
+</ul></li>
+<li>Corecția: <code>globalGen</code> și <code>userGen</code>. Cresc după fiecare scriere, după ce s-a terminat (<code>afterGlobal</code>, <code>forget</code>, pe care îl cheamă acum <code>updateFor</code> și <code>migrateLegacyToAdmin</code>). O citire pune în cache doar dacă numerele nu s-au schimbat între timp.</li>
+<li>Verificat: toate scrierile din timpul funcționării trec prin <code>SettingsService</code>. Scrierea directă din <code>ai/service.ts</code> e o migrare care rulează o singură dată la pornire. Ștergerea unui utilizator cheamă <code>forget(id)</code>.</li>
+<li>Teste: 4/4 noi. Cele 19 fișiere care folosesc serviciul, pe baza de test: 233/233. tsc curat. Probleme rămase: zero.</li>
+</ul>
+<h2 id="runda-420">Runda 420 — publicarea FD-VWAPNEAR + FIX-SETCACHE (6 dec 2026)</h2>
+<ul>
+<li>Cerut: „da”, duminică la 14:04 ora României, cu piața închisă.</li>
+<li>Arhiva are 8,1 MB. Aplicația oprită la 12:04:58 UTC; deploy-ul a pornit din prima încercare (fără 503). Build-ul <code>ebbd426c</code> s-a terminat la 12:06:40, aplicația a pornit la 12:06:43, iar <code>/api/ping</code> răspunde 200 de la 12:07:48 UTC.</li>
+<li>Kudu: „Site is running with deployment version: ebbd426c”. Eroarea „ContainerStartupFailure” din jurnal e cea veche, din 4 dec., 20:52 UTC.</li>
+<li>Site-ul servit conține „No Entry Near VWAP”, „Near VWAP Bars” și „Near VWAP Max Distance %”.</li>
+<li>Fără migrări de date. Suita completă pe codul publicat, cu testele pe baza de test: 186 de fișiere, 1.799/1.799.</li>
+</ul>
 </body></html>
