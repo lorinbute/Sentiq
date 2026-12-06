@@ -1,11 +1,12 @@
-// FD-VWAPEMA: [DE] VWAP's rules (the day's low, the 9 EMA's first cross after it, the entry at the cross level, the
-// measured move), its filters (the flat EMA, FD-VWAP235 VWAP's slope), its exits, the candle not yet closed, the bots'
-// armed level, the SHORT as the exact mirror of the LONG, and FD-VWAP235 a share's 23/5 day.
+// FD-VWAPEMA: [DE] VWAP's rules (FD-LOCALLOW the local low, FD-VWAPHUG the 9 EMA's first touch of VWAP after it at a
+// close, the entry that close, the EMA hugging VWAP, the measured move), its filters (the flat EMA, FD-VWAP235 VWAP's
+// slope, FD-LOCALLOW the fees), its exits, the candle not yet closed, the SHORT as the exact mirror of the LONG, and
+// FD-VWAP235 a share's 23/5 day; FD-VWAPONE one trade at a time, the EMA back at VWAP its end.
 import { describe, expect, it } from 'vitest';
 import type { Candle } from './slingshot.ts';
 import { SHARE_VWAP_ZONE, UTC_ZONE, type VwapZone } from './vwap.ts';
 import { DEFAULT_VWAP_IND_PARAMS, vwapIndParamsSchema, type VwapIndParams } from './vwap-params.ts';
-import { latestBySide, runVwapIndicator, type VwapIndResult, type VwapIndSignal } from './vwap-indicator.ts';
+import { emaBackAt, latestBySide, runVwapIndicator, type VwapIndResult, type VwapIndSignal } from './vwap-indicator.ts';
 
 const MIN = 60_000;
 /** Tuesday 1 Dec 2026, 15:00 UTC (10:00 New York). */
@@ -30,13 +31,30 @@ const params = (p: Partial<VwapIndParams> = {}): VwapIndParams => ({ ...DEFAULT_
 const run = (candles: Candle[], p: Partial<VwapIndParams> = {}, nowMs?: number, zone: VwapZone = UTC_ZONE) =>
   runVwapIndicator({ candles, zone, params: params(p), tfMs: MIN, nowMs: nowMs ?? (candles.at(-1) as Candle).t + 60 * MIN });
 const longs = (r: VwapIndResult) => r.signals.filter((s) => s.side === 'long');
-/** The cross level of candle i from the close before it (α = 0.2 for 9). */
-const levelOf = (r: VwapIndResult, i: number) => ((r.vwap[i - 1] as number) - 0.8 * (r.ema[i - 1] as number)) / 0.2;
+/** The EMA past VWAP at candle i's close, a percent of the close (a LONG's way: above). */
+const gapOf = (r: VwapIndResult, cs: Candle[], i: number) => (((r.ema[i] as number) - (r.vwap[i] as number)) / (cs[i] as Candle).c) * 100;
+/**
+ * FD-VWAPHUG: `cs` and a candle after it (its open the close before, its high / low 0.05 past them, its low at least as
+ * low as `low`, its high as high as `high`) whose close puts the EMA `gap` % of the close past VWAP (found by halving).
+ */
+function nextAt(cs: Candle[], gap: number, x: { low?: number; high?: number } = {}): Candle[] {
+  const prev = cs.at(-1) as Candle;
+  const make = (c: number): Candle[] => [...cs, { t: prev.t + MIN, o: prev.c, h: Math.max(prev.c, c, x.high ?? -Infinity) + 0.05, l: Math.min(prev.c, c, x.low ?? Infinity) - 0.05, c, v: 1000 }];
+  let lo = prev.c - 5;
+  let hi = prev.c + 5;
+  for (let k = 0; k < 60; k++) {
+    const mid = (lo + hi) / 2;
+    const m = make(mid);
+    if (gapOf(run(m), m, cs.length) < gap) lo = mid;
+    else hi = mid;
+  }
+  return make((lo + hi) / 2);
+}
 /** The same candles with every price negated (a LONG's day as a SHORT's). */
 const negate = (cs: Candle[]): Candle[] => cs.map((c) => ({ t: c.t, o: -c.o, h: -c.l, l: -c.h, c: -c.c, v: c.v }));
 
 describe('[DE] VWAP (FD-VWAPEMA): the LONG', () => {
-  it('the day’s low, the 9 EMA’s first cross up through VWAP after it, the entry at the cross level, 1:3', () => {
+  it('the local low (the session’s first: from its start), FD-VWAPHUG the first close with the 9 EMA touching VWAP after it, the entry that close, 1:3', () => {
     const cs = vee();
     const r = run(cs);
     expect(longs(r)).toHaveLength(1);
@@ -47,16 +65,11 @@ describe('[DE] VWAP (FD-VWAPEMA): the LONG', () => {
     expect(s.extreme).toBe(low);
     expect(s.extremeBar).toBe(before.map((c) => c.l).lastIndexOf(low));
     expect(s.extreme).toBeLessThan(r.vwap[s.extremeBar] as number);
-    // The EMA at or under VWAP at the close before; no close across it since the low.
-    expect(r.ema[s.bar - 1]).toBeLessThanOrEqual(r.vwap[s.bar - 1] as number);
-    for (let j = s.extremeBar; j < s.bar; j++) expect((r.ema[j] as number) > (r.vwap[j] as number) && (r.ema[j - 1] as number) <= (r.vwap[j - 1] as number)).toBe(false);
-    // The entry at the level the price reached inside the candle (not its close), the first candle to reach it.
-    const k = levelOf(r, s.bar);
-    expect(s.level).toBeCloseTo(k, 10);
-    expect(cs[s.bar]!.h).toBeGreaterThanOrEqual(k);
-    expect(s.entry).toBeCloseTo(Math.max(cs[s.bar]!.o, k), 10);
-    expect(s.entry).not.toBe(cs[s.bar]!.c);
-    for (let j = s.extremeBar + 1; j < s.bar; j++) expect(cs[j]!.h).toBeLessThan(levelOf(r, j));
+    // The touch: the EMA at most 0.01 % of the close under VWAP (or past it) at the signal's close, further under at every
+    // close from the low's to it; the entry is that close.
+    expect(gapOf(r, cs, s.bar)).toBeGreaterThanOrEqual(-0.01);
+    for (let j = s.extremeBar; j < s.bar; j++) expect(gapOf(r, cs, j)).toBeLessThan(-0.01);
+    expect(s.entry).toBe(cs[s.bar]!.c);
     // The measured move: the unit from the low to the entry; the target one unit up, the stop a third down.
     const unit = s.entry - s.extreme;
     expect(s.tp).toBeCloseTo(s.entry + unit, 10);
@@ -70,13 +83,13 @@ describe('[DE] VWAP (FD-VWAPEMA): the LONG', () => {
     const up = run(cs);
     const down = run(negate(cs));
     expect(down.signals.filter((s) => s.side === 'long')).toHaveLength(0);
-    const mirrored = down.signals.map((s) => ({ ...s, side: 'long', entry: -s.entry, tp: -s.tp, sl: -s.sl, extreme: -s.extreme, level: s.level === null ? null : -s.level, exit: s.exit === undefined ? undefined : -s.exit }));
+    const mirrored = down.signals.map((s) => ({ ...s, side: 'long', entry: -s.entry, tp: -s.tp, sl: -s.sl, extreme: -s.extreme, exit: s.exit === undefined ? undefined : -s.exit }));
     const original = up.signals.map((s) => ({ ...s, exit: s.exit }));
     expect(mirrored.length).toBe(original.length);
     mirrored.forEach((m, i) => {
       const o = original[i] as VwapIndSignal;
-      expect({ ...m, entry: 0, tp: 0, sl: 0, extreme: 0, level: 0, exit: 0 }).toEqual({ ...o, entry: 0, tp: 0, sl: 0, extreme: 0, level: 0, exit: 0 });
-      for (const key of ['entry', 'tp', 'sl', 'extreme', 'level', 'exit'] as const) expect(m[key] as number).toBeCloseTo(o[key] as number, 9);
+      expect({ ...m, entry: 0, tp: 0, sl: 0, extreme: 0, exit: 0 }).toEqual({ ...o, entry: 0, tp: 0, sl: 0, extreme: 0, exit: 0 });
+      for (const key of ['entry', 'tp', 'sl', 'extreme', 'exit'] as const) expect(m[key] as number).toBeCloseTo(o[key] as number, 9);
     });
     // Also with the exits and a second setup (a new low, a stop loss).
     const more = [...cs, ...path(cs.at(-1)!.t + MIN, [...steps(cs.at(-1)!.c, -0.7, 14), ...steps(cs.at(-1)!.c - 9.8, 0.8, 14)], 1000, cs.at(-1)!.c)];
@@ -86,59 +99,60 @@ describe('[DE] VWAP (FD-VWAPEMA): the LONG', () => {
     expect(a.length).toBeGreaterThan(1);
   });
 
-  it('the entry at the candle’s open when it opened past the level (a gap)', () => {
+  it('FD-VWAPHUG: the touch is `touchPct` % of the close under VWAP (the entry its close; 0: a close past VWAP only); a wick through the EMA’s level that closes back is none', () => {
     const cs = vee();
-    const s = longs(run(cs))[0] as VwapIndSignal;
-    const k = s.level as number;
-    cs[s.bar] = { ...cs[s.bar]!, o: k + 0.4, h: Math.max(cs[s.bar]!.h, k + 0.5) };
-    const g = longs(run(cs))[0] as VwapIndSignal;
-    expect(g.bar).toBe(s.bar);
-    expect(g.entry).toBe(k + 0.4);
-    expect(g.tp - g.entry).toBeCloseTo(g.entry - g.extreme, 10);
+    const b = (longs(run(cs))[0] as VwapIndSignal).bar;
+    expect(gapOf(run(cs), cs, b)).toBeGreaterThan(0);
+    // The EMA 0.005 % under VWAP at a close: the signal there; 0.02 % under: none on that candle.
+    const touched = nextAt(cs.slice(0, b), -0.005);
+    expect(longs(run(touched))[0]).toMatchObject({ bar: b, entry: touched[b]!.c, provisional: false });
+    expect(longs(run(nextAt(cs.slice(0, b), -0.02)))).toEqual([]);
+    // In the V the EMA jumps past VWAP in a candle: a wider touch (0.4 %) takes the one before, still under VWAP.
+    const wide = run(cs, { touchPct: 0.4 });
+    const w = longs(wide)[0] as VwapIndSignal;
+    expect(w.bar).toBe(b - 1);
+    expect(gapOf(wide, cs, w.bar)).toBeLessThan(0);
+    expect(gapOf(wide, cs, w.bar)).toBeGreaterThanOrEqual(-0.4);
+    expect(w.entry).toBe(cs[w.bar]!.c);
+    expect(longs(run(cs, { touchPct: 0 }))[0]!.bar).toBe(b);
+    // The user's 16:41: the price far up inside a candle (the EMA past VWAP for a moment), its close back: no signal on it.
+    const wick = cs.map((c, i) => (i === b - 1 ? { ...c, h: c.h + 3 } : c));
+    const wb = (longs(run(wick))[0] as VwapIndSignal).bar;
+    expect(wb).toBeGreaterThanOrEqual(b);
+    expect(run(negate(wick)).signals.find((x) => x.side === 'short')!.bar).toBe(wb);
   });
 
-  it('the cross at the close when VWAP fell inside the candle and the price never reached the level', () => {
-    const cs = vee();
-    const r0 = run(cs);
-    const b = (longs(r0)[0] as VwapIndSignal).bar;
-    const k = levelOf(r0, b);
-    const prev = cs[b - 1]!;
-    // A close just under the level; a low near the day's and the candle's volume pull VWAP down under the EMA.
-    const c = k - 0.02;
-    cs[b] = { t: prev.t + MIN, o: prev.c, h: c, l: (longs(r0)[0] as VwapIndSignal).extreme + 0.01, c, v: 20_000 };
-    const r = run(cs);
-    const s = longs(r)[0] as VwapIndSignal;
-    expect(r.vwap[b]).toBeLessThan(r.vwap[b - 1] as number);
-    expect(r.ema[b]).toBeGreaterThan(r.vwap[b] as number);
-    expect(s).toMatchObject({ bar: b, level: null, entry: c, provisional: false });
-    // On the candle not closed yet: a signal forming (it may still go).
-    const f = run(cs.slice(0, b + 1), {}, cs[b]!.t + 20_000);
-    expect(longs(f)).toHaveLength(0);
-    expect(f.forming).toMatchObject({ side: 'long', bar: b, level: null, provisional: true });
-    expect(f.markers.at(-1)).toEqual({ bar: b, side: 'long', kind: 'signal', state: 'Forming' });
-  });
-
-  it('one signal a low: a cross after the first one ended, without a new low, is none; a lower low arms the side again', () => {
+  it('FD-LOCALLOW: one entry a local low: a second cross without a lower low than the first is a LONG from its own low (the lowest since the EMA closed across VWAP)', () => {
     const cs = vee();
     const s = longs(run(cs))[0] as VwapIndSignal;
-    // Down under VWAP (not under the low), then up through it again.
+    // Down under VWAP (not under the first low), then up through it again.
     const t = cs.at(-1)!.t + MIN;
     const back = path(t, [...steps(cs.at(-1)!.c, -0.8, 10), ...steps(cs.at(-1)!.c - 8, 0.8, 12)], 1000, cs.at(-1)!.c);
-    const r = run([...cs, ...back]);
+    const all = [...cs, ...back];
+    const r = run(all);
     expect(Math.min(...back.map((c) => c.l))).toBeGreaterThan(s.extreme);
-    expect(longs(r)).toHaveLength(1);
+    expect(longs(r)).toHaveLength(2);
+    const second = longs(r)[1] as VwapIndSignal;
     expect(r.ema.slice(cs.length).some((e, i) => e < (r.vwap[cs.length + i] as number))).toBe(true);
-    expect(r.ema.at(-1)).toBeGreaterThan(r.vwap.at(-1) as number);
-    // The same, under the day's low: a new LONG from the new low.
+    // Its low: the lowest from the candle after the EMA's last close across VWAP before it, the last of equal ones.
+    let x = second.bar - 1;
+    while (x > 1 && !((r.ema[x - 1] as number) <= (r.vwap[x - 1] as number) && (r.ema[x] as number) > (r.vwap[x] as number))) x--;
+    expect(x).toBeGreaterThanOrEqual(s.bar);
+    const lows = all.slice(x + 1, second.bar).map((c) => c.l);
+    expect(second.extreme).toBe(Math.min(...lows));
+    expect(second.extremeBar).toBe(x + 1 + lows.lastIndexOf(second.extreme));
+    expect(second.extremeBar).toBeGreaterThan(cs.length - 1);
+    expect(second.extreme).toBeLessThan(r.vwap[second.extremeBar] as number);
+    expect(second.tp - second.entry).toBeCloseTo(second.entry - second.extreme, 10);
+    expect(second.entry - second.sl).toBeCloseTo((second.entry - second.extreme) / 3, 10);
+    // Under the first low: the same, from the lower low.
     const lower = path(t, [...steps(cs.at(-1)!.c, -0.7, 14), ...steps(cs.at(-1)!.c - 9.8, 0.8, 14)], 1000, cs.at(-1)!.c);
     const r2 = run([...cs, ...lower]);
     expect(longs(r2)).toHaveLength(2);
-    const second = longs(r2)[1] as VwapIndSignal;
-    expect(second.extreme).toBe(Math.min(...lower.map((c) => c.l)));
-    expect(second.extremeBar).toBeGreaterThan(cs.length - 1);
+    expect((longs(r2)[1] as VwapIndSignal).extreme).toBe(Math.min(...lower.map((c) => c.l)));
   });
 
-  it('FD-VWAP235: a share’s day is the 23/5 one: from 20:00 New York the evening before, its night’s and pre-market’s lows the day’s, signals at any hour', () => {
+  it('FD-VWAP235: a share’s day is the 23/5 one: from 20:00 New York the evening before, FD-LOCALLOW its first local low from its start (the night’s, the pre-market’s), signals at any hour', () => {
     // Monday 7 Dec 2026, 19:58 and 19:59 New York, then 21:00 after the pause: Tuesday's day starts there.
     const edge = [...path(Date.UTC(2026, 11, 8, 0, 58), [100, 100.1]), ...path(Date.UTC(2026, 11, 8, 2, 0), [100.2, 100.3])];
     expect(run(edge, {}, undefined, SHARE_VWAP_ZONE).periodStart).toEqual([true, false, true, false]);
@@ -147,7 +161,7 @@ describe('[DE] VWAP (FD-VWAPEMA): the LONG', () => {
     const n = longs(run(night, {}, undefined, SHARE_VWAP_ZONE))[0] as VwapIndSignal;
     expect(n.time).toBe(Date.UTC(2026, 11, 8, 2, 58));
     expect(n.extreme).toBe(Math.min(...night.slice(0, n.bar).map((c) => c.l)));
-    // Before 6 Dec no source has the night: the day starts at the pre-market's 04:00, and its low is the day's.
+    // Before 6 Dec no source has the night: the day starts at the pre-market's 04:00; no cross since: its low is the local one.
     const pre = Date.UTC(2026, 11, 2, 9, 0);
     const open = Date.UTC(2026, 11, 2, 14, 30);
     const early = path(pre, [100, 90, 100, 100], 1000, 100);
@@ -169,7 +183,6 @@ describe('[DE] VWAP (FD-VWAPEMA): the video’s filters', () => {
     expect(((r.vwap[b - 1] as number) - (r.vwap[b - 4] as number)) / 3).toBeGreaterThan(0.0001 * cs[b - 1]!.c);
     expect(longs(r)).toHaveLength(0);
     expect(r.skipped).toEqual([{ side: 'long', bar: b, time: cs[b]!.t, reason: 'slope' }]);
-    expect(run(cs.slice(0, b), on).armed).toEqual([]);
     // A looser flat (0.05% a candle): the same rise is flat.
     expect(longs(run(cs, { ...on, vwapSlopePct: 0.05 }))).toHaveLength(1);
     // The SHORT: through a falling VWAP, skipped.
@@ -182,7 +195,6 @@ describe('[DE] VWAP (FD-VWAPEMA): the video’s filters', () => {
     const f = run(flat, on);
     expect(longs(f)).toHaveLength(1);
     expect(f.skipped).toEqual([]);
-    expect(run(flat.slice(0, (longs(f)[0] as VwapIndSignal).bar), on).armed).toHaveLength(1);
   });
 
   it('a flat EMA after its turn: no entry (said once); with the filter off, the signal', () => {
@@ -198,6 +210,102 @@ describe('[DE] VWAP (FD-VWAPEMA): the video’s filters', () => {
     expect(run(vee()).skipped).toEqual([]);
     // A stricter definition (more candles) keeps it.
     expect(longs(run(cs, { flatBars: 50 }))).toHaveLength(1);
+    // FD-LOCALLOW: it cancels only that low: after the cross, a new dip under VWAP (above the first low) enters.
+    const top = cs.at(-1)!.c;
+    const again = [...cs, ...path(cs.at(-1)!.t + MIN, [...steps(top, -0.86, 10), ...Array(6).fill(95.8), ...steps(95.8, 0.8, 12)], 1000, top)];
+    const ra = run(again);
+    expect(Math.min(...again.slice(cs.length).map((c) => c.l))).toBeGreaterThan(Math.min(...cs.map((c) => c.l)));
+    expect(longs(ra)).toHaveLength(1);
+    expect(longs(ra)[0]!.extremeBar).toBeGreaterThan(cs.length - 1);
+  });
+
+  it('FD-LOCALLOW: a target at most the round trip’s fees: skipped (said once, with its target); the low not used up: a later touch on it enters', () => {
+    const cs = vee();
+    const b = (longs(run(cs))[0] as VwapIndSignal).bar;
+    // Candle b: the EMA touches VWAP (0.005 % under it); then down (the EMA well under it), then up past it (a touch again).
+    let all = nextAt(cs.slice(0, b), -0.005);
+    for (const g of [-0.3, -0.3, 0.3]) all = nextAt(all, g);
+    // Off: the touch at b is the entry, and it used the low (one entry a low).
+    const off = longs(run(all, { feeFilter: false }));
+    expect(off.map((x) => x.bar)).toEqual([b]);
+    const first = off[0] as VwapIndSignal;
+    const low = first.extreme;
+    const t1 = ((first.entry - low) / first.entry) * 100;
+    // Fees equal to its target: skipped; the later touch, from the same low, has a larger one: it enters.
+    const eq1 = run(all, { feePct: t1 });
+    expect(longs(eq1)).toHaveLength(1);
+    const later = longs(eq1)[0] as VwapIndSignal;
+    expect(later).toMatchObject({ bar: b + 3, extreme: low, entry: all[b + 3]!.c });
+    expect(Math.min(...all.slice(b).map((c) => c.l))).toBeGreaterThan(low);
+    expect(eq1.skipped).toEqual([{ side: 'long', bar: b, time: all[b]!.t, reason: 'fees', targetPct: expect.closeTo(t1, 9) }]);
+    const t2 = ((later.entry - low) / later.entry) * 100;
+    expect(t2).toBeGreaterThan(t1);
+    // Between the two: the same; equal to the larger: both skipped (said once for the low).
+    const fee = (t1 + t2) / 2;
+    expect(longs(run(all, { feePct: fee })).map((x) => x.bar)).toEqual([b + 3]);
+    const eq2 = run(all, { feePct: t2 });
+    expect(longs(eq2)).toEqual([]);
+    expect(eq2.skipped.map((x) => x.bar)).toEqual([b]);
+    // The SHORT's mirror.
+    expect(run(negate(all), { feePct: fee }).signals.map((x) => [x.side, x.bar])).toEqual([['short', b + 3]]);
+    expect(run(negate(all), { feePct: fee }).skipped).toEqual([{ side: 'short', bar: b, time: all[b]!.t, reason: 'fees', targetPct: expect.closeTo(t1, 9) }]);
+  });
+});
+
+describe('[DE] VWAP (FD-VWAPHUG): the EMA hugging VWAP', () => {
+  /**
+   * The user's SPCX (4 Dec, 14:00–14:39): a touch at b with the EMA just past VWAP (0.02 %), the stop loss at the next
+   * candle with the EMA back under it within the band, three candles hugging it, a touch again, then up.
+   */
+  const hug = () => {
+    const cs = vee();
+    const b = (longs(run(cs))[0] as VwapIndSignal).bar;
+    let all = nextAt(cs.slice(0, b), 0.02);
+    const first = longs(run(all))[0] as VwapIndSignal;
+    all = nextAt(all, -0.02, { low: first.sl - 0.01 });
+    for (const g of [-0.03, -0.03, -0.03, -0.005, 0.2, 0.5, 1]) all = nextAt(all, g);
+    return { all, b, first };
+  };
+
+  it('a cross back under VWAP within the band is ignored: after the stop loss, the next touch enters from the same low; band 0: the low moved', () => {
+    const { all, b, first } = hug();
+    const r = run(all);
+    expect(gapOf(r, all, b)).toBeCloseTo(0.02, 6);
+    expect(longs(r).map((x) => [x.bar, x.outcome])).toEqual([
+      [b, 'sl'],
+      [b + 5, 'tp'],
+    ]);
+    const again = longs(r)[1] as VwapIndSignal;
+    expect(again).toMatchObject({ extreme: first.extreme, extremeBar: first.extremeBar, entry: all[b + 5]!.c });
+    expect(again.tp - again.entry).toBeCloseTo(again.entry - first.extreme, 10);
+    // Between them the EMA within the band (0.05 %), further under VWAP than the touch.
+    for (let j = b + 1; j < b + 5; j++) expect(gapOf(r, all, j)).toBeLessThan(-0.01);
+    for (let j = b + 1; j < b + 5; j++) expect(gapOf(r, all, j)).toBeGreaterThanOrEqual(-0.05);
+    // Band 0 (the rule before): the cross at b ends the low; the next one is b + 1's, its target under the fees.
+    const off = run(all, { hugPct: 0 });
+    expect(longs(off).map((x) => x.bar)).toEqual([b]);
+    expect(off.skipped).toContainEqual(expect.objectContaining({ side: 'long', bar: b + 5, reason: 'fees' }));
+    // The SHORT's mirror.
+    expect(run(negate(all)).signals.filter((x) => x.side === 'short').map((x) => [x.bar, x.outcome, -x.extreme])).toEqual([
+      [b, 'sl', first.extreme],
+      [b + 5, 'tp', first.extreme],
+    ]);
+  });
+
+  it('the EMA further from VWAP than the band after the cross: the low used; a trade not lost: no new entry from its low either', () => {
+    const { all, b } = hug();
+    // A band of 0.01 %: the EMA 0.02 % past VWAP at b ends the low there.
+    expect(longs(run(all, { hugPct: 0.01 })).map((x) => x.bar)).toEqual([b]);
+    // The first trade at its take profit (the next candle's high there, the EMA still within the band), then the EMA back
+    // under VWAP within the band and a touch: one entry a low.
+    const cs = vee();
+    const b2 = (longs(run(cs))[0] as VwapIndSignal).bar;
+    let won = nextAt(cs.slice(0, b2), 0.02);
+    const s = longs(run(won))[0] as VwapIndSignal;
+    won = nextAt(won, 0.03, { high: s.tp + 0.01 });
+    expect(longs(run(won))[0]).toMatchObject({ outcome: 'tp', closedBar: b2 + 1 });
+    for (const g of [-0.02, -0.03, -0.03, -0.03, -0.005, 0.2]) won = nextAt(won, g);
+    expect(longs(run(won)).map((x) => x.bar)).toEqual([b2]);
   });
 });
 
@@ -226,30 +334,14 @@ describe('[DE] VWAP (FD-VWAPEMA): the exits', () => {
     expect(longs(run(after(cs, [[p, s.tp + 0.01, s.sl - 0.01, p]])))[0]).toMatchObject({ outcome: 'sl' });
   });
 
-  it('on the entry’s own candle: its high at the take profit, its close at the stop loss (its low may be before the entry)', () => {
+  it('FD-VWAPHUG: the entry is its candle’s close: nothing on that candle ends the signal (its low under the stop loss was before the entry)', () => {
     const { cs, s } = base();
     const b = s.bar;
-    const k = s.level as number;
-    // Opened under the level and rising through it: the entry is the level.
-    const under = { ...cs[b]!, o: k - 0.1 };
-    const u = longs(run([...cs.slice(0, b), under]))[0] as VwapIndSignal;
-    expect(u).toMatchObject({ bar: b, entry: k, level: k });
-    const reach = [...cs.slice(0, b), { ...under, h: u.tp + 0.01 }];
-    expect(longs(run(reach))[0]).toMatchObject({ bar: b, outcome: 'tp', closedBar: b });
-    const lowFirst = [...cs.slice(0, b), { ...under, l: u.sl - 1 }];
-    expect(longs(run(lowFirst))[0]).toMatchObject({ bar: b, outcome: 'active' });
-    const closedUnder = [...cs.slice(0, b), { ...under, c: u.sl - 0.01, l: u.sl - 0.02 }];
-    expect(longs(run(closedUnder))[0]).toMatchObject({ bar: b, outcome: 'sl', closedBar: b });
-    // Opened past the level: the entry is the open, the whole candle after it: its low at the stop loss is the stop loss,
-    // closed back above or still forming.
-    const gapped = { ...cs[b]!, o: k + 0.4, h: Math.max(cs[b]!.h, k + 0.5) };
-    const g = longs(run([...cs.slice(0, b), gapped]))[0] as VwapIndSignal;
-    const dipped = [...cs.slice(0, b), { ...gapped, l: g.sl - 0.01, c: k + 0.45 }];
-    expect(longs(run(dipped))[0]).toMatchObject({ bar: b, entry: k + 0.4, outcome: 'sl', closedBar: b, exit: g.sl });
-    expect(longs(run(dipped, {}, dipped[b]!.t + 30_000))[0]).toMatchObject({ outcome: 'sl' });
-    // The mirror.
-    expect(run(negate(dipped)).signals.find((x) => x.side === 'short')).toMatchObject({ outcome: 'sl', closedBar: b });
-    expect(run(negate(lowFirst)).signals.find((x) => x.side === 'short')).toMatchObject({ outcome: 'active' });
+    const dipped = [...cs.slice(0, b), { ...cs[b]!, l: s.sl - 0.2 }];
+    const d = longs(run(dipped))[0] as VwapIndSignal;
+    expect(d).toMatchObject({ bar: b, entry: cs[b]!.c, extreme: s.extreme, outcome: 'active' });
+    expect(d.sl).toBeCloseTo(s.sl, 10);
+    expect(run(negate(dipped)).signals.find((x) => x.side === 'short')).toMatchObject({ bar: b, outcome: 'active' });
   });
 
   it('FIX-NOSTALL: no exit on time: sitting at the entry, or rising and giving some of it back, it stays active until SL / TP', () => {
@@ -271,14 +363,22 @@ describe('[DE] VWAP (FD-VWAPEMA): the exits', () => {
     expect(longs(run(after(cs, [...up, ...back])))[0]).toMatchObject({ outcome: 'active' });
     // A setting saved with the old exit is read without it.
     const saved = vwapIndParamsSchema.parse({ stallExit: true, stallMin: 5 });
-    expect('stallExit' in saved || 'stallMin' in saved).toBe(false);
-    expect(longs(run(after(cs, hover), saved))[0]).toMatchObject({ outcome: 'active' });
+    // The installed iOS builds' engine reads `stallExit`: always false for them.
+    expect(saved.stallExit).toBe(false);
+    expect(saved).not.toHaveProperty('stallMin');
+    expect(longs(run(after(cs, hover), { ...saved, ...NO_SLOPE }))[0]).toMatchObject({ outcome: 'active' });
   });
 
   it('„Exit On Close Back Below VWAP”: off by default; on, a close under VWAP ends it', () => {
-    const { cs, s } = base();
+    // A low 2 deeper (a wick): a larger unit, the stop loss under VWAP.
+    const v = vee();
+    const lb = v.map((c) => c.l).lastIndexOf(Math.min(...v.map((c) => c.l)));
+    v[lb] = { ...v[lb]!, l: v[lb]!.l - 2 };
+    const s = longs(run(v))[0] as VwapIndSignal;
+    const cs = v.slice(0, s.bar + 1);
     const p = s.entry;
-    // A close between the stop loss and VWAP (the stop loss is just under it here), with too little volume to move it.
+    expect(s.sl).toBeLessThan(run(cs).vwap.at(-1) as number);
+    // A close between the stop loss and VWAP, with too little volume to move it.
     const c = (s.sl + (run(cs).vwap.at(-1) as number)) / 2;
     const dip = [...cs, { t: cs.at(-1)!.t + MIN, o: p, h: p, l: c, c, v: 1 }];
     const r0 = run(dip, {});
@@ -322,38 +422,102 @@ describe('[DE] VWAP (FD-VWAPEMA): the exits', () => {
   });
 });
 
-describe('[DE] VWAP (FD-VWAPEMA): the candle not yet closed and the bots', () => {
-  it('its price at the level is an entry (made: not „forming”); its touches end a signal, its close does not', () => {
+describe('[DE] VWAP (FD-VWAPONE): one trade at a time; the EMA back at VWAP ends it', () => {
+  /** The V with its low `k` deeper (a wick): a larger unit, the stop loss under VWAP; its LONG and the candles to it. */
+  const deep = (k = 4) => {
+    const v = vee();
+    const lb = v.map((c) => c.l).lastIndexOf(Math.min(...v.map((c) => c.l)));
+    v[lb] = { ...v[lb]!, l: v[lb]!.l - k };
+    const s = longs(run(v))[0] as VwapIndSignal;
+    return { cs: v.slice(0, s.bar + 1), s };
+  };
+
+  it('emaBackAt: from more than the touch past VWAP its way to at most it, or more than it across; inside the touch: not; a SHORT the mirror', () => {
+    const cs = [0, 1, 2, 3, 4].map((i) => ({ t: i * MIN, o: 100, h: 100, l: 100, c: 100, v: 1 }));
+    const vw = [100, 100, 100, 100, 100];
+    // EMA − VWAP: 0.02 %, 0.005 %, −0.005 %, −0.02 %, then NaN.
+    const ema = [100.02, 100.005, 99.995, 99.98, NaN];
+    const at = (e: number[], w: number[], c: Candle[], dir: number) => [0, 1, 2, 3, 4].map((i) => emaBackAt(e, w, c, i, dir, 0.01));
+    expect(at(ema, vw, cs, 1)).toEqual([false, true, false, true, false]);
+    // A SHORT's on the prices negated: the same.
+    const neg = (xs: number[]) => xs.map((x) => -x);
+    expect(at(neg(ema), neg(vw), negate(cs), -1)).toEqual([false, true, false, true, false]);
+    // A SHORT on the same prices: EMA from under VWAP up to it (0.02 % under → 0.005 % under: not yet; past: across).
+    expect(at([99.98, 99.995, 100.005, 100.02, NaN], vw, cs, -1)).toEqual([false, true, false, true, false]);
+  });
+
+  it('the LONG ends at the close the EMA comes back to VWAP (its exit that close), and the SHORT that starts there is the only open trade', () => {
+    const { cs, s } = deep();
+    const r0 = run(cs);
+    expect(gapOf(r0, cs, s.bar)).toBeGreaterThan(0.01);
+    const back = nextAt(cs, 0.005);
+    const b = back.length - 1;
+    expect(back[b]!.l).toBeGreaterThan(s.sl);
+    const r = run(back);
+    expect(longs(r)[0]).toMatchObject({ outcome: 'vwap', closedBar: b, exit: back[b]!.c });
+    expect(r.signals.find((x) => x.side === 'short')).toMatchObject({ bar: b, entry: back[b]!.c, outcome: 'active' });
+    expect(r.markers.filter((m) => m.bar === b)).toEqual([
+      { bar: b, side: 'long', kind: 'exit', state: 'Exit' },
+      { bar: b, side: 'short', kind: 'signal', state: '' },
+    ]);
+    // Across VWAP at once: the same end.
+    const across = nextAt(cs, -0.03);
+    expect(longs(run(across))[0]).toMatchObject({ outcome: 'vwap', closedBar: across.length - 1, exit: across.at(-1)!.c });
+    // The EMA still rising away: active.
+    expect(longs(run(nextAt(nextAt(cs, 0.2), 0.3)))[0]).toMatchObject({ outcome: 'active' });
+    // The SHORT the mirror.
+    const nr = run(negate(back));
+    expect(nr.signals.map((x) => [x.side, x.bar, x.outcome, x.closedBar ?? null])).toEqual(r.signals.map((x) => [x.side === 'long' ? 'short' : 'long', x.bar, x.outcome, x.closedBar ?? null]));
+  });
+
+  it('the EMA inside the touch after the entry is no exit; past it the other way, the exit; „Exit When EMA Touches VWAP” off: none', () => {
+    // A low 8 deeper: the stop loss under the dip that takes the EMA across.
+    const { cs, s } = deep(8);
+    // A touch of 0.2 %: the entry's EMA (0.12 % over VWAP) is inside it.
+    const p = { touchPct: 0.2 };
+    expect(longs(run(cs, p))[0]).toMatchObject({ bar: s.bar, outcome: 'active' });
+    const hover = nextAt(nextAt(cs, 0.05), -0.05);
+    expect(longs(run(hover, p))[0]).toMatchObject({ outcome: 'active' });
+    const out = nextAt(hover, -0.25);
+    expect(out.at(-1)!.l).toBeGreaterThan(s.sl);
+    expect(longs(run(out, p))[0]).toMatchObject({ outcome: 'vwap', closedBar: out.length - 1, exit: out.at(-1)!.c });
+    expect(longs(run(out, { ...p, emaExit: false }))[0]).toMatchObject({ outcome: 'active' });
+  });
+
+  it('with the exit off, a signal the other way still ends the open trade at its entry (the trend turned); without SHORTs shown, it stays', () => {
+    const { cs } = deep();
+    const back = nextAt(cs, 0.005);
+    const b = back.length - 1;
+    const r = run(back, { emaExit: false });
+    const short = r.signals.find((x) => x.side === 'short') as VwapIndSignal;
+    expect(short).toMatchObject({ bar: b, outcome: 'active' });
+    expect(longs(r)[0]).toMatchObject({ outcome: 'vwap', closedBar: b, exit: short.entry });
+    expect(longs(run(back, { emaExit: false, showShort: false }))[0]).toMatchObject({ outcome: 'active' });
+    // Forming on the candle not closed: the open trade stays.
+    const live = run(back, {}, back[b]!.t + 20_000);
+    expect(live.forming).toMatchObject({ side: 'short', bar: b, provisional: true });
+    expect(longs(live)[0]).toMatchObject({ outcome: 'active' });
+  });
+});
+
+describe('[DE] VWAP (FD-VWAPEMA): the candle not yet closed', () => {
+  it('FD-VWAPHUG: a touch at its close so far is a signal forming (it may still go: the bots enter at the closes); back: none; its touches end a signal', () => {
     const cs = vee();
     const s = longs(run(cs))[0] as VwapIndSignal;
     const live = cs.slice(0, s.bar + 1);
     const r = run(live, {}, live.at(-1)!.t + 20_000);
     expect(r.closed).toBe(s.bar - 1);
-    expect(longs(r)[0]).toMatchObject({ bar: s.bar, provisional: false, outcome: 'active' });
-    expect(r.forming).toBeNull();
-    expect(r.markers.at(-1)).toEqual({ bar: s.bar, side: 'long', kind: 'signal', state: '' });
-    // The next candle forming: its low under the stop loss ends it; a close under it so far alone does not.
+    expect(longs(r)).toEqual([]);
+    expect(r.forming).toMatchObject({ side: 'long', bar: s.bar, entry: live.at(-1)!.c, provisional: true });
+    expect(r.markers.at(-1)).toEqual({ bar: s.bar, side: 'long', kind: 'signal', state: 'Forming' });
+    expect(run(live).forming).toBeNull();
+    // The same candle far up for a moment, back at the close before so far: none forming.
+    const back = [...cs.slice(0, s.bar), { ...cs[s.bar]!, h: cs[s.bar]!.h + 1, c: cs[s.bar - 1]!.c }];
+    expect(run(back, {}, back.at(-1)!.t + 20_000).forming).toBeNull();
+    // The next candle forming: its low under the stop loss ends the signal.
     const p = s.entry;
     const touch = [...live, { t: live.at(-1)!.t + MIN, o: p, h: p, l: s.sl - 0.01, c: p, v: 10 }];
     expect(longs(run(touch, {}, touch.at(-1)!.t + 5_000))[0]).toMatchObject({ outcome: 'sl' });
-    // The entry's candle forming, opened under the level: its close under the stop loss so far does not end it.
-    const under = { ...cs[s.bar]!, o: (s.level as number) - 0.1 };
-    const u = longs(run([...cs.slice(0, s.bar), under]))[0] as VwapIndSignal;
-    const entryCandleClose = [...cs.slice(0, s.bar), { ...under, c: u.sl - 0.01, l: u.sl - 0.02 }];
-    expect(longs(run(entryCandleClose, {}, cs[s.bar]!.t + 5_000))[0]).toMatchObject({ outcome: 'active' });
-  });
-
-  it('armed: the level of the candle after the last closed one, for the bots; none once taken or the side off', () => {
-    const cs = vee();
-    const s = longs(run(cs))[0] as VwapIndSignal;
-    const r = run(cs.slice(0, s.bar));
-    expect(r.armed).toHaveLength(1);
-    expect(r.armed[0]).toMatchObject({ side: 'long', time: cs[s.bar]!.t, extreme: s.extreme, extremeTime: cs[s.extremeBar]!.t });
-    expect(r.armed[0]!.level).toBeCloseTo(s.level as number, 10);
-    // With the candle forming: the same.
-    expect(run(cs.slice(0, s.bar + 1), {}, cs[s.bar]!.t + 1_000).armed.map((a) => a.level)).toEqual(r.armed.map((a) => a.level));
-    expect(run(cs.slice(0, s.bar + 1)).armed.filter((a) => a.side === 'long')).toEqual([]);
-    expect(run(cs.slice(0, s.bar), { showLong: false }).armed).toEqual([]);
   });
 
   it('the latest signal of each side is the one whose levels are shown; both sides may be off', () => {
@@ -370,10 +534,25 @@ describe('[DE] VWAP (FD-VWAPEMA): the candle not yet closed and the bots', () =>
     expect(p).not.toHaveProperty('morningWindow');
     expect(p).not.toHaveProperty('middayWindow');
     expect(p.bandMult).toBe(2);
-    expect(DEFAULT_VWAP_IND_PARAMS).toMatchObject({ emaLength: 9, flatFilter: true, flatBars: 3, flatPct: 0.01, vwapSlopeFilter: true, vwapSlopeBars: 3, vwapSlopePct: 0.01, stallExit: true, stallMin: 10, vwapExit: false, showEma: true, showZones: true, showZoneText: false, showMove: false });
+    expect(DEFAULT_VWAP_IND_PARAMS).toMatchObject({ emaLength: 9, flatFilter: true, flatBars: 3, flatPct: 0.01, vwapSlopeFilter: true, vwapSlopeBars: 3, vwapSlopePct: 0.01, feeFilter: true, feePct: 0.3, hugPct: 0.05, touchPct: 0.01, emaExit: true, vwapExit: false, showEma: true, showZones: true, showZoneText: false, showMove: false });
     expect(vwapIndParamsSchema.safeParse({ vwapSlopeBars: 0 }).success).toBe(false);
     expect(vwapIndParamsSchema.safeParse({ emaLength: 1 }).success).toBe(false);
-    expect(vwapIndParamsSchema.safeParse({ stallMin: 0 }).success).toBe(false);
+    // FD-LOCALLOW: a setting saved before the fees gets them on; the fees from 0 to 5 %.
+    expect(vwapIndParamsSchema.parse({ flatFilter: false })).toMatchObject({ feeFilter: true, feePct: 0.3 });
+    expect(vwapIndParamsSchema.safeParse({ feePct: 0 }).success).toBe(true);
+    expect(vwapIndParamsSchema.safeParse({ feePct: -0.1 }).success).toBe(false);
+    expect(vwapIndParamsSchema.safeParse({ feePct: 5.1 }).success).toBe(false);
+    // FD-VWAPHUG: a setting saved before gets the bands; from 0 to 5 %.
+    expect(vwapIndParamsSchema.parse({ flatFilter: false })).toMatchObject({ hugPct: 0.05, touchPct: 0.01 });
+    for (const key of ['hugPct', 'touchPct'] as const) {
+      expect(vwapIndParamsSchema.safeParse({ [key]: 0 }).success).toBe(true);
+      expect(vwapIndParamsSchema.safeParse({ [key]: -0.01 }).success).toBe(false);
+      expect(vwapIndParamsSchema.safeParse({ [key]: 5.1 }).success).toBe(false);
+    }
+    // FIX-NOSTALL: the old „Exit Without Progress” keys are read without them.
+    expect(vwapIndParamsSchema.safeParse({ stallExit: true, stallMin: 0 }).success).toBe(true);
+    expect(DEFAULT_VWAP_IND_PARAMS.stallExit).toBe(false);
+    expect(vwapIndParamsSchema.parse({ stallExit: true }).stallExit).toBe(false);
     expect(vwapIndParamsSchema.safeParse({ showLong: false, showShort: false }).success).toBe(true);
   });
 });

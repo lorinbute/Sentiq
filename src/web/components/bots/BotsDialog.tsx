@@ -115,7 +115,7 @@ export function BotsDialog({ seed, onClose, start, onDone }: { seed: BotSeed; on
           <Choice
             icon={Activity}
             title="VWAP + sentimentul Sentiq"
-            text="Intră după minimul zilei, la traversarea EMA 9 prin VWAP în sus (short: de la maximul zilei, în jos), fără să aștepte închiderea lumânării; doar când scorul pieței (cu panta VWAP) e de partea lui, opțional cu AI-ul tău. Ieșirea: TP la o unitate de la minim la traversare, SL la o treime (1:3), sfârșitul sesiunii."
+            text="Intră după un minim local, la închiderea lumânării pe care EMA 9 atinge VWAP venind de sub el (short: de la un maxim local, de deasupra), cu ținta peste comisioane; doar când scorul pieței (cu panta VWAP) e de partea lui, opțional cu AI-ul tău. Ieșirea: TP la o unitate de la minim la intrare, SL la o treime (1:3), sfârșitul sesiunii."
             onClick={() => setView({ kind: 'form', form: initialForm(seed, 'vwap') })}
           />
         </div>

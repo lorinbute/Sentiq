@@ -20347,19 +20347,19 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 <li>„works the same in reverse for shorts” → SHORT-ul e oglinda exactă (§2).</li>
 <li>„If … that 9 EMA goes completely flat, I don't take it” → filtrul EMA plată (§3.2).</li>
 <li>„This setup lives in two windows: the morning, roughly 10 a.m. to 10:45, and midday, 10:46 to 1:30” → ferestrele (§3.1).</li>
-<li>„if price just sits there … hangs around that cross for like 10 to 15 minutes instead of going … I'm out” → ieșirea „fără avans” (§4).</li>
+<li>„if price just sits there … hangs around that cross for like 10 to 15 minutes instead of going … I'm out” → ieșirea „fără avans” (§4). <strong>Scoasă pe 5 dec. 2026 de <a href="#fix-nostall">FIX-NOSTALL</a>.</strong></li>
 <li>„Once price crosses back above VWAP, I want it to hold above” → ieșirea opțională la închiderea înapoi sub VWAP, oprită implicit (§4).</li>
 <li>Ce rămâne la ochiul traderului, fără regulă: „speed off the low” (cât de mult să ai încredere) și alegerea acțiunilor („strong stocks pulling back to … the 5 and 10 SMA on the daily”).</li>
 </ul>
 
 <h3>§1 LONG</h3>
-<p><strong>§1.1 Minimul zilei.</strong> Cel mai mic minim al lumânărilor din sesiunea normală de azi, de la deschidere până la lumânarea de dinaintea traversării. La acțiuni, de la 09:30 New York (pre-market-ul nu intră); la crypto, de la 00:00 UTC. Lumânarea traversării nu intră: când traversarea începe, minimul e deja cunoscut. Între două minime egale contează ultimul (o retestare e o întoarcere nouă).</p>
+<p><strong>§1.1 Minimul zilei.</strong> Cel mai mic minim al lumânărilor din sesiunea normală de azi, de la deschidere până la lumânarea de dinaintea traversării. La acțiuni, de la 09:30 New York (pre-market-ul nu intră); la crypto, de la 00:00 UTC. Lumânarea traversării nu intră: când traversarea începe, minimul e deja cunoscut. Între două minime egale contează ultimul (o retestare e o întoarcere nouă). <strong>Înlocuit pe 5 dec. 2026 de <a href="#fd-locallow">FD-LOCALLOW</a> (minimul local).</strong></p>
 <p><strong>§1.2 Întoarcerea și revenirea spre VWAP.</strong> Minimul zilei e sub VWAP-ul lumânării lui. Traversarea e prima traversare în sus a EMA 9 peste VWAP după lumânarea minimului.</p>
 <ul>
 <li>„Prima” se socotește pe închideri: dacă EMA 9 a închis deja peste VWAP după minim, setup-ul s-a consumat. Următorul LONG cere un minim nou al zilei.</li>
-<li>Un semnal LONG consumă setup-ul. Următorul LONG cere un minim nou, chiar dacă EMA 9 nu a închis peste VWAP (o atingere în lumânare care nu a ținut).</li>
+<li>Un semnal LONG consumă setup-ul. Următorul LONG cere un minim nou, chiar dacă EMA 9 nu a închis peste VWAP (o atingere în lumânare care nu a ținut). <strong>Înlocuit pe 5 dec. 2026 de <a href="#fd-locallow">FD-LOCALLOW</a> (minimul local).</strong></li>
 </ul>
-<p><strong>§1.3 Traversarea și intrarea.</strong></p>
+<p><strong>§1.3 Traversarea și intrarea.</strong> <strong>Intrarea înlocuită pe 5 dec. 2026 de <a href="#fd-vwaphug">FD-VWAPHUG</a>: semnalul e la închiderea lumânării pe care EMA atinge VWAP; nivelul K nu mai e folosit.</strong></p>
 <ul>
 <li>EMA 9: media exponențială a închiderilor, lungimea 9 (α = 2 / 10), ca <code>ta.ema</code> din TradingView. Pornește de la prima lumânare încărcată și trece prin pre-market și after-hours, ca pe graficul cu orele extinse.</li>
 <li>VWAP-ul e cel de acum al indicatorului: acțiunile de la 04:00 New York, crypto de la 00:00 UTC, pe hlc3 (FD-VWAPPRE).</li>
@@ -20391,7 +20391,7 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 <li>sfârșitul sesiunii: EXIT pe ultima lumânare a sesiunii, ca acum (strategia e intraday, iar VWAP-ul pornește din nou);</li>
 <li>stop loss-ul atins în lumânare: STOP LOSS. O lumânare care a atins și SL-ul și TP-ul numără SL-ul;</li>
 <li>take profit-ul atins: TAKE PROFIT;</li>
-<li>„Exit Without Progress” (pornită implicit, N = 15 minute): la prima închidere de după 15 minute de la intrare, dacă prețul nu e cu cel puțin un risc (o treime de unitate) peste intrare, EXIT. Verificarea se face o singură dată; o tranzacție care a avansat atunci merge mai departe spre SL sau TP;</li>
+<li>„Exit Without Progress” (pornită implicit, N = 15 minute): la prima închidere de după 15 minute de la intrare, dacă prețul nu e cu cel puțin un risc (o treime de unitate) peste intrare, EXIT. Verificarea se face o singură dată; o tranzacție care a avansat atunci merge mai departe spre SL sau TP; <strong>Scoasă pe 5 dec. 2026 de <a href="#fix-nostall">FIX-NOSTALL</a>.</strong></li>
 <li>„Exit On Close Back Below VWAP” (oprită implicit): o închidere înapoi sub VWAP (SHORT: peste), EXIT.</li>
 </ol>
 <p>Pe lumânarea intrării, după intrare: TP-ul dacă maximul l-a atins (prețul a urcat prin K până la maxim); SL-ul doar dacă lumânarea a închis la sau sub el (minimul poate fi dinaintea intrării). Dacă lumânarea s-a deschis deja peste K, intrarea e la deschidere și toată lumânarea e după ea: atunci și minimul care atinge SL-ul încheie tranzacția. La o intrare la închidere, lumânarea ei nu mai are ieșiri.</p>
@@ -20409,7 +20409,7 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 <h3>§6 Setările [DE] VWAP</h3>
 <ul>
 <li>Signals: Long Signals, Short Signals, culorile și mărimile stărilor (ca acum).</li>
-<li><strong>Strategy</strong>, grup nou: EMA Length (9), Morning Window, Midday Window, No Entry After Flat EMA, Flat EMA Bars (3), Flat EMA Max Move % (0,01), Exit Without Progress, Minutes Without Progress (15), Exit On Close Back Below VWAP.</li>
+<li><strong>Strategy</strong>, grup nou: EMA Length (9), Morning Window, Midday Window, No Entry After Flat EMA, Flat EMA Bars (3), Flat EMA Max Move % (0,01), Exit Without Progress, Minutes Without Progress (15), Exit On Close Back Below VWAP. <strong>Scoasă pe 5 dec. 2026 de <a href="#fix-nostall">FIX-NOSTALL</a>.</strong></li>
 <li>VWAP Settings: Bands Multiplier și liniile (ca acum, doar desen), plus <strong>EMA 9</strong> (culoare, grosime, stil, bifă).</li>
 <li>Take Profit / Stop Loss: Show TP/SL Levels, Show TP / SL / Exit Labels, Show TP/SL Table, Hide Levels and Labels After Exit, Levels Right Extension, culorile liniilor (ca acum), plus <strong>Show Risk/Reward Zones</strong>, Reward Zone (culoare), Risk Zone (culoare), Show Zone Text, Zone Text Size, <strong>Measured Move</strong> (bifă, culoare, grosime, stil).</li>
 <li>Scoase, pentru că țin de strategia veche: Only In The Day's Direction, Levels (VWAP Bands / Percent), Stop Loss %, Take Profit %, Exit After Band. Setările salvate cu ele se citesc fără ele.</li>
@@ -20419,18 +20419,18 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 <h3>§7 Azi (semnalele VWAP)</h3>
 <ul>
 <li>Semnalele din Azi vin din aceleași reguli și aceleași setări ale indicatorului (ca acum). Lumânările sunt cele închise, deci o intrare în timpul lumânării apare în Azi la închiderea ei.</li>
-<li>Stările noi ale unui semnal: „stop loss atins”, „ieșit: fără avans”, „ieșit la VWAP”, pe lângă „activ”, „TP atins” și „închis la sfârșitul sesiunii”. „ieșit după bandă” dispare.</li>
+<li>Stările noi ale unui semnal: „stop loss atins”, „ieșit: fără avans”, „ieșit la VWAP”, pe lângă „activ”, „TP atins” și „închis la sfârșitul sesiunii”. „ieșit după bandă” dispare. <strong>Scoasă pe 5 dec. 2026 de <a href="#fix-nostall">FIX-NOSTALL</a>.</strong></li>
 <li>Cardul își păstrează forma (săgeata, σ, rândurile cu benzile): nu am cerere pentru el. E o întrebare (§9).</li>
 </ul>
 
 <h3>§8 Botul VWAP</h3>
 <ul>
 <li>Intră pe semnalele indicatorului, cu regulile și setările lui (EMA, ferestrele, EMA plată, ieșirile), ca Azi și graficul. Setările botului rămân: direcția, suma, levierul, scorul pieței, știrile, AI-ul, pauza după pierdere, tranzacțiile deschise odată, „Ieși la prețul de intrare”.</li>
-<li><strong>Intrarea la traversare:</strong> botul se uită la preț la fiecare 5 secunde. Când prețul ajunge la nivelul K al lumânării în curs, intră atunci, fără să aștepte închiderea. Nivelurile vin din intrarea semnalului, ca pe grafic: K, sau deschiderea lumânării când aceasta s-a deschis deja peste K (cazul obișnuit când prețul trece de VWAP înaintea EMA). Dacă botul nu a citit încă lumânarea în curs, folosește închiderea de dinainte, unde se deschide lumânarea (cel mult un tick diferență). O traversare la închidere (VWAP-ul a coborât în lumânare), sau una pe care botul nu a văzut-o la timp, intră la închidere, cu toleranța de acum: prețul e cel mult cu 10% din drumul spre TP mai rău decât intrarea semnalului. Același prag și la traversare: dacă la privirea botului prețul a trecut deja de K cu mai mult de atât (o mișcare foarte rapidă), botul nu intră, iar jurnalul spune de ce, o dată.</li>
+<li><strong>Intrarea la traversare</strong> (<strong>înlocuită pe 5 dec. 2026 de <a href="#fd-vwaphug">FD-VWAPHUG</a>: botul intră la închiderea lumânării semnalului</strong>): botul se uită la preț la fiecare 5 secunde. Când prețul ajunge la nivelul K al lumânării în curs, intră atunci, fără să aștepte închiderea. Nivelurile vin din intrarea semnalului, ca pe grafic: K, sau deschiderea lumânării când aceasta s-a deschis deja peste K (cazul obișnuit când prețul trece de VWAP înaintea EMA). Dacă botul nu a citit încă lumânarea în curs, folosește închiderea de dinainte, unde se deschide lumânarea (cel mult un tick diferență). O traversare la închidere (VWAP-ul a coborât în lumânare), sau una pe care botul nu a văzut-o la timp, intră la închidere, cu toleranța de acum: prețul e cel mult cu 10% din drumul spre TP mai rău decât intrarea semnalului. Același prag și la traversare: dacă la privirea botului prețul a trecut deja de K cu mai mult de atât (o mișcare foarte rapidă), botul nu intră, iar jurnalul spune de ce, o dată.</li>
 <li><strong>Nivelurile</strong> (alegerea botului): „Mișcarea măsurată” (implicit, a strategiei), cu SL-ul și TP-ul semnalului trimise amândouă la broker (sunt fixe); sau „Risc / câștig”, procentele tale de la intrare (ca acum).</li>
-<li><strong>Ieșirile:</strong> SL, TP, „fără avans” și „închiderea înapoi sub VWAP” (cum sunt bifate în indicator), sfârșitul sesiunii (cu un minut înainte, ca acum), „Ieși la prețul de intrare”.</li>
+<li><strong>Ieșirile:</strong> SL, TP, „fără avans” și „închiderea înapoi sub VWAP” (cum sunt bifate în indicator), sfârșitul sesiunii (cu un minut înainte, ca acum), „Ieși la prețul de intrare”. <strong>Scoasă pe 5 dec. 2026 de <a href="#fix-nostall">FIX-NOSTALL</a>.</strong></li>
 <li>Scoase: „Ieșire după bandă” și „Doar în direcția zilei” (strategia veche). Un bot VWAP salvat cu ele se citește fără ele, iar nivelurile „VWAP” devin „Mișcarea măsurată”.</li>
-<li>Jurnalul spune: intrarea la traversare (nivelul K, minimul zilei, unitatea, R:R 1:3), un setup refuzat (EMA plată, în afara ferestrelor) și motivul nou de ieșire „fără avans”.</li>
+<li>Jurnalul spune: intrarea la traversare (nivelul K, minimul zilei, unitatea, R:R 1:3), un setup refuzat (EMA plată, în afara ferestrelor) și motivul nou de ieșire „fără avans”. <strong>Scoasă pe 5 dec. 2026 de <a href="#fix-nostall">FIX-NOSTALL</a>.</strong></li>
 <li>AI-ul (confirmarea) primește regula nouă și nivelurile ei, nu benzile.</li>
 <li>Scorul pieței rămâne cu panta VWAP (nu ține de regula de intrare).</li>
 </ul>
@@ -20492,7 +20492,7 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 </ul>
 
 <h3>§4 „Fără avans” la 10 minute</h3>
-<p>„Minutes Without Progress” are acum implicit 10, nu 15. Regula rămâne aceeași: la prima închidere de după 10 minute de la intrare, dacă prețul nu a mers cu cel puțin un risc în direcția tranzacției, EXIT. Nu există setări salvate cu 15, pentru că FD-VWAPEMA nu e publicat.</p>
+<p>„Minutes Without Progress” are acum implicit 10, nu 15. Regula rămâne aceeași: la prima închidere de după 10 minute de la intrare, dacă prețul nu a mers cu cel puțin un risc în direcția tranzacției, EXIT. Nu există setări salvate cu 15, pentru că FD-VWAPEMA nu e publicat. <strong>Scoasă pe 5 dec. 2026 de <a href="#fix-nostall">FIX-NOSTALL</a>.</strong></p>
 
 <h3>§5 Ieșirea la VWAP rămâne oprită</h3>
 <p>Răspunsul 4: e normal să fie câteva lumânări sub VWAP. Ieșirea e la stop loss, care poate fi mai jos. Nimic de schimbat.</p>
@@ -20800,5 +20800,143 @@ O verificare încă în curs nu-l blochează: serverul verifică din nou fiecare
 <li><strong>Cauza:</strong> fereastra își punea focusul pe primul ei buton de fiecare dată când pagina din spate se redesena. Funcția de închidere primită era nouă la fiecare redesenare și repornea logica de focus. În Safari, panoul de setări se redesenează chiar după clicul în câmp.</li>
 <li><strong>Corectat:</strong> fereastra își așază focusul o singură dată, când se deschide. Corectura e în componenta comună a ferestrelor (<code>Modal</code>), deci acoperă toate ferestrele site-ului care primesc o funcție de închidere nouă la fiecare redesenare, nu doar „Salvează șablonul” (de exemplu, numele unui profil de aranjare).</li>
 <li><strong>Neschimbat:</strong> restul comportamentului ferestrelor: Tab rămâne în fereastră, Esc închide, iar la închidere focusul revine de unde a venit. Aplicația iOS folosește alertele ei native și nu era afectată.</li>
+</ul>
+<h2 id="fix-nostall">FIX-NOSTALL — [DE] VWAP nu mai iese „fără avans” (5 dec 2026)</h2>
+<p>Raportat (5 dec. 2026, cu o captură: ANT, 1m, LONG la ~17:37, zonele oprite la ~17:47): „Explicăm de ce nu continuă marcarea aia de take profit și stop loss în continuare spre dreapta, pentru că nicio condiție nu s-a îndeplinit … Sunt două lumânări roșii destul de mici, asta nu poate să provoace o ieșire din trade.” Apoi: „Nu înțeleg de unde extrași tu regula asta, că eu m-am uitat pe video-ul ăla de mai multe ori și nicăieri nu spune treaba asta.” și „Repară treaba asta și fă deploy imediat.”</p>
+<ul>
+<li><strong>Ce a închis tranzacția:</strong> ieșirea „Exit Without Progress” (FD-VWAPEMA §4), pornită implicit. La prima închidere de după 10 minute de la intrare, prețul era cu mai puțin de un risc (o treime de unitate) peste intrare, după două lumânări roșii. Prețul urcase mai mult de atât înainte.</li>
+<li><strong>De unde venea:</strong> din fraza video-ului „if price just sits there pausing right at the entry, hangs around that cross for like 10 to 15 minutes instead of going, that hesitation tells me there's a lack of commitment”. Fraza e în partea despre cât de mult te încrezi într-un setup („how much to trust it”), nu o ieșire. Pragul „un risc” și ora fixă a verificării erau ale mele, nu ale video-ului. Am încălcat regula: nicio regulă care nu e în video.</li>
+<li><strong>Acum:</strong> ieșirea „fără avans” nu mai există, nicăieri: pe grafic (zonele, eticheta EXIT), în Azi, la boții VWAP (și la pozițiile deschise care o aveau de verificat), în jurnal, în textul trimis AI-ului și în setări. „Exit Without Progress” și „Minutes Without Progress” dispar din setările [DE] VWAP; o setare salvată cu ele se citește fără ele.</li>
+<li><strong>Ieșirile rămase:</strong> stop loss, take profit, sfârșitul sesiunii și, doar dacă e bifată, „Exit On Close Back Across VWAP” (oprită implicit).</li>
+<li><strong>Neschimbat:</strong> intrarea, nivelurile (1:3), filtrele. Tranzacțiile boților închise deja „fără avans” își păstrează motivul în istoric.</li>
+<li>Aplicația iOS calculează graficul cu nucleul ei (<code>ChartCore.js</code>, din pachetul aplicației).</li>
+<li><strong>Pasul 2 (același deploy cerut, după captura de pe iPhone: „E exact la fel”; utilizatorul era plecat de acasă, fără cum să instaleze un build nou):</strong> aplicația deja instalată primește corectura de pe server. Nucleul ei vechi încă are „Exit Without Progress”, pornită dacă setările nu spun altfel. Serverul trimite acum în setările și șabloanele [DE] VWAP „Exit Without Progress” mereu oprită, orice s-ar salva, așa că aplicația instalată desenează ca site-ul. După deploy trebuie doar închisă și redeschisă, ca să citească setările din nou. Bifa „Exit Without Progress” încă apare în formularul aplicației instalate până la build-ul nou; dacă e bifată, serverul o salvează tot oprită.</li>
+</ul>
+
+<h2 id="fd-locallow">FD-LOCALLOW — [DE] VWAP pornește de la minimul local și intră doar dacă ținta acoperă comisioanele (5 dec 2026)</h2>
+<p>Cerut (5 dec. 2026, după o captură SPCX 1m cu intrarea dorită la ~14:05–14:22): „Vreau reglaj pe indicator cât de mult să respecte regula aia … Sunt situații în care Ema intră în vwap si eu as fi intrat in trade dar indicatorul nu o face.” Apoi: „cum noi de mâine trecem la un trading de 23 de ore, nu mai există un minim al zilei stabilit la începutul sesiunii. Deci regula asta cu minimul zilei dispare complet” și „minime și maxime sau oportunități de trading găsim acum 23 de ore pe zi”. Apoi, la problema comisioanelor: „semnalul să-l dăm dacă minimul de unde plecăm ne permite o tranzacție pe profit … Deci dacă minimul este de așa natură încât să ne permită profit, intrăm. Dacă nu, nu intrăm.”</p>
+
+<h3>§0 Cercetarea</h3>
+<ul>
+<li><strong>De ce nu intra în captură:</strong> SPCX, 4 dec., ora României. Minimul zilei 134,30 la 11:28; prima traversare de după el, la 12:05, a fost sărită (EMA plată). Regula „o singură traversare pe minim” cerea apoi un minim nou al zilei, care n-a mai venit, așa că traversările de la 14:10 și 14:22 n-au mai contat.</li>
+<li><strong>Pe date reale</strong> (ANT, RKLB, CRWV, NVDA, TSLA, SPCX; 1–4 dec.; 1m; doar 11:00–03:00 ora României, CNBC nu are noaptea): cu minimul zilei, 47 de intrări (12 TP, 33 SL, 2 la sfârșitul sesiunii), ținta mediană 1,82%. Cu minimul local, 168 de intrări (41 TP, 120 SL, 7 la sfârșitul sesiunii), ținta mediană 0,78%; la 47 dintre ele (28%) toată ținta era sub comisionul eToro dus-întors (0,30%): pierdeau bani chiar la TP. De aici filtrul din §2.</li>
+<li>„Crosses Per Low”, propusă înainte, nu se mai face: fiecare traversare are acum minimul ei.</li>
+</ul>
+
+<h3>§1 Minimul local (LONG; SHORT: oglinda, maximul local)</h3>
+<ul>
+<li><strong>Minimul local</strong> e cel mai mic minim al lumânărilor de după traversarea precedentă a EMA în sus prin VWAP (pe închideri), până la lumânarea de dinaintea traversării. La începutul sesiunii (după pauza de la 20:00 New York, 03:00 ora României; la crypto 00:00 UTC), de la prima lumânare a sesiunii. Între două minime egale contează ultimul. Lumânarea traversării precedente nu intră.</li>
+<li>Restul regulii rămâne: minimul e sub VWAP-ul lumânării lui; intrarea e la traversarea EMA prin VWAP (nivelul K, sau închiderea; <strong>înlocuită de <a href="#fd-vwaphug">FD-VWAPHUG</a>: la închiderea lumânării pe care EMA atinge VWAP</strong>); unitatea = intrarea − minimul local; TP la o unitate, SL la o treime (1:3).</li>
+<li><strong>O intrare pe minim</strong> (<strong>completată de <a href="#fd-vwaphug">FD-VWAPHUG</a>: EMA lipită de VWAP păstrează minimul</strong>): când EMA închide peste VWAP, minimul s-a folosit; următorul LONG pornește de la minimul de după acea traversare. Un semnal la K fără închidere peste VWAP (prețul a atins K și a căzut) folosește și el minimul: următorul LONG cere un minim mai jos sau o traversare nouă.</li>
+<li>„No Entry After Flat EMA” anulează doar minimul local de acum: setup-ul revine la un minim mai jos sau după traversare, nu abia a doua zi.</li>
+<li>VWAP-ul rămâne al sesiunii și o ia de la capăt la pauză, ca acum (FD-VWAP235).</li>
+<li>SHORT: maximul local (cel mai mare maxim de după traversarea precedentă a EMA în jos), peste VWAP; unitatea = maximul − intrarea.</li>
+</ul>
+
+<h3>§2 Ținta trebuie să acopere comisioanele</h3>
+<ul>
+<li>Setări noi în grupul Strategy: <strong>„No Entry Below Fees”</strong> (pornită implicit) și <strong>„Round-Trip Fees %”</strong> (implicit 0,30: eToro ia 0,15% la deschidere și 0,15% la închidere, FD-ETOROFEES).</li>
+<li>Intră doar dacă ținta, ca procent din intrare (unitatea ÷ intrarea), e mai mare decât comisioanele. Altfel nu e semnal: botul scrie în jurnal „ținta (X%) nu acoperă comisioanele (0,30%): fără intrare”.</li>
+<li>O traversare sărită așa nu folosește minimul: dacă prețul face un minim mai jos și ajunge apoi la K, ținta e mai mare și poate intra.</li>
+<li>Pragul e același pe grafic, în Azi și la boți, orice platformă. La altă platformă (alt comision), utilizatorul îl schimbă.</li>
+</ul>
+
+<h3>§3 Unde se vede</h3>
+<ul>
+<li>Graficul (site; aplicația iOS după un build nou), cardurile din Azi, boții VWAP (intrarea, jurnalul, textul trimis AI-ului), textele din formulare („după minimul zilei” devine „după minimul local”).</li>
+<li>Aplicația iPhone / iPad: nucleul graficului (<code>ChartCore.js</code>) vine din pachetul aplicației, deci până la build-ul nou graficul din aplicație rămâne cu minimul zilei și fără filtrul de comisioane. Nu există o cale prin setările de pe server: nucleul vechi are minimul zilei scris în el.</li>
+<li>Pozițiile deschise ale boților își păstrează nivelurile; tranzacțiile din istoric rămân cum au fost.</li>
+</ul>
+
+<h2 id="fd-vwaphug">FD-VWAPHUG — [DE] VWAP: semnalul la atingerea EMA și EMA lipită de VWAP (5 dec 2026)</h2>
+<p>Cerut (5 dec. 2026, SPCX 1m, ziua de 4 dec.): „a scăzut într-adevăr până la stop loss și uite ce face în continuare. La 10 lumânări după trece iar peste VWAP și are o creștere exponențială … EMA-ul practic a îmbrățișat bara VWAP-ului, a stat relativ la același nivel și după aia a decis s-o ia în sus. În cazul ăsta, mi se pare normal să intrăm din nou în long și să ținem cont de minimul anterior … putem să ignorăm complet zona aia.” Reintrarea la închidere: „da”. Apoi, la SHORT-ul de la 16:41: „Marcarea, atenție, se face pe lumânarea pe care EMA traversează VWAP-ul. Și asta se întâmplă la 16.43.” La propunerea închiderii complete (16:44): „la inchidere este mult prea tarziu”. La propunerea atingerii (EMA la cel mult 0,01% de VWAP, la închidere): „da, fă așa”.</p>
+
+<h3>§0 Cercetarea</h3>
+<ul>
+<li><strong>LONG-ul de la 14:10</strong> (ora României): minimul local 134,60 (14:00), intrarea 135,34, SL 135,09, atins la 14:11. EMA a stat apoi la cel mult 0,035% de VWAP până la 14:21 (−0,004%) și a închis peste el la 14:22. FD-LOCALLOW mutase minimul la 134,95 (14:12) după traversarea de la 14:10, deci intrările de după nu mai porneau de la 134,60, iar ținta lor era sub comisioane.</li>
+<li><strong>SHORT-ul de la 16:41:</strong> prețul a trecut cu 5 cenți de nivelul K (135,54) doar în interiorul lumânării; EMA a închis cu 0,06 peste VWAP. Pe grafic, unde EMA e desenată din închideri, nu se vede nicio traversare. La 16:43 EMA închide cu 0,01 peste VWAP (atingerea pe care o vede utilizatorul), la 16:44 cu 0,16 sub el. La 16:41 și la 16:43 prețul a trecut în egală măsură de nivel în timpul lumânării; doar închiderea le deosebește.</li>
+<li><strong>Cu regula nouă</strong>, SPCX 4 dec.: LONG 14:10 (135,32; SL la 14:11), LONG 14:21 (135,15, de la minimul 134,60; TP 135,70 atins la 14:35), SHORT 16:43 (135,66; TP 133,64 atins la 16:47). Seara nu mai intră: la 23:26 EMA atinge VWAP de la același minim pe care EMA se aplatizase deja (23:19), iar la 23:48 EMA venea de deasupra VWAP-ului.</li>
+<li><strong>Pe datele reale</strong> (ANT, RKLB, CRWV, NVDA, TSLA, SPCX; 1–4 dec.; 1m; 11:00–03:00 ora României): 106 intrări (29 TP, 70 SL, 7 la sfârșitul sesiunii), față de 122 (29 TP, 86 SL, 7) cu FD-LOCALLOW. Doar ca informare; regulile nu sunt ajustate după rezultat.</li>
+</ul>
+
+<h3>§1 Semnalul la atingere (LONG; SHORT: oglinda)</h3>
+<ul>
+<li>Semnalul e pe prima lumânare, de la minimul local încolo, care închide cu EMA 9 sub VWAP cu cel mult <strong>„EMA Touch %”</strong> din preț (implicit 0,01%: EMA atinge VWAP) sau peste el, după o închidere cu EMA mai jos de atât. <strong>Intrarea e închiderea acelei lumânări.</strong> Unitatea, TP-ul și SL-ul se măsoară de la ea, ca până acum.</li>
+<li>Prețul care trece doar câteva clipe, în interiorul lumânării, de nivelul la care EMA ar ajunge la VWAP nu mai e semnal (16:41). Nivelul K nu mai e folosit nicăieri.</li>
+<li>Pe lumânarea încă deschisă, o atingere la prețul de acum e un semnal „în formare”; devine semnal la închidere, dacă atingerea rămâne.</li>
+<li>Nimic de pe lumânarea semnalului nu îl încheie: SL-ul și TP-ul contează de la lumânarea următoare (minimul ei a fost înainte de intrare).</li>
+<li>O atingere venită de deasupra VWAP-ului (EMA era peste el și coboară lângă el) nu e LONG; SHORT: oglinda.</li>
+<li>„EMA Touch %”: de la 0 la 5; 0 înseamnă doar o închidere a EMA peste VWAP.</li>
+</ul>
+
+<h3>§2 EMA lipită de VWAP</h3>
+<ul>
+<li>Setare nouă: <strong>„EMA Hug Band %”</strong>, implicit 0,05% din preț; 0 o oprește (regula FD-LOCALLOW).</li>
+<li>O traversare (EMA închide peste VWAP) folosește minimul local abia când EMA se depărtează de VWAP cu mai mult decât banda. Minimul următor se caută de la lumânarea de după acea depărtare.</li>
+<li>Dacă EMA revine sub VWAP înainte să se depărteze, traversarea nu contează: minimul local rămâne cel de dinainte.</li>
+<li>După o tranzacție pierdută de la minimul local (SL, sau o ieșire sub intrare), dacă EMA închide în bandă, se poate intra din nou de la același minim, la atingerea următoare. Pentru asta, EMA trebuie întâi să închidă mai jos de pragul de atingere. După o tranzacție câștigată, nu se intră din nou de la același minim.</li>
+<li>Filtrele rămân la fiecare intrare: EMA plată (pornește din nou la reintrare; o dată dată pe un minim fără tranzacție, rămâne până la un minim mai jos sau o traversare care se depărtează), panta VWAP, comisioanele.</li>
+</ul>
+
+<h3>§3 Boții</h3>
+<ul>
+<li>Intră la închiderea lumânării semnalului, cu toleranța de acum (prețul cel mult cu 10% din drumul spre TP mai rău decât intrarea). Nu mai intră în timpul lumânării, la nivelul K.</li>
+<li>Jurnalul spune: „EMA 9 a atins VWAP la închiderea lumânării (preț)”, minimul local, unitatea, 1:3.</li>
+<li>Pozițiile deschise își păstrează nivelurile. Starea veche a botului (nivelurile pregătite pentru lumânarea următoare) e ștearsă la prima lumânare citită.</li>
+</ul>
+
+<h3>§4 Unde se vede</h3>
+<ul>
+<li>Graficul (site), Azi, boții VWAP, textele din formulare și textul pentru AI; în setările [DE] VWAP, rândurile noi „EMA Touch %” și „EMA Hug Band %”.</li>
+<li>Aplicația iPhone / iPad: nucleul graficului (<code>ChartCore.js</code>) vine din pachetul aplicației, deci până la build-ul nou graficul din aplicație marchează ca înainte. Setările noi trimise de server sunt ignorate de nucleul vechi. Azi și boții, calculate pe server, folosesc regula nouă după deploy.</li>
+</ul>
+
+<h2 id="fd-vwapone">FD-VWAPONE — [DE] VWAP: o singură tranzacție odată, ieșirea când EMA atinge VWAP înapoi, zona care crește cu graficul (6 dec 2026)</h2>
+<p>Cerut (6 dec. 2026, pe BTC/USDT 1m): „Se suprapun trade-urile. Nu se pot suprapune trade-urile … În momentul în care atinge VWAP-ul, trebuia să se închidă trade-ul. Însă nu l-a închis. Continuă încă douăzeci și ceva de lumânări, în timp ce un short a fost pornit … Nu există trade-uri care se suprapun în această strategie, de niciun fel. Deci, dacă eu am un indicator de short, clar s-a întors trendul meu … și de aia trebuie închisă.” La întrebări: ieșirea „c” (EMA atinge VWAP-ul înapoi, la închiderea acelei lumânări); semnalul opus închide tranzacția deschisă: „da”; la fel la boți: „da”. Despre zonă: „nu știu de unde știi tu lungimea aia … Ar trebui … să se mărească live cu fiecare adăugare de lumânare, cât timp trade-ul mai este valid.”</p>
+
+<h3>§0 Ce s-a văzut</h3>
+<ul>
+<li>Pe site (regulile FD-LOCALLOW), BTC/USDT 1m pe 5 dec. (ora României): LONG 19:23, închis pe SL abia la 21:19; SHORT 20:37, pornit cât LONG-ul era deschis, închis pe SL la 23:36; LONG 23:31, pornit cât SHORT-ul era deschis. LONG-ul de la 19:23: prețul atinge VWAP la 20:31, o lumânare închide sub el la 20:34, EMA revine la VWAP la 20:37, exact când pornește SHORT-ul.</li>
+<li>LONG și SHORT erau independente: fiecare parte avea tranzacția ei, deci una o putea acoperi pe cealaltă. Ieșirea la VWAP („Exit On Close Back Across VWAP”) era oprită implicit, iar SL-ul stă de obicei departe, dincolo de VWAP.</li>
+<li>Zona risc / câștig a unui semnal deschis mergea cu „Levels Right Extension” (10 lumânări) după ultima lumânare. Lungimea nu venea din tranzacție.</li>
+</ul>
+
+<h3>§1 O singură tranzacție odată</h3>
+<ul>
+<li>Pe un grafic e deschisă cel mult o tranzacție [DE] VWAP. Un semnal în direcția opusă o închide pe cea deschisă la intrarea lui (închiderea lumânării semnalului), apoi pornește. Pe grafic: EXIT sub lumânare pentru LONG (deasupra pentru SHORT), iar pe aceeași lumânare semnalul nou.</li>
+<li>Un semnal în aceeași direcție nu apare cât tranzacția e deschisă (ca până acum).</li>
+<li>Un semnal opus încă în formare (lumânarea neînchisă) nu închide nimic; o face doar la închidere, dacă rămâne.</li>
+<li>Un semnal opus sărit de filtre (EMA plată, panta VWAP, comisioanele) nu e semnal și nu închide nimic. Cu „Long Signals” sau „Short Signals” oprite, partea oprită nu are semnale, deci nu închide.</li>
+</ul>
+
+<h3>§2 Ieșirea când EMA atinge VWAP înapoi</h3>
+<ul>
+<li>Setare nouă, în Strategy: <strong>„Exit When EMA Touches VWAP”</strong>, pornită implicit.</li>
+<li>LONG: tranzacția se încheie la închiderea primei lumânări de după intrare pe care EMA atinge VWAP-ul înapoi, venind de deasupra. Atingerea folosește „EMA Touch %”, ca intrarea: EMA era peste VWAP cu mai mult de atât și închide la cel mult atât peste el, sau sub el. Ieșirea e la închiderea acelei lumânări. SHORT: oglinda.</li>
+<li>Tot ieșire e o închidere cu EMA sub VWAP cu mai mult de „EMA Touch %”: EMA a trecut înapoi.</li>
+<li>Cât EMA rămâne în banda atingerii (cel mult 0,01% sub sau peste VWAP), după o intrare din bandă, nu e ieșire. Intrarea însăși e o atingere, iar EMA nu s-a depărtat încă.</li>
+<li>Rezultatul se numește „ieșit la VWAP” (ca ieșirea la o închidere dincolo de VWAP), cu eticheta EXIT. Aceeași denumire și pentru închiderea de către semnalul opus. Semnalul opus e mereu și o atingere înapoi (§1), deci cu ieșirea pornită cele două cad pe aceeași lumânare.</li>
+<li>SL-ul și TP-ul rămân, atinse în timpul lumânării, înaintea ieșirii la închidere (ca până acum).</li>
+<li>O ieșire pe pierdere contează pentru regula EMA lipite (FD-VWAPHUG): cu EMA în bandă, se poate reintra de la același minim.</li>
+</ul>
+
+<h3>§3 Boții VWAP</h3>
+<ul>
+<li>Ca graficul: o poziție pe simbol. La fiecare lumânare închisă, botul închide poziția dacă EMA a atins VWAP înapoi (cu setarea pornită) pe o lumânare de după semnalul poziției, sau dacă a apărut un semnal opus după el. O privire ratată nu pierde ieșirea, fiindcă botul se uită la toate lumânările de după semnal. Apoi intră pe semnalul opus, dacă direcția botului îl permite.</li>
+<li>Cu „Risc / câștig” (procentele botului), poziția poate trăi mai mult decât semnalul de pe grafic, care se încheie la SL-ul lui. Ieșirea la VWAP și semnalul opus o închid oricum.</li>
+<li>Jurnalul: „EMA 9 a atins VWAP înapoi la închiderea lumânării (preț)” (motivul „înapoi la VWAP”), sau „Semnal SHORT la preț: trendul s-a întors.” (motivul „semnal opus”). La intrare, jurnalul și textul pentru AI spun ieșirile noi.</li>
+</ul>
+
+<h3>§4 Zona risc / câștig a unui semnal deschis</h3>
+<ul>
+<li>Zona merge de la lumânarea semnalului până la ultima lumânare, inclusiv cea în formare, și crește cu fiecare lumânare nouă cât tranzacția e deschisă. La ieșire se oprește la lumânarea ieșirii (ca până acum).</li>
+<li>Liniile TP / SL și prețurile lor merg tot cu „Levels Right Extension” (10 lumânări) după ultima lumânare, ca prețurile să nu stea peste lumânări. Cu 0, se opresc și ele la ultima lumânare.</li>
+</ul>
+
+<h3>§5 Unde se vede</h3>
+<ul>
+<li>Graficul (site), Azi, boții VWAP, rezumatul botului și formularele (site, iOS), textul pentru AI; în setările [DE] VWAP, rândul nou „Exit When EMA Touches VWAP”.</li>
+<li>Aplicația iPhone / iPad: graficul primește regula și zona nouă doar printr-un build nou din Xcode (nucleul <code>ChartCore.js</code> e în aplicație). Azi și boții, calculate pe server, le primesc la deploy.</li>
+<li>BTC/USDT 1m, 5 dec., cu regulile noi: nicio tranzacție nu se suprapune (LONG 12:43 → ieșit la VWAP 12:49, SHORT 12:49 → SL 12:51; LONG 19:23 → SL 20:36; SHORT 20:37 → SL 23:32; LONG 23:32 → SL 00:34; SHORT 00:35 deschis).</li>
 </ul>
 </body></html>

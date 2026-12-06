@@ -10,7 +10,7 @@ import { rrRatio, vwapSegments, vwapShapes, vwapZones } from './vwap-draw.ts';
 const c = (i: number): Candle => ({ t: i * 60_000, o: 100, h: 101 + i, l: 99 - i, c: 100, v: 1 });
 const candles = [c(0), c(1), c(2), c(3)];
 const P = (p: Partial<VwapIndParams> = {}): VwapIndParams => ({ ...DEFAULT_VWAP_IND_PARAMS, ...p });
-const sig = (s: Partial<VwapIndSignal>): VwapIndSignal => ({ side: 'long', bar: 1, time: 60_000, entry: 100, sl: 98, tp: 106, extreme: 94, extremeBar: 0, level: 100, outcome: 'active', provisional: false, ...s });
+const sig = (s: Partial<VwapIndSignal>): VwapIndSignal => ({ side: 'long', bar: 1, time: 60_000, entry: 100, sl: 98, tp: 106, extreme: 94, extremeBar: 0, outcome: 'active', provisional: false, ...s });
 
 describe('[DE] VWAP on the chart', () => {
   it('a LONG under its candle, its TAKE PROFIT above, its STOP LOSS and EXIT under; a SHORT the other way; stacked on one side', () => {
@@ -78,15 +78,22 @@ describe('[DE] VWAP on the chart', () => {
     expect('showTable' in vwapIndParamsSchema.parse({ showTable: true })).toBe(false);
   });
 
-  it('FD-VWAPEMA: each signal’s reward and risk zones, to its end or past the last candle, with their texts (FD-VWAP235: off by default)', () => {
+  it('FD-VWAPEMA: each signal’s reward and risk zones, to its end or (FIX-VWAPZONE) to the last candle, with their texts (FD-VWAP235: off by default)', () => {
     const r = { signals: [sig({ outcome: 'tp', closedBar: 2 }), sig({ side: 'short', bar: 3, entry: 100, sl: 102, tp: 94, extreme: 106 })], forming: null };
-    const z = vwapZones(r, P({ levelExtend: 5, showZoneText: true }), 4, 2);
+    const z = vwapZones(r, P({ levelExtend: 5, showZoneText: true }), 6, 2);
     expect(z.map((x) => [x.fromBar, x.toBar, x.top, x.bottom, x.fill])).toEqual([
       [1, 2, 106, 100, '#08998133'],
       [1, 2, 100, 98, '#F2364533'],
-      [3, 8, 100, 94, '#08998133'],
-      [3, 8, 102, 100, '#F2364533'],
+      [3, 5, 100, 94, '#08998133'],
+      [3, 5, 102, 100, '#F2364533'],
     ]);
+    // FIX-VWAPZONE: a candle more, the open signal's zones one longer; the ended one's stay; the TP / SL lines keep „Levels Right Extension”.
+    expect(vwapZones(r, P({ levelExtend: 5 }), 7, 2).map((x) => x.toBar)).toEqual([2, 2, 6, 6]);
+    expect(vwapZones(r, P({ levelExtend: 0 }), 7, 2).map((x) => x.toBar)).toEqual([2, 2, 6, 6]);
+    expect(vwapSegments(r, P({ levelExtend: 5, showLabels: false, showMove: false }), 7, 2).map((x) => x.toBar)).toEqual([11, 11]);
+    // A signal forming on the last candle: its zones on that candle.
+    const f = { signals: [], forming: sig({ bar: 6, provisional: true }) };
+    expect(vwapZones(f, P({ levelExtend: 5 }), 7, 2).map((x) => [x.fromBar, x.toBar])).toEqual([[6, 6], [6, 6]]);
     expect(z.map((x) => x.texts.map((t) => [t.text, t.edge, t.color]))).toEqual([
       [
         ['Target 106.00 (6.00%)', 'top', '#089981'],
@@ -103,7 +110,7 @@ describe('[DE] VWAP on the chart', () => {
     expect(vwapZones(r, P(), 4, 2).every((x) => x.texts.length === 0)).toBe(true);
     expect(vwapZones(r, P({ showZones: false }), 4, 2)).toEqual([]);
     // A signal forming has its zones too.
-    expect(vwapZones({ signals: [], forming: sig({ provisional: true, level: null }) }, P(), 4, 2)).toHaveLength(2);
+    expect(vwapZones({ signals: [], forming: sig({ provisional: true }) }, P(), 4, 2)).toHaveLength(2);
     expect(rrRatio(100, 98, 106)).toBe('1:3');
     expect(rrRatio(100, 97, 104)).toBe('1:1.33');
   });

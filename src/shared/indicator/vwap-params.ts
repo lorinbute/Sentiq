@@ -3,9 +3,12 @@
 // TP/SL table, built as Slingshot's (FD-STYLEUNIFY: every element its colour, width, style, size). FD-VWAPEMA (5 Dec
 // 2026): the strategy is the 9 EMA crossing VWAP after the turn off the day's low (its rules, its filters, its exits),
 // with the 9 EMA, the risk / reward zones and the measured move drawn; the bands are drawn only. FD-VWAP235 (5 Dec 2026,
-// the user's answers): no time windows (23/5 trading), VWAP's slope a filter, „no progress” after 10 minutes, the zones
-// as the video's (no text, no measured move by default). FD-VWAPCARD (5 Dec 2026, the user: „scoate tabelul complet”): no
-// TP/SL table (a setting saved with `showTable` is read without it).
+// the user's answers): no time windows (23/5 trading), VWAP's slope a filter, „no progress” after 10 minutes (FIX-NOSTALL:
+// removed), the zones as the video's (no text, no measured move by default). FD-VWAPCARD (5 Dec 2026, the user: „scoate tabelul complet”): no
+// TP/SL table (a setting saved with `showTable` is read without it). FD-LOCALLOW (5 Dec 2026): the local low (the user:
+// „nu mai există un minim al zilei”), and no entry below the fees. FD-VWAPHUG (5 Dec 2026): the EMA hugging VWAP keeps
+// the low; the signal at the close the EMA touches VWAP on. FD-VWAPONE (6 Dec 2026): one trade at a time; the EMA back at
+// VWAP ends it.
 import { z } from 'zod';
 import { PINE_BLUE, PINE_LINE_STYLES, PINE_RED, SIGNAL_SIZE_NAMES, type PineLineStyle } from './params.ts';
 
@@ -16,7 +19,7 @@ export const VWAP_IND_SHORT_TITLE = '[DE] VWAP';
 /**
  * A label's states (the keys of their colour / size: `${side}${state}Color`, `${side}${state}Size`): a signal forming on
  * the candle not yet closed (a cross at its close), a signal (active, or ended), a signal that hit its stop loss, and the
- * labels of its end: TAKE PROFIT, STOP LOSS, EXIT (no progress, back across VWAP, the session's end).
+ * labels of its end: TAKE PROFIT, STOP LOSS, EXIT (back across VWAP, the session's end).
  */
 export const VWAP_IND_STATES = ['Forming', '', 'Failed', 'Tp', 'Sl', 'Exit'] as const;
 export type VwapIndState = (typeof VWAP_IND_STATES)[number];
@@ -57,9 +60,38 @@ const vwapIndObject = z.object({
   vwapSlopeBars: z.number().int().min(1).max(50).default(3),
   /** … flat while it moved on average at most this percent of the price a candle. */
   vwapSlopePct: z.number().min(0.0001).max(5).default(0.01),
-  // FIX-NOSTALL: no „Exit Without Progress” (`stallExit`, `stallMin`): the video's „hangs around that cross for like 10
-  // to 15 minutes … lack of commitment” is the trader's trust in a setup, not an exit (the user: „nicăieri nu spune
-  // treaba asta”). A setting saved with them is read without them.
+  /**
+   * FD-LOCALLOW (the user: „dacă minimul este de așa natură încât să ne permită profit, intrăm. Dacă nu, nu intrăm”): a
+   * target (the unit, as a percent of the entry) at most the round trip's fees: no entry.
+   */
+  feeFilter: z.boolean().default(true),
+  /** The round trip's fees, a percent of the price: eToro's 0.15 % a side (FD-ETOROFEES). */
+  feePct: z.number().min(0).max(5).default(0.3),
+  /**
+   * FD-VWAPHUG (the user: „EMA-ul practic a îmbrățișat bara VWAP-ului … mi se pare normal să intrăm din nou în long și să
+   * ținem cont de minimul anterior”): the EMA within this percent of the price from VWAP hugs it. 0: off.
+   */
+  hugPct: z.number().min(0).max(5).default(0.05),
+  /**
+   * FD-VWAPHUG (the user: „Marcarea se face pe lumânarea pe care EMA traversează VWAP-ul”): the EMA within this percent of
+   * the close under VWAP (a SHORT's: above) touches it: the signal, at that close.
+   */
+  touchPct: z.number().min(0).max(5).default(0.01),
+  /**
+   * FD-VWAPONE (the user: „În momentul în care atinge VWAP-ul, trebuia să se închidă trade-ul”; the EMA's touch): a trade
+   * ends at the close the EMA touches VWAP back: from more than `touchPct` % of the close past VWAP its way to at most
+   * that, or more than that across it.
+   */
+  emaExit: z.boolean().default(true),
+  // FIX-NOSTALL: no „Exit Without Progress”: the video's „hangs around that cross for like 10 to 15 minutes … lack of
+  // commitment” is the trader's trust in a setup, not an exit (the user: „nicăieri nu spune treaba asta”).
+  /**
+   * FIX-NOSTALL: always false, whatever was saved; nothing here reads it. The iPhone / iPad builds from before the fix
+   * still have the exit in their own chart engine (from the app's bundle), on unless the settings say otherwise: the
+   * settings and templates they read from the server say it is off, so the installed app draws as the site without a
+   * new build. `stallMin` is read without it.
+   */
+  stallExit: z.literal(false).default(false).catch(false),
   /** „Once price crosses back above VWAP, I want it to hold above”: a close back across VWAP ends it (off: the stop is below VWAP). */
   vwapExit: z.boolean().default(false),
   longFormingColor: hex.default(LONG),
@@ -112,7 +144,7 @@ const vwapIndObject = z.object({
   showLabels: z.boolean().default(true),
   /** An ended signal's levels and their labels go (its TAKE PROFIT / STOP LOSS / EXIT label stays). */
   hideOnExit: z.boolean().default(true),
-  /** Bars the levels of an active signal reach past the last candle. */
+  /** Bars the levels (TP / SL lines) of an active signal reach past the last candle (FIX-VWAPZONE: not its zones, which end there). */
   levelExtend: z.number().int().min(0).max(500).default(10),
   longTpLineColor: hex.default(LONG),
   longTpLineWidth: width(2),
@@ -137,7 +169,7 @@ const vwapIndObject = z.object({
   /** FD-VWAP235: off, as the video's zones (the user's screenshot: the zones without text). */
   showZoneText: z.boolean().default(false),
   zoneTextSize: size,
-  /** FD-VWAPEMA: the measured move: the day's low (a SHORT: high) the unit counts from, to the entry. FD-VWAP235: off, as the video's. */
+  /** FD-VWAPEMA: the measured move: FD-LOCALLOW the local low (a SHORT: high) the unit counts from, to the entry. FD-VWAP235: off, as the video's. */
   showMove: z.boolean().default(false),
   moveColor: hex.default(EXIT_GREY),
   moveWidth: width(1),

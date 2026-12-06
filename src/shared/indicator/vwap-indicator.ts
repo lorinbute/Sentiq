@@ -9,33 +9,40 @@ import { EARLY_CLOSE_MIN, earlyCloseDay } from '../nyse.ts';
  * această strategie”): "[DE] VWAP", the strategy of the user's video, one engine for the chart, Azi and the VWAP bots.
  *
  * A LONG (a SHORT is its exact mirror: `dir` −1, every comparison `dir × (a − b)`; tested on negated prices):
- * - The day's low: the lowest low of the day's session before the cross's candle (a share's 23/5 day from 20:00 New
- *   York the evening before, its first trades at 21:00, FD-VWAP235; a coin's from 00:00 UTC); between equal lows the last one. It is below VWAP on its candle (the stock turns off it
- *   and climbs back toward VWAP).
- * - The cross: the 9 EMA's first close-to-close cross up through VWAP from the low's candle on (one cross a low: after it,
- *   or after a signal, a LONG needs a new low). The entry is at the cross, not at the candle's close: a candle that starts
- *   with the EMA at or under VWAP has the level K = (VWAP − (1 − α) × EMA) / α of the close before it (α = 2 / (length +
- *   1)): the price at which the EMA reaches VWAP. Its high reaching K enters at K (at its open, opened past K). VWAP is the
- *   close's before, so K is known at the candle's open and does not move: the chart, Azi and the bot see the same entry.
- *   VWAP falling inside the candle, the EMA may close past it without the price at K: the cross is at the close (on the
- *   candle not closed yet: forming).
+ * - FD-LOCALLOW (the user: „nu mai există un minim al zilei … minime și maxime … găsim acum 23 de ore pe zi”): the local
+ *   low: the lowest low from the candle after the EMA's last close-to-close cross up through VWAP (from the session's
+ *   first candle before one: a share's 23/5 day from 20:00 New York the evening before, FD-VWAP235; a coin's from 00:00
+ *   UTC) to the one before the cross's candle; between equal lows the last one. It is below VWAP on its candle (the stock
+ *   turns off it and climbs back toward VWAP).
+ * - The cross: FD-VWAPHUG (the user: „Marcarea se face pe lumânarea pe care EMA traversează VWAP-ul”; „la închidere este
+ *   mult prea târziu”) the first candle from the low's on that closes with the 9 EMA touching VWAP (under it by at most
+ *   `touchPct` % of the close) or past it, the close before still further under; the entry is that close (as the EMA
+ *   drawn, from the closes: the price inside a candle reaching the EMA's level for a moment is no cross). One entry a
+ *   low: the EMA's close across VWAP starts the next low's candles once it is further from VWAP than `hugPct` % of the
+ *   price; after a signal without it, a LONG needs a lower low or a new cross. FD-VWAPHUG (the user: „EMA-ul practic a
+ *   îmbrățișat bara VWAP-ului … să ținem cont de minimul anterior”): the EMA back under VWAP before that (it hugged
+ *   it): the cross is ignored, the low stays; a lost trade with the EMA within the band: a new LONG may enter from the
+ *   same low at its next touch. On the candle not closed yet, a touch at its close so far is a signal forming.
  * - Not taken: a setup whose EMA went flat after its turn (`flatBars` candles in a row moving at most `flatPct` % of the
  *   price; the turn: the first candle after the low the EMA rose more than that), and FD-VWAP235 a cross through a VWAP
  *   rising on the closed candles before it (a SHORT's: falling; `vwapSlopeBars` candles, on average more than
- *   `vwapSlopePct` % of the price a candle; the video: „crossing down through a flat to rising VWAP”): said in `skipped`,
- *   once. FD-VWAP235: no time windows; signals at any time of the session.
+ *   `vwapSlopePct` % of the price a candle; the video: „crossing down through a flat to rising VWAP”), and FD-LOCALLOW a
+ *   target not past the fees (`feeFilter`: the unit, as a percent of the entry, at most `feePct`, the round trip's; the
+ *   user: „dacă minimul este de așa natură încât să ne permită profit, intrăm”; it does not use the low up): said in
+ *   `skipped`, once a low. FD-VWAP235: no time windows; signals at any time of the session.
  * - Its levels, from the measured move: the unit is the entry less the low; the take profit one unit above the entry,
  *   the stop loss a third of it below (risk : reward 1:3). Fixed.
  * - Its end, on each candle after it, in this order: the session ended (a new day: a share's at 20:00 New York, the
  *   pause; at 13:00 on an early close) → `eod` on the session's last candle; the stop loss touched → `sl` (a candle that touched both: the stop loss, the order of the
- *   touches unknown); the take profit touched → `tp`; at a close back across VWAP (`vwapExit`, off by default) → `vwap`.
- *   FIX-NOSTALL: no exit on time or on „no progress” (not a rule of the video). On
- *   the entry's own candle (at K): its high reaching the take profit (after the entry: the price rose through K to it),
- *   its close at or past the stop loss (its low may be before the entry; one that opened past K: its low too, all of it
- *   after the entry), the closes' exits. Past the last candle, the session over → `eod`.
- * - The candle not yet closed: its touches end a signal (they happened), a close does not; its price at K is an entry
- *   (made, a fall after it does not undo it); a cross at its close so far is a signal forming (`provisional`).
- * LONG and SHORT are independent: each its setup, its signal and its levels.
+ *   touches unknown); the take profit touched → `tp`; at a close back across VWAP (`vwapExit`, off by default) → `vwap`;
+ *   FD-VWAPONE at the close the EMA touches VWAP back (`emaExit`, on by default; `emaBackAt`) → `vwap`.
+ *   FIX-NOSTALL: no exit on time or on „no progress” (not a rule of the video). Past the last candle, the session over
+ *   → `eod`.
+ * - The candle not yet closed: its touches end a signal (they happened), a close does not; a touch at its close so far
+ *   is a signal forming (`provisional`).
+ * LONG and SHORT: each its setup and its levels. FD-VWAPONE (the user: „Nu există trade-uri care se suprapun în această
+ *   strategie, de niciun fel”): one trade at a time: a signal ends the other side's open one at its entry (`vwap`: the
+ *   trend turned); a side's own signal waits for its trade's end, as before.
  */
 export type VwapIndSide = 'long' | 'short';
 export type VwapIndOutcome = 'active' | 'tp' | 'sl' | 'vwap' | 'eod';
@@ -52,15 +59,13 @@ export interface VwapIndSignal {
   side: VwapIndSide;
   bar: number;
   time: number;
-  /** The entry: the cross level K (the candle's open, opened past it), or the close (a cross at the close). */
+  /** The entry: the close of the candle the EMA touched VWAP on. */
   entry: number;
   sl: number;
   tp: number;
-  /** The day's low (a SHORT: high) the unit counts from, and its candle. */
+  /** FD-LOCALLOW: the local low (a SHORT: high) the unit counts from, and its candle. */
   extreme: number;
   extremeBar: number;
-  /** The cross level K; null: the cross came at the candle's close. */
-  level: number | null;
   outcome: VwapIndOutcome;
   closedBar?: number;
   closedTime?: number;
@@ -83,17 +88,9 @@ export interface VwapIndSkip {
   side: VwapIndSide;
   bar: number;
   time: number;
-  reason: 'flat' | 'slope';
-}
-
-/** FD-VWAPEMA §8: a side ready on the candle after the last closed one: its price at `level` is the entry. */
-export interface VwapArmed {
-  side: VwapIndSide;
-  /** That candle's start. */
-  time: number;
-  level: number;
-  extreme: number;
-  extremeTime: number;
+  reason: 'flat' | 'slope' | 'fees';
+  /** FD-LOCALLOW, `fees`: the target (the unit) as a percent of the entry. */
+  targetPct?: number;
 }
 
 export interface VwapLast {
@@ -118,13 +115,12 @@ export interface VwapIndResult {
   periodStart: boolean[];
   /** The candles VWAP and its bands are drawn on: all but each day's first (the line breaks between days, FD-VWAPPRE). */
   drawn: boolean[];
-  /** The signals made, oldest first: the closed candles', and the candle not closed yet's once its price reached K. */
+  /** The signals made, oldest first (the closed candles'). */
   signals: VwapIndSignal[];
-  /** A cross at the close so far of the candle not yet closed. */
+  /** A touch at the close so far of the candle not yet closed. */
   forming: VwapIndSignal | null;
   markers: VwapIndMarker[];
   skipped: VwapIndSkip[];
-  armed: VwapArmed[];
   /** The last closed candle. */
   closed: number;
   last: VwapLast | null;
@@ -134,7 +130,22 @@ export interface VwapIndResult {
 
 export type VwapRuleParams = Pick<
   VwapIndParams,
-  'showLong' | 'showShort' | 'bandMult' | 'emaLength' | 'flatFilter' | 'flatBars' | 'flatPct' | 'vwapSlopeFilter' | 'vwapSlopeBars' | 'vwapSlopePct' | 'vwapExit'
+  | 'showLong'
+  | 'showShort'
+  | 'bandMult'
+  | 'emaLength'
+  | 'flatFilter'
+  | 'flatBars'
+  | 'flatPct'
+  | 'vwapSlopeFilter'
+  | 'vwapSlopeBars'
+  | 'vwapSlopePct'
+  | 'feeFilter'
+  | 'feePct'
+  | 'hugPct'
+  | 'touchPct'
+  | 'emaExit'
+  | 'vwapExit'
 >;
 
 export interface VwapIndInput {
@@ -173,14 +184,15 @@ export function emaSeries(candles: readonly Candle[], length: number): number[] 
   return candles.map((c) => e.next(c.c));
 }
 
-/** A side's setup within the day: its extreme and what happened after it. */
+/**
+ * A side's setup: FD-LOCALLOW its local extreme (since the EMA's last close across VWAP its way, or the session's start)
+ * and what happened after it. The EMA's close across VWAP empties it (the next low's candles start after it).
+ */
 interface Setup {
   extreme: number | null;
   extremeBar: number;
   /** The extreme is beyond VWAP on its candle (a low below it). */
   valid: boolean;
-  /** The EMA closed across VWAP after the extreme's candle. */
-  crossed: boolean;
   /** A signal was made after the extreme's candle. */
   consumed: boolean;
   /** The EMA went flat after its turn. */
@@ -189,8 +201,10 @@ interface Setup {
   flatRun: number;
   /** The reasons already said in `skipped` for this extreme. */
   said: Set<VwapIndSkip['reason']>;
+  /** FD-VWAPHUG: the EMA closed across VWAP its way and has not been further from it than the hug band yet. */
+  pending: boolean;
 }
-const newSetup = (): Setup => ({ extreme: null, extremeBar: -1, valid: false, crossed: false, consumed: false, dead: false, turned: false, flatRun: 0, said: new Set() });
+const newSetup = (): Setup => ({ extreme: null, extremeBar: -1, valid: false, consumed: false, dead: false, turned: false, flatRun: 0, said: new Set(), pending: false });
 
 const SIDES = [
   { side: 'long' as const, dir: 1 },
@@ -202,7 +216,6 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
   const n = candles.length;
   const s = vwapBands(candles, 'Session', zone, p.bandMult);
   const ema = emaSeries(candles, p.emaLength);
-  const alpha = 2 / (p.emaLength + 1);
   const lastIdx = n - 1;
   const hasForming = n > 0 && x.nowMs < (candles[lastIdx] as Candle).t + x.tfMs;
   const closed = hasForming ? lastIdx - 1 : lastIdx;
@@ -223,20 +236,16 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
   const signals: VwapIndSignal[] = [];
   const skipped: VwapIndSkip[] = [];
 
-  /** The cross on candle i with the setup as it was before it: its entry, its level (null: at the close). */
-  const cross = (i: number, dir: number, st: Setup): { entry: number; level: number | null } | null => {
+  const gap = (i: number, dir: number): number => emaGapAt(ema, s.vwap, candles, i, dir);
+
+  /**
+   * FD-VWAPHUG: the cross on candle i with the setup as it was before it: the EMA touching VWAP (or past it) at its close,
+   * not at the close before; its entry (the close), else null.
+   */
+  const cross = (i: number, dir: number, st: Setup): number | null => {
     if (i < 1 || !reg[i] || s.periodStart[i]) return null;
-    if (st.extreme === null || !st.valid || st.crossed || st.consumed) return null;
-    const e0 = ema[i - 1];
-    const w0 = s.vwap[i - 1];
-    if (!finite(e0) || !finite(w0) || dir * (e0 - w0) > 0) return null;
-    const c = candles[i] as Candle;
-    const k = (w0 - (1 - alpha) * e0) / alpha;
-    if (dir * (favourable(c, dir) - k) >= 0) return { entry: dir * (c.o - k) >= 0 ? c.o : k, level: k };
-    const e1 = ema[i];
-    const w1 = s.vwap[i];
-    if (finite(e1) && finite(w1) && dir * (e1 - w1) > 0) return { entry: c.c, level: null };
-    return null;
+    if (st.extreme === null || !st.valid || st.consumed) return null;
+    return gap(i - 1, dir) < -p.touchPct && gap(i, dir) >= -p.touchPct ? (candles[i] as Candle).c : null;
   };
 
   /**
@@ -261,12 +270,12 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
     sig.exit = price;
   };
 
-  /** The exit a close decides (candle j closed): back across VWAP (FIX-NOSTALL: the only one). True: it ended. */
+  /** The exits a close decides (candle j closed): back across VWAP, FD-VWAPONE the EMA back at VWAP. True: it ended. */
   const closeExits = (sig: VwapIndSignal, j: number): boolean => {
     const c = candles[j] as Candle;
     const dir = sig.side === 'long' ? 1 : -1;
     const w = s.vwap[j];
-    if (p.vwapExit && finite(w) && dir * (c.c - w) < 0) {
+    if ((p.vwapExit && finite(w) && dir * (c.c - w) < 0) || (p.emaExit && emaBackAt(ema, s.vwap, candles, j, dir, p.touchPct))) {
       end(sig, 'vwap', j, c.c);
       return true;
     }
@@ -283,28 +292,16 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
     if (isClosed) closeExits(sig, j);
   };
 
-  /**
-   * The entry's own candle, after an entry at K: its way to the take profit; its stop loss touched when the whole candle
-   * is after the entry (it opened past K: the entry is its open), else its close at the stop loss (its low may be before
-   * the entry); the closes' exits.
-   */
-  const afterEntry = (sig: VwapIndSignal, isClosed: boolean): void => {
-    if (sig.level === null) return;
-    const c = candles[sig.bar] as Candle;
-    const dir = sig.side === 'long' ? 1 : -1;
-    const fromOpen = dir * (c.o - sig.level) >= 0;
-    if (fromOpen ? dir * (adverse(c, dir) - sig.sl) <= 0 : isClosed && dir * (c.c - sig.sl) <= 0) return end(sig, 'sl', sig.bar, sig.sl);
-    if (dir * (favourable(c, dir) - sig.tp) >= 0) return end(sig, 'tp', sig.bar, sig.tp);
-    if (isClosed) closeExits(sig, sig.bar);
-  };
+  /** FD-LOCALLOW: a target (the unit from `entry`) at most the round trip's fees, as a percent of the entry. */
+  const belowFees = (unit: number, entry: number): boolean => p.feeFilter && (unit / Math.abs(entry)) * 100 <= p.feePct;
 
   /** A cross on candle i becomes a signal (or is said skipped); null: none. */
   const signalAt = (i: number, side: VwapIndSide, dir: number, provisionalOk: boolean): VwapIndSignal | null => {
     const st = setups[side];
     if (!on(side) || (active[side] && active[side].outcome === 'active')) return null;
-    const cr = cross(i, dir, st);
-    if (!cr) return null;
-    const provisional = cr.level === null && !provisionalOk;
+    const entry = cross(i, dir, st);
+    if (entry === null) return null;
+    const provisional = !provisionalOk;
     const c = candles[i] as Candle;
     const reason: VwapIndSkip['reason'] | null = st.dead ? 'flat' : vwapAgainst(i, dir) ? 'slope' : null;
     if (reason) {
@@ -314,26 +311,42 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
       }
       return null;
     }
-    const unit = dir * (cr.entry - (st.extreme as number));
+    const unit = dir * (entry - (st.extreme as number));
     if (!(unit > 0)) return null;
+    if (belowFees(unit, entry)) {
+      if (!provisional && !st.said.has('fees')) {
+        st.said.add('fees');
+        skipped.push({ side, bar: i, time: c.t, reason: 'fees', targetPct: (unit / Math.abs(entry)) * 100 });
+      }
+      return null;
+    }
     return {
       side,
       bar: i,
       time: c.t,
-      entry: cr.entry,
-      tp: cr.entry + dir * unit,
-      sl: cr.entry - (dir * unit) / 3,
+      entry,
+      tp: entry + dir * unit,
+      sl: entry - (dir * unit) / 3,
       extreme: st.extreme as number,
       extremeBar: st.extremeBar,
-      level: cr.level,
       outcome: 'active',
       provisional,
     };
   };
 
-  /** Candle i (closed) in the setups: a new extreme, the EMA's cross, its flatness. */
+  /**
+   * Candle i (closed) in the setups: a new extreme, a signal, FD-VWAPHUG the EMA's cross and hug, the EMA's flatness. The
+   * EMA's close across VWAP ends the local low (FD-LOCALLOW: the next one's candles start after it) once the EMA is further
+   * from VWAP than the hug band (`hugPct` % of the price); back across VWAP before that, the cross is ignored: the low
+   * stays. A lost trade from the low, the EMA within the band: a new entry may come from the same low (its next touch).
+   */
   const learn = (i: number, made: Record<VwapIndSide, boolean>): void => {
     const c = candles[i] as Candle;
+    const e0 = i >= 1 ? ema[i - 1] : NaN;
+    const e1 = ema[i];
+    const w0 = i >= 1 ? s.vwap[i - 1] : NaN;
+    const w1 = s.vwap[i];
+    const near = finite(e1) && finite(w1) ? (Math.abs(e1 - w1) / Math.abs(c.c)) * 100 : NaN;
     for (const { side, dir } of SIDES) {
       const st = setups[side];
       if (reg[i] && (st.extreme === null || dir * (adverse(c, dir) - st.extreme) <= 0)) {
@@ -341,14 +354,20 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
         Object.assign(st, newSetup(), { extreme: adverse(c, dir), extremeBar: i, valid: finite(w) && dir * (w - adverse(c, dir)) > 0 });
       }
       if (made[side]) st.consumed = true;
-      if (st.extreme === null || i < 1) continue;
-      const e0 = ema[i - 1];
-      const e1 = ema[i];
-      const w0 = s.vwap[i - 1];
-      const w1 = s.vwap[i];
-      // The extreme's own candle counts: a close across VWAP on it is the cross after it (the turn inside the candle).
-      if (finite(e0) && finite(e1) && finite(w0) && finite(w1) && dir * (e0 - w0) <= 0 && dir * (e1 - w1) > 0) st.crossed = true;
-      if (i <= st.extremeBar || !p.flatFilter || st.dead || st.crossed || st.consumed || !finite(e0) || !finite(e1)) continue;
+      // Not on the session's first candle: VWAP starts over there (the jump is no cross; its low is the session's first).
+      if (!s.periodStart[i] && finite(e0) && finite(e1) && finite(w0) && finite(w1) && dir * (e0 - w0) <= 0 && dir * (e1 - w1) > 0) st.pending = true;
+      const away = finite(e1) && finite(w1) ? dir * (e1 - w1) : NaN;
+      if (st.pending && away > 0 && near > p.hugPct) {
+        // A move off VWAP: the low is used; the next one's candles start after this one.
+        setups[side] = newSetup();
+        continue;
+      }
+      if (st.pending && away <= 0) st.pending = false;
+      const act = active[side];
+      const lost = act !== null && act.outcome !== 'active' && act.exit !== undefined && dir * (act.exit - act.entry) < 0;
+      if (p.hugPct > 0 && st.consumed && !st.pending && lost && near <= p.hugPct) Object.assign(st, { consumed: false, dead: false, turned: false, flatRun: 0, said: new Set() });
+      if (st.extreme === null || i < 1 || st.pending) continue;
+      if (i <= st.extremeBar || !p.flatFilter || st.dead || st.consumed || !finite(e0) || !finite(e1)) continue;
       const move = dir * (e1 - e0);
       const limit = (p.flatPct / 100) * Math.abs(c.c);
       if (!st.turned) {
@@ -372,31 +391,14 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
     for (const { side, dir } of SIDES) {
       const sig = signalAt(i, side, dir, true);
       if (!sig) continue;
+      // FD-VWAPONE: one trade at a time: the other side's open one ends at this one's entry (the trend turned).
+      const other = active[side === 'long' ? 'short' : 'long'];
+      if (other && other.outcome === 'active' && other.bar < i) end(other, 'vwap', i, sig.entry);
       signals.push(sig);
       active[side] = sig;
       made[side] = true;
-      afterEntry(sig, true);
     }
     learn(i, made);
-  }
-
-  // The candle after the last closed one: what is ready on it (the bots enter at its level), from the closed candles.
-  const armed: VwapArmed[] = [];
-  if (closed >= 0) {
-    const nextT = hasForming ? (candles[lastIdx] as Candle).t : (candles[closed] as Candle).t + x.tfMs;
-    const sameDay = sessionDayOf(nextT, zone) === sessionDayOf((candles[closed] as Candle).t, zone);
-    const e0 = ema[closed];
-    const w0 = s.vwap[closed];
-    if (x.tfMs > 0 && sameDay && regular(nextT) && finite(e0) && finite(w0)) {
-      for (const { side, dir } of SIDES) {
-        const st = setups[side];
-        if (!on(side) || (active[side] && active[side].outcome === 'active')) continue;
-        if (st.extreme === null || !st.valid || st.crossed || st.consumed || st.dead || dir * (e0 - w0) > 0 || vwapAgainst(closed + 1, dir)) continue;
-        const level = (w0 - (1 - alpha) * e0) / alpha;
-        if (!(dir * (level - st.extreme) > 0)) continue;
-        armed.push({ side, time: nextT, level, extreme: st.extreme, extremeTime: (candles[st.extremeBar] as Candle).t });
-      }
-    }
   }
 
   let forming: VwapIndSignal | null = null;
@@ -409,17 +411,7 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
       const sig = active[side];
       if (sig && sig.outcome === 'active') step(sig, lastIdx, false);
     }
-    for (const { side, dir } of SIDES) {
-      const sig = signalAt(lastIdx, side, dir, false);
-      if (!sig) continue;
-      if (sig.provisional) {
-        forming ??= sig;
-        continue;
-      }
-      signals.push(sig);
-      active[side] = sig;
-      afterEntry(sig, false);
-    }
+    for (const { side, dir } of SIDES) forming ??= signalAt(lastIdx, side, dir, false);
   } else if (closed >= 0) {
     for (const { side } of SIDES) {
       const sig = active[side];
@@ -456,7 +448,7 @@ export function runVwapIndicator(x: VwapIndInput): VwapIndResult {
   }
   // FD-VWAPPRE: on every candle of its day, as TradingView's with the extended hours; a break between days.
   const drawn = candles.map((_, i) => !(s.periodStart[i] && i > 0));
-  return { vwap: s.vwap, upper: s.upper, lower: s.lower, ema, periodStart: s.periodStart, drawn, signals, forming, markers, skipped, armed, closed, last, noVolume: closed >= 0 && !finite(lw) };
+  return { vwap: s.vwap, upper: s.upper, lower: s.lower, ema, periodStart: s.periodStart, drawn, signals, forming, markers, skipped, closed, last, noVolume: closed >= 0 && !finite(lw) };
 }
 
 /** The latest signal of each side (the one forming first), the one whose levels the chart and the table show. */
@@ -471,6 +463,25 @@ export function latestBySide(r: Pick<VwapIndResult, 'signals' | 'forming'>): Vwa
 }
 
 /** FD-VWAPBOT, the score's „Panta VWAP”: VWAP now against `n` candles before, in the same session (else 0). */
+/** FD-VWAPHUG: the EMA past VWAP the `dir` way at candle i's close, a percent of the close (a LONG's: above; NaN: not yet). */
+export function emaGapAt(ema: readonly number[], vwap: readonly number[], candles: readonly Candle[], i: number, dir: number): number {
+  const e = ema[i];
+  const w = vwap[i];
+  const c = candles[i];
+  return c && finite(e) && finite(w) ? ((dir * ((e as number) - (w as number))) / Math.abs(c.c)) * 100 : NaN;
+}
+
+/**
+ * FD-VWAPONE: a `dir` trade's EMA back at VWAP at candle i's close (the user: „EMA atinge VWAP-ul înapoi”): from more
+ * than `touchPct` % of the close past VWAP its way to at most that (the other side's touch), or more than that across
+ * VWAP. The chart's exit and the bots'.
+ */
+export function emaBackAt(ema: readonly number[], vwap: readonly number[], candles: readonly Candle[], i: number, dir: number, touchPct: number): boolean {
+  if (i < 1) return false;
+  const now = emaGapAt(ema, vwap, candles, i, dir);
+  return now < -touchPct || (emaGapAt(ema, vwap, candles, i - 1, dir) > touchPct && now <= touchPct);
+}
+
 export function vwapSlope(r: Pick<VwapIndResult, 'periodStart' | 'vwap'>, i: number, n = 10): 'up' | 'down' | 'none' {
   const k = i - n;
   if (k < 0) return 'none';

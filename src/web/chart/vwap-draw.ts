@@ -1,7 +1,8 @@
 // FD-VWAPIND: what "[DE] VWAP" draws over the candles, as Slingshot's (slingshot-draw.ts): the LONG / SHORT triangles and
 // their TAKE PROFIT / STOP LOSS / EXIT labels, the levels of each side's latest signal with their labels. FD-VWAPEMA: each
-// signal's risk / reward zones and the measured move from the day's low. FD-VWAPCARD: no TP/SL table (the user: „scoate
-// tabelul complet”). Pure, shared by the chart page and the iOS app's chart engine.
+// signal's risk / reward zones and the measured move from the local low (FD-LOCALLOW). FD-VWAPCARD: no TP/SL table (the user: „scoate
+// tabelul complet”). FIX-VWAPZONE: an open signal's zones end at the last candle and grow with each new one. Pure, shared
+// by the chart page and the iOS app's chart engine.
 import type { Candle } from '../../shared/indicator/slingshot.ts';
 import type { SignalSizeName } from '../../shared/indicator/params.ts';
 import type { VwapIndParams } from '../../shared/indicator/vwap-params.ts';
@@ -77,7 +78,7 @@ export function vwapSegments(r: Pick<VwapIndResult, 'signals' | 'forming'>, p: V
       if (p.showLines) out.push({ fromBar: s.bar, toBar, price: l.price, color: lk.color, width: lk.width, style: lk.style });
       if (p.showLabels) out.push({ fromBar: labelBar, toBar: labelBar, price: l.price, color: lk.color, width: 0, style: 'solid', label: { text: [l.text, fmt(l.price)], bar: labelBar, placement: l.placement, size: lk.size } });
     }
-    // FD-VWAPEMA: the measured move: the day's low (a SHORT: high) the unit counts from, from its candle to the entry.
+    // FD-VWAPEMA: the measured move: FD-LOCALLOW the local low (a SHORT: high) the unit counts from, from its candle to the entry.
     if (p.showMove && s.extremeBar < s.bar) {
       out.push({
         fromBar: s.extremeBar,
@@ -103,9 +104,10 @@ export const rrRatio = (entry: number, sl: number, tp: number): string => {
 
 /**
  * FD-VWAPEMA: each signal's zones, as TradingView's position tools: the reward's from the entry to the take profit, the
- * risk's from the entry to the stop loss, from its candle to its end (active: past the last candle by „Levels Right
- * Extension”), each with its text by its outer edge (the target's, the stop's, their distance in percent) and the ratio
- * by the entry.
+ * risk's from the entry to the stop loss, from its candle to its end, each with its text by its outer edge (the target's,
+ * the stop's, their distance in percent) and the ratio by the entry. FIX-VWAPZONE (the user: „să se mărească live cu
+ * fiecare adăugare de lumânare, cât timp trade-ul mai este valid”): an open (or forming) signal's end at the last candle,
+ * growing with each new one; „Levels Right Extension” is the TP / SL lines' only.
  */
 export function vwapZones(r: Pick<VwapIndResult, 'signals' | 'forming'>, p: VwapIndParams, candleCount: number, precision: number): Zone[] {
   if (!p.showZones) return [];
@@ -114,7 +116,7 @@ export function vwapZones(r: Pick<VwapIndResult, 'signals' | 'forming'>, p: Vwap
   const fmt = (v: number) => v.toFixed(precision);
   for (const s of r.forming ? [...r.signals, r.forming] : r.signals) {
     const long = s.side === 'long';
-    const toBar = s.closedBar ?? candleCount - 1 + p.levelExtend;
+    const toBar = s.closedBar ?? candleCount - 1;
     const pct = (v: number) => `${((Math.abs(v - s.entry) / Math.abs(s.entry)) * 100).toFixed(2)}%`;
     const reward = opaque(p.rewardColor);
     const risk = opaque(p.riskColor);

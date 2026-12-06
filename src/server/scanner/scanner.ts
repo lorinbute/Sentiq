@@ -87,7 +87,7 @@ export function vwapRow(
   params: VwapIndParams = DEFAULT_VWAP_IND_PARAMS,
 ): ScanRow {
   // The closed candles only (the forming one is not looked at): none is forming for the indicator (one cut by the session's
-  // close is closed before its time). FD-VWAPEMA: the candle's length, for „Exit Without Progress”.
+  // close is closed before its time). The candle's length: the time after the last closed one.
   const lastC = candles[closed];
   const tfMs = tfSeconds(base.tf) * 1000;
   const r = runVwapIndicator({ candles: candles.slice(0, closed + 1), zone: zone === 'share' ? SHARE_VWAP_ZONE : UTC_ZONE, params, tfMs, nowMs: Math.max(now, (lastC?.t ?? 0) + tfMs) });

@@ -93,12 +93,12 @@ Reguli:
 - Nu inventa date: folosește doar ce primești.`;
 
 /** FD-VWAPBOT: the same role for a VWAP signal (the user's rule; its levels are the strategy's, not the AI's). */
-const SYSTEM_VWAP = `Ești gestionarul de risc al unui bot de tranzacționare. Botul a primit un semnal VWAP și regulile lui l-au aprobat: după minimul zilei (sub VWAP), EMA a traversat în sus un VWAP plat sau în coborâre (LONG), sau după maximul zilei (peste VWAP), EMA a traversat în jos un VWAP plat sau în urcare (SHORT). Tu decizi dacă intră acum sau nu.
+const SYSTEM_VWAP = `Ești gestionarul de risc al unui bot de tranzacționare. Botul a primit un semnal VWAP și regulile lui l-au aprobat: după un minim local (sub VWAP), EMA a traversat în sus un VWAP plat sau în coborâre (LONG), sau după un maxim local (peste VWAP), EMA a traversat în jos un VWAP plat sau în urcare (SHORT). Tu decizi dacă intră acum sau nu.
 
 Reguli:
 - Răspunzi doar „enter” (intră) sau „skip” (nu intra), cu încrederea 0–100.
 - Un motiv concret pentru „skip”: știrile simbolului contrazic semnalul, un eveniment important e foarte aproape, sentimentul s-a întors brusc.
-- Nu judeca stop loss-ul, take profit-ul sau ieșirile: le stabilește strategia (mișcarea măsurată de la minimul / maximul zilei, sfârșitul sesiunii).
+- Nu judeca stop loss-ul, take profit-ul sau ieșirile: le stabilește strategia (mișcarea măsurată de la minimul / maximul local, sfârșitul sesiunii).
 - Fără un motiv concret, lași regulile să decidă: „enter”.
 - „reason”: o singură frază în română, despre acest semnal.
 - „risks”: cel mult 5 riscuri scurte, în română.
@@ -122,7 +122,7 @@ export interface AiAsk {
   structure: string;
   /**
    * FD-VWAPBOT: a VWAP bot's signal: the levels of the closed candle and the distance in bands. FD-VWAPEMA: the EMA, the
-   * cross and the day's low / high (the unit), and the exits [DE] VWAP's settings turn on.
+   * cross and FD-LOCALLOW the local low / high (the unit), and the exits [DE] VWAP's settings turn on.
    */
   vwap?: {
     vwap: number | null;
@@ -134,6 +134,8 @@ export interface AiAsk {
     cross: number | null;
     extreme: number | null;
     vwapExit: boolean;
+    /** FD-VWAPONE: the EMA back at VWAP ends the position. */
+    emaExit?: boolean;
   };
   /** FIX-AREASCORE: none with „Aria trebuie să fie de acord” off (the bot does not use the market's score). */
   score?: BotScore;
@@ -175,13 +177,15 @@ function vwapLines(x: AiAsk & { vwap: NonNullable<AiAsk['vwap']> }): string[] {
   const unit = v.cross !== null && v.extreme !== null ? Math.abs(v.cross - v.extreme) : null;
   const exits = [
     ...(v.vwapExit ? [`la o închidere înapoi ${long ? 'sub' : 'peste'} VWAP`] : []),
+    ...(v.emaExit ? [`la închiderea lumânării pe care EMA ${v.emaLength} atinge VWAP înapoi`] : []),
+    `la un semnal ${long ? 'SHORT' : 'LONG'} (o singură poziție odată)`,
     'cu un minut înainte de sfârșitul sesiunii',
   ];
   return [
     x.late
       ? `Semnalul VWAP a fost la ${new Date(x.late.confirmTime).toISOString().slice(11, 16)} UTC, la ${fmt(x.late.at)}; e încă activ, iar botul intră acum, târziu, pentru că prețul e încă aproape de acea intrare.`
       : 'Semnalul e acum: botul intră imediat.',
-    `${long ? 'Minimul' : 'Maximul'} zilei: ${v.extreme === null ? 'n/a' : fmt(v.extreme)}. Intrarea semnalului (traversarea EMA ${v.emaLength} × VWAP): ${v.cross === null ? 'n/a' : fmt(v.cross)}; unitatea (de la ${long ? 'minim' : 'maxim'} la intrare): ${unit === null ? 'n/a' : fmt(unit)}.`,
+    `${long ? 'Minimul' : 'Maximul'} local: ${v.extreme === null ? 'n/a' : fmt(v.extreme)}. Intrarea semnalului (închiderea lumânării pe care EMA ${v.emaLength} a atins VWAP): ${v.cross === null ? 'n/a' : fmt(v.cross)}; unitatea (de la ${long ? 'minim' : 'maxim'} la intrare): ${unit === null ? 'n/a' : fmt(unit)}.`,
     `VWAP: ${v.vwap === null ? 'n/a' : fmt(v.vwap)}, EMA ${v.emaLength}: ${v.ema === null ? 'n/a' : fmt(v.ema)}; prețul e la ${v.sigma === null ? 'n/a' : `${v.sigma >= 0 ? '+' : ''}${v.sigma.toFixed(2)}σ`} de VWAP. ${x.structure}.`,
     `Preț acum: ${fmt(x.price)}. Stop loss: ${fmt(x.sl)}, take profit: ${x.tp === null ? 'fără' : fmt(x.tp)} (${x.levels === 'move' ? 'o treime de unitate în spate, o unitate înainte: 1:3' : 'procentele utilizatorului de la intrare'}). Botul iese și ${exits.join(', ')}.`,
   ];

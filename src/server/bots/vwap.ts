@@ -1,9 +1,9 @@
 // FD-VWAPBOT (2 Dec 2026): the VWAP bot's pure parts. FD-VWAPEMA (5 Dec 2026): the video's strategy ([DE] VWAP's rules,
-// `runVwapIndicator`): the signals of a closed candle and the ones still good late, the cross reached by the price now
-// on the candle in progress (the entry at the cross, not at the close), the levels of a trade, and the session's end
-// (its positions close a minute before it; none enters then). FD-VWAP235: a share's session is the exchanges' 23/5 day.
+// `runVwapIndicator`): the signals of a closed candle (FD-VWAPHUG: at the close the EMA touches VWAP on) and the ones
+// still good late, the levels of a trade, and the session's end (its positions close a minute before it; none enters
+// then). FD-VWAP235: a share's session is the exchanges' 23/5 day.
 import type { BotMarket, BotSide, VwapConfig } from '../../shared/bot.ts';
-import type { VwapArmed, VwapIndResult, VwapIndSignal } from '../../shared/indicator/vwap-indicator.ts';
+import type { VwapIndResult, VwapIndSignal } from '../../shared/indicator/vwap-indicator.ts';
 import { sessionDayOf, SHARE_VWAP_ZONE } from '../../shared/indicator/vwap.ts';
 import { EARLY_CLOSE, earlyCloseDay, NIGHT_START, nyClock, nyToUtc, POST_END, REG_CLOSE, shareWeekday } from '../market/ext-hours.ts';
 
@@ -20,18 +20,14 @@ export interface VwapCandidate {
   side: BotSide;
   sl: number;
   tp: number;
-  /** The signal's candle (a cross on the candle in progress: its start). */
+  /** The signal's candle. */
   time: number;
-  /** The signal's entry: the cross level, or the close of its candle (a cross at the close). */
+  /** The signal's entry: the close of its candle (FD-VWAPHUG: the EMA touched VWAP at it). */
   entry: number;
-  /** The day's low (a SHORT: high) the unit counts from. */
+  /** FD-LOCALLOW: the local low (a SHORT: high) the unit counts from. */
   extreme: number;
-  /** When the signal entered, as the chart counts „no progress” from: its candle's start (at the cross) or end (at the close). */
-  at: number;
   /** A signal of a candle the bot did not enter on in time (FIX-LATEENTRY): its entry and its candle's time. */
   late?: { at: number; confirmTime: number };
-  /** At the cross, on the candle in progress (`vwapCrossCandidates`). */
-  cross?: true;
 }
 
 const dirOf = (side: BotSide) => (side === 'long' ? 1 : -1);
@@ -43,22 +39,21 @@ function stillGood(side: BotSide, entry: number, sl: number, tp: number, price: 
   return price > 0 && way > 0 && dir * (price - sl) > 0 && dir * (tp - price) > 0 && dir * (price - entry) <= VWAP_LATE_TOLERANCE * way * (1 + 1e-9);
 }
 
-const fromSignal = (s: VwapIndSignal, tfMs: number, late: boolean): VwapCandidate => ({
+const fromSignal = (s: VwapIndSignal, late: boolean): VwapCandidate => ({
   side: s.side,
   sl: s.sl,
   tp: s.tp,
   time: s.time,
   entry: s.entry,
   extreme: s.extreme,
-  at: s.level === null ? s.time + tfMs : s.time,
   ...(late ? { late: { at: s.entry, confirmTime: s.time } } : {}),
 });
 
 /**
  * The candidates at a closed candle (`newBar`; else a look without one): each side's latest signal, still active, not
  * taken before (`taken`: per side, the last signal's time entered), in the bot's direction, while the price now is still
- * good for it. One of the closed candle at its close is entered as it is; one at its cross the bot did not enter then (a
- * restart, a look missed), or of an earlier candle, is late.
+ * good for it. One of the closed candle at its close is entered as it is; one the bot did not enter then (a restart, a
+ * look missed: an earlier candle's) is late.
  */
 export function vwapCandidates(
   v: Pick<VwapIndResult, 'signals'>,
@@ -67,7 +62,6 @@ export function vwapCandidates(
   price: number,
   taken: Partial<Record<BotSide, number>> | undefined,
   newBar: boolean,
-  tfMs: number,
 ): VwapCandidate[] {
   const want = (side: BotSide) => cfg.direction === 'both' || cfg.direction === side;
   const out: VwapCandidate[] = [];
@@ -76,43 +70,11 @@ export function vwapCandidates(
     const s = [...v.signals].reverse().find((x) => x.side === side && x.bar <= closed);
     if (!s || s.outcome !== 'active' || s.provisional || taken?.[side] === s.time) continue;
     // A signal of the closed candle is the look's at that candle only (later it is late, at every look while good).
-    const atClose = newBar && s.bar === closed && s.level === null;
+    const atClose = newBar && s.bar === closed;
     if (!stillGood(side, s.entry, s.sl, s.tp, price)) continue;
-    out.push(fromSignal(s, tfMs, !atClose));
+    out.push(fromSignal(s, !atClose));
   }
   return out;
-}
-
-/**
- * FD-VWAPEMA §8: the entry at the cross. On the candle in progress (`now` inside it), a side ready on it (`armed`, from the
- * closed candles) whose level the price now reached: its entry is the level, or the candle's `open` when it opened past
- * it (as the chart's: the cross was in the gap), its levels the measured move from that entry. `open`: the candle's, or
- * the close before it when not read yet (a candle opens where the one before closed, give or take a tick).
- * `far`: reached, but the price is already past the tolerance (the look came too late in a fast move): not entered.
- */
-export function vwapCrossCandidates(
-  armed: readonly VwapArmed[],
-  cfg: Pick<VwapConfig, 'direction'>,
-  price: number,
-  now: number,
-  tfMs: number,
-  taken: Partial<Record<BotSide, number>> | undefined,
-  open: number,
-): { candidates: VwapCandidate[]; far: VwapCandidate[] } {
-  const candidates: VwapCandidate[] = [];
-  const far: VwapCandidate[] = [];
-  for (const a of armed) {
-    if (!(now >= a.time && now < a.time + tfMs)) continue;
-    if (!(cfg.direction === 'both' || cfg.direction === a.side) || taken?.[a.side] === a.time) continue;
-    const dir = dirOf(a.side);
-    if (!(price > 0 && dir * (price - a.level) >= 0)) continue;
-    const entry = Number.isFinite(open) && dir * (open - a.level) >= 0 ? open : a.level;
-    const unit = dir * (entry - a.extreme);
-    if (!(unit > 0)) continue;
-    const c: VwapCandidate = { side: a.side, sl: entry - (dir * unit) / 3, tp: entry + dir * unit, time: a.time, entry, extreme: a.extreme, at: a.time, cross: true };
-    (stillGood(a.side, entry, c.sl, c.tp, price) ? candidates : far).push(c);
-  }
-  return { candidates, far };
 }
 
 /** The stop loss and the take profit of a VWAP trade entered at `price`, or why it cannot be entered. */

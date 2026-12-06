@@ -4113,7 +4113,40 @@ Aplicația iOS primește profilurile, pornirea cu un grafic și șabloanele doar
 <li>în Safari, focusul sărea din câmpul de nume pe „Închide” la ~1,4 s după clic; fereastra (<code>Modal</code>) își așază acum focusul o singură dată, la deschidere;</li>
 <li>runda <a href="review-log.html#runda-406">406</a>.</li>
 </ul>
-Teste: tsc; 654; verificat în WebKit la 1440 și 390 px (șablon și profil salvate) și în Chrome. Nepublicat (nu s-a cerut deploy).</li>
+Teste: tsc; 654; verificat în WebKit la 1440 și 390 px (șablon și profil salvate) și în Chrome. Publicat (deploy d8feb2be, <code>/api/ping</code> 200 la 14:49:44 UTC, jurnal curat).</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fix-nostall">FIX-NOSTALL</a> / <a href="technical-design.html#td-nostall">TD</a> (5 dec., „Sunt două lumânări roșii destul de mici, asta nu poate să provoace o ieșire din trade”):
+<ul>
+<li>[DE] VWAP nu mai iese „fără avans” (o regulă care nu era în video): nici pe grafic, nici în Azi, nici la boți. Setările „Exit Without Progress” / „Minutes Without Progress” au dispărut;</li>
+<li>runda <a href="review-log.html#runda-407">407</a>.</li>
+</ul>
+Teste: tsc; suita rapidă 690/690; iOS 322/322; build-ul pornit pe o schemă de test. Publicat: oprit la 15:10:28 UTC, pornit la 15:12:05, <code>/api/ping</code> 200 la 15:13:03 UTC (~2 minute și 35 de secunde oprit); deploy 02e130af; fișierele servite sunt cele din build-ul local, fără „Without Progress”; jurnal curat. După deploy: testele botului VWAP pe baza de test, 10/10.
+<br>Pasul 2 (runda <a href="review-log.html#runda-408">408</a>): aplicația iOS deja instalată arăta tot ieșirea veche, pentru că nucleul graficului ei vine din pachetul aplicației. Serverul trimite acum în setări „Exit Without Progress” mereu oprită. Verificat cu nucleul exact de pe iPhone, pe ANT: zona ține 17:37–18:53. Teste: tsc; suita rapidă 690/690. Publicat: oprit la 15:22:55 UTC, pornit la 15:24:32, <code>/api/ping</code> 200 la 15:25:44 UTC; deploy c3bc6793; jurnal curat (doar un 429 de la coindesk, sursă de știri). În aplicație, după o închidere completă și redeschidere.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fd-locallow">FD-LOCALLOW</a> / <a href="technical-design.html#td-locallow">TD</a> (5 dec., „cum noi de mâine trecem la un trading de 23 de ore … regula asta cu minimul zilei dispare complet”; „dacă minimul este de așa natură încât să ne permită profit, intrăm. Dacă nu, nu intrăm”):
+<ul>
+<li>[DE] VWAP pornește de la minimul local (cel mai mic de la traversarea precedentă a EMA prin VWAP, sau de la începutul sesiunii), nu de la minimul zilei. SHORT: maximul local. O intrare pe minim;</li>
+<li>„No Entry Below Fees” (pornită) și „Round-Trip Fees %” (0,30, eToro): intră doar dacă ținta, în procente din intrare, depășește comisioanele dus-întors. Același prag pe grafic, în Azi și la boți; jurnalul boților spune ținta și pragul;</li>
+<li>pe datele reale (6 acțiuni, 1–4 dec., 1m): 47 de intrări cu minimul zilei; 168 cu minimul local, dintre care 47 cu ținta sub comisioane; 122 cu filtrul (29 TP, 86 SL, 7 la sfârșitul sesiunii), niciuna sub comisioane;</li>
+<li>rundele <a href="review-log.html#runda-409">409</a> și <a href="review-log.html#runda-410">410</a>.</li>
+</ul>
+Teste: tsc; suita rapidă 691/691; boții VWAP pe baza de test 11/11; <code>vwap-indicator</code> + <code>bots/vwap</code> 27/27; iOS 322/322 (simulatorul oprit); build-ul pornit pe o schemă de test, formularul verificat în WebKit (rândurile noi, câmpul inactiv cu bifa scoasă, salvarea). <code>ChartCore.js</code> refăcut. Publicat (cerut: „da”): oprit la 20:42:28 UTC, pornit la 20:44:05, <code>/api/ping</code> 200 la 20:45:04 UTC (~2 minute și 36 de secunde oprit); deploy 3bef83a1; fișierele servite sunt cele din build-ul local (cu „No Entry Below Fees”); jurnal curat. Aplicația iPhone / iPad primește regula doar printr-un build nou din Xcode.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fd-vwaphug">FD-VWAPHUG</a> / <a href="technical-design.html#td-vwaphug">TD</a> (5 dec., „EMA-ul practic a îmbrățișat bara VWAP-ului … să intrăm din nou în long și să ținem cont de minimul anterior”; „Marcarea … se face pe lumânarea pe care EMA traversează VWAP-ul”; „la inchidere este mult prea tarziu”; „da, fă așa”):
+<ul>
+<li>semnalul [DE] VWAP e pe prima lumânare care închide cu EMA 9 lipită de VWAP (la cel mult „EMA Touch %”, 0,01% din preț) sau dincolo de el, venind de sub el; intrarea e închiderea ei. Nivelul K (intrarea în timpul lumânării) e scos, și la boți;</li>
+<li>„EMA Hug Band %” (0,05%): o traversare după care EMA revine sub VWAP fără să se depărteze nu mută minimul local; după o tranzacție pierdută, cu EMA în bandă, se reintră de la același minim la atingerea următoare;</li>
+<li>SPCX 4 dec.: LONG 14:10 (SL 14:11), LONG 14:21 de la 134,60 (TP 14:35), SHORT 16:43 (TP 16:47). Pe 6 acțiuni (1–4 dec.): 106 intrări (29 TP, 70 SL, 7 la sfârșitul sesiunii), față de 122 (29 / 86 / 7);</li>
+<li>rundele <a href="review-log.html#runda-411">411</a> și <a href="review-log.html#runda-412">412</a>.</li>
+</ul>
+Teste: tsc; suita rapidă 689/689; boții VWAP pe baza de test 10/10; iOS 322/322 (simulatorul oprit); formularul verificat în WebKit. <code>ChartCore.js</code> refăcut. Publicat împreună cu FD-VWAPONE (deploy 0d42cd9a, 6 dec., 01:40 ora României). Aplicația iPhone / iPad primește regula doar printr-un build nou din Xcode.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="functional-design.html#fd-vwapone">FD-VWAPONE</a> / <a href="technical-design.html#td-vwapone">TD</a> (6 dec., pe BTC: „Nu există trade-uri care se suprapun în această strategie, de niciun fel”; la întrebări: ieșirea „c”, semnalul opus închide „da”, boții „da”; zona: „să se mărească live cu fiecare adăugare de lumânare”):
+<ul>
+<li>o singură tranzacție [DE] VWAP odată: un semnal opus o închide pe cea deschisă la intrarea lui; „Exit When EMA Touches VWAP” (pornită): ieșirea la închiderea lumânării pe care EMA atinge VWAP-ul înapoi; la fel la boți (o poziție pe simbol, apoi semnalul opus);</li>
+<li>zona risc / câștig a semnalului deschis se oprește la ultima lumânare și crește cu ea; liniile TP / SL păstrează „Levels Right Extension”;</li>
+<li>pe 6 acțiuni (1–4 dec.), la 1.500 $ × 5: 118 intrări, +361 $ din preț, 2.656 $ comisioane, −2.295 $ net;</li>
+<li>rundele <a href="review-log.html#runda-413">413</a> și <a href="review-log.html#runda-414">414</a>.</li>
+</ul>
+Teste: tsc; suita rapidă 695/695; boții VWAP pe baza de test 12/12; iOS 322/322 (simulatorul oprit); verificat în WebKit pe BTC/USDT 1m. <code>ChartCore.js</code> refăcut. Publicat (cerut: „ok, fă deploy”): oprit la 23:37:49 UTC, pornit la 23:39:28, <code>/api/ping</code> 200 la 23:40:28 UTC (~2 minute și 39 de secunde oprit); deploy 0d42cd9a; fișierele servite sunt cele din build-ul local (cu „Exit When EMA Touches VWAP”); jurnalul pornirii curat. Aplicația iPhone / iPad primește regula doar printr-un build nou din Xcode.</li>
+<li><input checked="" disabled="" type="checkbox"> <a href="research.html#20-momentul-și-take-profit-ul-cercetare-6-dec-2026">Cercetarea 20</a> (6 dec.): momentul prețului și take profit-ul semnalelor [DE] VWAP, pe 9 luni și 31 de simboluri. Momentul nu prezice TP-ul (cea mai bună măsură: 18% → 21%, pragul de zero e 25%); semnalele nu câștigă din preț, comisioanele iau 0,30% pe tranzacție. O cădere mai adâncă înainte de semnal nu aduce mai des o revenire cât ea (16–22%); la 1:2, TP 26,5% față de pragul de 33%, aceeași pierdere pe tranzacție (−24,6 $). Pe 5 min, 15 min și 1 h, la fel (20.7): riscul tranzacției (0,27–0,35%) e cât comisionul (0,30%). La Interactive Brokers (20.8): CFD 0,005 $ / acțiune, min. 1 $; costul 2,39 $ față de 22,50 $ pe tranzacție; net −4,5 $ față de −24,6 $ (fără cost: −2,08 $).</li>
+<li><input disabled="" type="checkbox"> Butonul » (dreapta jos) „nu mai duce până la lumânarea curentă, o face în pași”: nereprodus pe site (Chrome și WebKit, BTC/USDT și SPCX 1m, cu tragere înapoi: din prima apăsare, de fiecare dată); aștept detalii (platforma, graficul).</li>
 <li><input disabled="" type="checkbox"> Niciun commit.</li>
 </ul>
 </body></html>

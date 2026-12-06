@@ -130,7 +130,7 @@ export interface ChartModel {
     emaWidth: number;
     emaStyle: string;
     shapes: ReturnType<typeof vwapShapes>;
-    /** The TP / SL levels and FD-VWAPEMA's measured move (the day's low / high to the entry, with its label). */
+    /** The TP / SL levels and FD-VWAPEMA's measured move (FD-LOCALLOW: the local low / high to the entry, with its label). */
     segments: ReturnType<typeof vwapSegments>;
     /** FD-VWAPEMA: each signal's reward and risk zones (rectangles under the candles, their texts inside by an edge). */
     zones: ReturnType<typeof vwapZones>;

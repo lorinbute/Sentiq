@@ -584,10 +584,10 @@ export class BotService {
         ? ', fără filtrul scorului pieței („Aria trebuie să fie de acord” e oprită)'
         : p.direction === 'both' ? `: long când scorul pieței e cel puțin ${p.longMin}, short când e cel mult ${p.shortMax}` : p.direction === 'long' ? `, când scorul pieței e cel puțin ${p.longMin}` : `, când scorul pieței e cel mult ${p.shortMax}`;
       summary.push(
-        `Intră ${dirRo} pe semnalele [DE] VWAP de pe ${input.tf}, cu setările indicatorului: după ${p.direction === 'short' ? 'maximul' : 'minimul'} zilei, la traversarea EMA prin VWAP, fără să aștepte închiderea lumânării${p.direction === 'both' ? ' (short: de la maximul zilei, în jos)' : ''}${when}.${p.ai === 'confirm' ? ' AI-ul confirmă fiecare intrare.' : ''}`,
+        `Intră ${dirRo} pe semnalele [DE] VWAP de pe ${input.tf}, cu setările indicatorului: după un ${p.direction === 'short' ? 'maxim' : 'minim'} local, la închiderea lumânării pe care EMA atinge VWAP${p.direction === 'both' ? ' (short: de la un maxim local, de deasupra)' : ''}${when}, doar cu ținta peste comisioane.${p.ai === 'confirm' ? ' AI-ul confirmă fiecare intrare.' : ''}`,
       );
-      const levels = p.levels === 'move' ? 'TP la o unitate de la intrare, SL la o treime (unitatea: de la minimul / maximul zilei la intrarea semnalului; 1:3)' : `SL ${fmtNum(p.slPct)}% și TP ${fmtNum(p.tpPct)}% de la intrare (risc : câștig ${rrText(p.slPct, p.tpPct)})`;
-      summary.push(`${levels}. Iese și la o închidere înapoi peste / sub VWAP, dacă e bifată în setările [DE] VWAP, iar cu un minut înainte de sfârșitul sesiunii închide pozițiile.`);
+      const levels = p.levels === 'move' ? 'TP la o unitate de la intrare, SL la o treime (unitatea: de la minimul / maximul local la intrarea semnalului; 1:3)' : `SL ${fmtNum(p.slPct)}% și TP ${fmtNum(p.tpPct)}% de la intrare (risc : câștig ${rrText(p.slPct, p.tpPct)})`;
+      summary.push(`${levels}. Iese și când EMA atinge VWAP-ul înapoi sau la o închidere înapoi peste / sub VWAP, dacă sunt bifate în setările [DE] VWAP, și la un semnal opus (o singură poziție odată); cu un minut înainte de sfârșitul sesiunii închide pozițiile.`);
       const reach = scoreReach(p.weights);
       if (p.areaVeto && p.direction !== 'short' && p.longMin > reach) warnings.push(`Cu ponderile alese, scorul pieței ajunge cel mult la ${fmtNum(reach, 1)}: cu minimul ${p.longMin}, botul nu intră niciodată long.`);
       const weightSum = VWAP_WEIGHT_KEYS.reduce((a, k) => a + p.weights[k], 0);

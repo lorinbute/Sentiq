@@ -2043,6 +2043,126 @@ Regulile s-au ales doar pe D și V, cu parametrii din literatură (RSI 2, SMA 20
 <li>Scripturile: <code>scripts/run2.ts</code> și <code>scripts/hyp2.ts</code>; rezultatele în <code>run2.txt</code> și <code>hyp2.txt</code>.</li>
 </ul>
 
+<h2 id="20-momentul-și-take-profit-ul-cercetare-6-dec-2026">20. Momentul prețului și take profit-ul semnalelor [DE] VWAP (cercetare 6 dec 2026)</h2>
+<p>Întrebarea (6 dec. 2026): „Nu există nicio modalitate să ne dăm seama, pe baza momentului pe care îl are prețul, dacă următoarea tranzacție pe care o semnalizăm are șansa să ajungă la take profit?”</p>
+<h3>20.1 Datele și metoda (fixate înainte de rezultate)</h3>
+<ul>
+<li>CNBC, lumânări de 1 minut cu orele extinse (04:00–20:00 New York), 31 de simboluri: SPY, QQQ, AAPL, MSFT, NVDA, AMZN, META, GOOGL, TSLA, AMD, NFLX, AVGO, PLTR, COIN, MSTR, SMCI, MU, INTC, BA, JPM, UBER, SHOP, CRM, ORCL, SOFI, HOOD, MARA, RKLB, CRWV, SPCX, ANT (ANT doar din 19 nov., SPCX fără mar.–mai).</li>
+<li>Motorul de acum ([DE] VWAP cu FD-VWAPHUG și FD-VWAPONE), setările implicite: aceleași semnale ca pe grafic. 25.759 de semnale închise între 1 mar. și 4 dec. 2026.</li>
+<li>Comisionul eToro: 0,15% la deschidere și 0,15% din valoarea la închidere. Dolarii: 1.500 $ × 5 = 7.500 $ pe tranzacție.</li>
+<li>Cinci măsuri la închiderea lumânării semnalului, în direcția tranzacției: panta EMA 9 pe 3 lumânări; schimbarea prețului pe 5 lumânări; RSI 14; volumul lumânării față de media celor 20 dinainte; mărimea țintei (distanța intrare – extrem, în % din preț).</li>
+<li>Alegerea pe martie–august (A, 17.000 de semnale): cvintile; 40 de filtre (fiecare măsură, de la un prag în sus sau sub el, cel puțin 20% din semnale). Se alege filtrul cu cea mai bună medie netă, doar dacă bate restul semnalelor cu t ≥ 3. Testul pe septembrie – 4 decembrie (T, 8.759 de semnale), o singură dată, cu pragurile din A.</li>
+</ul>
+<h3>20.2 Toate semnalele</h3>
+<table>
+<thead><tr><th>Perioada</th><th>Semnale</th><th>TP</th><th>SL</th><th>Din preț / tranz.</th><th>După comisioane / tranz.</th><th>$ / tranz. (7.500 $)</th></tr></thead>
+<tbody>
+<tr><td>A (mar.–aug.)</td><td>17.000</td><td>18,5%</td><td>58,9%</td><td>−0,033%</td><td>−0,333%</td><td>−24,97</td></tr>
+<tr><td>T (sep.–4 dec.)</td><td>8.759</td><td>19,9%</td><td>58,5%</td><td>−0,017%</td><td>−0,317%</td><td>−23,81</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Restul ieșirilor: la VWAP (21%) și la sfârșitul sesiunii (1%). Ținuta mediană: 7 lumânări. LONG și SHORT la fel.</li>
+<li>Cu ținta la 3 riscuri, TP-ul trebuie atins în 25% din cazuri doar ca tranzacția să iasă pe zero înainte de comisioane. Semnalele îl ating în 19–20%.</li>
+<li>Pe partea sesiunii (doar descriptiv): sesiunea normală 21–22% TP, din preț −0,006% / +0,008%; înainte de deschidere și după închidere mai slab (10–19% TP). Niciuna nu acoperă comisioanele.</li>
+</ul>
+<h3>20.3 Momentul</h3>
+<table>
+<thead><tr><th>Măsura</th><th>TP, cel mai mic → cel mai mare cvintil (A)</th><th>Din preț / tranz., cvintilele (A)</th><th>Pe T</th></tr></thead>
+<tbody>
+<tr><td>Panta EMA (3 lum.)</td><td>16,3% → 19,6%</td><td>−0,04% … −0,02%</td><td>la fel (17,9% → 20,9%)</td></tr>
+<tr><td>Prețul pe 5 lum.</td><td>15,2% → 19,9%, SL 47% → 65%</td><td>−0,04% … −0,03%</td><td>la fel</td></tr>
+<tr><td>RSI 14</td><td>17–19%, fără ordine</td><td>−0,04% … −0,03%</td><td>la fel</td></tr>
+<tr><td>Volum / media 20</td><td>14,0% (volum mic) → 20–21%</td><td>−0,07% … +0,00%</td><td>la fel (16,3% → 20–22%)</td></tr>
+<tr><td>Mărimea țintei</td><td>19,5% → 16,7%, SL 68% → 45%</td><td>−0,02% … −0,04%</td><td>la fel</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Filtrul ales pe A: volumul lumânării semnalului cel puțin 0,665 din media celor 20 dinainte (t 3,2). Pe T a ținut direcția: TP 21,3% față de 18,1% la restul, din preț +0,002% față de −0,043%. După comisioane, însă: −0,298% pe tranzacție (−22,38 $), cu t −24 pe zile.</li>
+<li>Celelalte măsuri nu trec pragul. Panta EMA, prețul pe 5 lumânări și RSI-ul mută TP-ul cu 2–4 puncte, fără să schimbe rezultatul din preț.</li>
+</ul>
+<h3>20.4 Concluzia</h3>
+<ul>
+<li>Momentul de la intrare nu arată dacă un semnal [DE] VWAP ajunge la take profit. Cea mai bună măsură (volumul lumânării) duce TP-ul de la 18% la 21%; ar trebui să treacă de 25% doar pentru zero înainte de comisioane.</li>
+<li>Pe 1 minut, semnalele nu câștigă nimic din preț (−0,02% … −0,03% pe tranzacție, pe 9 luni și 31 de simboluri), iar comisioanele iau 0,30%. La 1.500 $ × 5, o poziție odată: în medie −24 $ pe tranzacție, ~30 de tranzacții pe zi pe cele 31 de simboluri; cei 1.500 $ s-ar termina în a doua zi.</li>
+<li>Nicio setare nu a fost potrivită pe rezultate. Scripturile și datele: în scratchpad-ul sesiunii (<code>momentum/</code>).</li>
+</ul>
+<h3>20.5 Căderea dinainte de semnal (întrebarea din 6 dec.)</h3>
+<p>„Ce se întâmplă cu tranzacțiile care au înainte de semnal o mișcare în sensul opus mai mare, mai adâncă? … Vreau să știu dacă contează volatilitatea. Dacă o cădere de preț mare duce la o recuperare sau o revenire la fel de mare sau mai mare, care se duce … la take profit.” Și: „dacă putem să scădem acel reward de la 3 la 2 și să recalculăm rata de succes și inclusiv profitul.”</p>
+<ul>
+<li>Unitatea (intrare − minim) e chiar căderea de sub VWAP, iar TP-ul e la o unitate deasupra intrării. Deci „revine cât a căzut” = TP. Am măsurat și dacă prețul ajunge acolo înainte de SL, în aceeași sesiune, oricare ar fi ieșirile.</li>
+<li>Adâncimea în trei feluri, cu pragurile din A (mar.–aug.) și aceleași pe T (sep.–4 dec.): în % din preț; în ATR 14 de 1 minut, adică față de volatilitatea de atunci; câte lumânări au trecut de la minim la semnal (cât de repede e V-ul).</li>
+</ul>
+<table>
+<thead><tr><th>Căderea</th><th>TP (A / T)</th><th>Revine cât a căzut, oricare ar fi ieșirile (A / T)</th><th>SL (A / T)</th><th>Ieșit la VWAP (A / T)</th><th>$ / tranz. (A / T)</th></tr></thead>
+<tbody>
+<tr><td>Cea mai mică cincime, în %</td><td>19,5% / 20,6%</td><td>21,4% / 22,1%</td><td>67,6% / 68,3%</td><td>12% / 10%</td><td>−23,80 / −23,58</td></tr>
+<tr><td>Cea mai mare cincime, în %</td><td>16,7% / 18,0%</td><td>20,4% / 20,6%</td><td>44,5% / 42,3%</td><td>37% / 37%</td><td>−25,69 / −23,69</td></tr>
+<tr><td>Cele mai adânci 5%, în % (de la 2,74%)</td><td>12,6% / 14,7%</td><td>16,6% / 17,0%</td><td>32,5% / 30,6%</td><td>51% / 51%</td><td>−26,72 / −25,44</td></tr>
+<tr><td>Cea mai mică cincime, în ATR</td><td>21,2% / 21,5%</td><td>22,4% / 22,6%</td><td>70,8% / 70,3%</td><td>8% / 8%</td><td>−24,50 / −24,40</td></tr>
+<tr><td>Cea mai mare cincime, în ATR (de la 6,4 ATR)</td><td>15,1% / 16,9%</td><td>19,9% / 21,1%</td><td>35,2% / 34,7%</td><td>47% / 45%</td><td>−24,02 / −22,76</td></tr>
+<tr><td>Cele mai adânci 10%, în ATR (de la 8 ATR)</td><td>12,8% / 15,9%</td><td>18,4% / 21,2%</td><td>25,7% / 23,2%</td><td>58% / 57%</td><td>−24,17 / −21,36</td></tr>
+<tr><td>V rapid (minimul cu cel mult 5 lumânări înainte)</td><td>19,1% / 20,4%</td><td>20,4% / 21,6%</td><td>72,6% / 72,6%</td><td>8% / 6%</td><td>−26,66 / −25,42</td></tr>
+<tr><td>V lent (minimul cu 27+ lumânări înainte)</td><td>15,0% / 17,8%</td><td>20,0% / 22,0%</td><td>36,3% / 36,1%</td><td>47% / 43%</td><td>−25,19 / −21,67</td></tr>
+</tbody>
+</table>
+<ul>
+<li>O cădere mai mare nu aduce mai des o revenire la fel de mare: prețul revine cât a căzut în 20–22% din cazuri la orice adâncime, iar la cele mai adânci mai rar (16–19%). Un preț care s-ar mișca la întâmplare ar ajunge la +3 riscuri înaintea lui −1 în 25% din cazuri.</li>
+<li>La căderile adânci SL-ul e mai departe (o treime dintr-o unitate mare), deci e atins mai rar. Dar EMA atinge VWAP-ul înapoi înainte de TP: aproape jumătate ies la VWAP. Din preț, nicio cincime nu câștigă nimic (−0,06% … +0,05%, fără aceeași direcție pe A și pe T).</li>
+</ul>
+<h3>20.6 Risc / câștig 1:2</h3>
+<p>SL-ul rămâne la o treime de unitate, TP-ul vine la două treimi (2 riscuri). Aceleași reguli și aceleași intrări (filtrul de comisioane pe unitate, ca acum). Pe o copie a motorului care, cu ținta de acum, dă exact semnalele motorului real.</p>
+<table>
+<thead><tr><th></th><th>Semnale</th><th>TP</th><th>SL</th><th>Ieșit la VWAP</th><th>Din preț / tranz.</th><th>După comisioane / tranz.</th><th>$ / tranz. (7.500 $)</th></tr></thead>
+<tbody>
+<tr><td>1:3 (acum), A / T</td><td>17.000 / 8.759</td><td>18,5% / 19,9%</td><td>58,9% / 58,5%</td><td>21,5% / 20,2%</td><td>−0,033% / −0,017%</td><td>−0,333% / −0,317%</td><td>−24,97 / −23,81</td></tr>
+<tr><td>1:2, A / T</td><td>16.996 / 8.759</td><td>25,9% / 27,6%</td><td>54,9% / 54,3%</td><td>18,5% / 17,3%</td><td>−0,032% / −0,022%</td><td>−0,332% / −0,322%</td><td>−24,86 / −24,17</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Cu 1:2, TP-ul e atins mai des (19% → 26,5%), dar pragul de zero urcă și el: cu ținta la 2 riscuri, TP-ul trebuie atins în 33% din cazuri. Din preț rezultatul rămâne același (−0,03% pe tranzacție), iar după comisioane −24,6 $ pe tranzacție, ca la 1:3.</li>
+<li>O poziție odată pe cele 31 de simboluri: 1:2 face mai multe tranzacții (~37 pe zi, față de ~30), fiindcă se închid mai repede, deci pierde mai mult pe zi.</li>
+<li>Concluzia: problema nu e ținta. Prețul de după semnal nu are o direcție, deci orice raport risc / câștig dă zero din preț și pierde comisioanele.</li>
+</ul>
+<h3>20.7 Se poate repara intrarea? (întrebarea din 6 dec.)</h3>
+<p>„Păi și dacă intrarea este problema, cum am putea noi să o rezolvăm, bazându-te pe datele pe care le ai?”</p>
+<table>
+<thead><tr><th>Lumânări</th><th>Semnale (A / T)</th><th>TP (A / T)</th><th>Din preț / tranz. (A / T)</th><th>$ / tranz. (A / T)</th><th>Riscul median (SL)</th><th>Comisionul, în riscuri</th></tr></thead>
+<tbody>
+<tr><td>1 min</td><td>17.000 / 8.759</td><td>18,5% / 19,9%</td><td>−0,033% / −0,017%</td><td>−24,97 / −23,81</td><td>0,27%</td><td>1,11</td></tr>
+<tr><td>5 min</td><td>12.085 / 6.417</td><td>16,4% / 17,8%</td><td>−0,030% / −0,009%</td><td>−24,73 / −23,15</td><td>0,33%</td><td>0,92</td></tr>
+<tr><td>15 min</td><td>6.935 / 3.602</td><td>12,6% / 13,4%</td><td>−0,039% / −0,002%</td><td>−25,46 / −22,67</td><td>0,35%</td><td>0,86</td></tr>
+<tr><td>1 h</td><td>1.516 / 810</td><td>6,8% / 7,0%</td><td>−0,042% / −0,058%</td><td>−25,64 / −26,83</td><td>0,33%</td><td>0,91</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Aceleași reguli, setările implicite, lumânări făcute din cele de 1 minut (aceleași 31 de simboluri și perioade). Niciun interval nu e pe plus, nici înainte de comisioane.</li>
+<li>Riscul unei tranzacții (o treime din cădere) e în mediană 0,27–0,35% din preț, iar comisionul dus-întors e 0,30%. Fiecare tranzacție pornește cu ~1 risc pierdut. La 1:3, ca să iasă pe zero după comisioane, TP-ul ar trebui atins în ~52% din cazuri; la 1:2, în ~70%. Semnalele îl ating în 7–27%.</li>
+<li>Pe graficul intraday, nimic din ce am măsurat nu arată direcția: Slingshot (26.783 de semnale, §18.10), trecerile VWAP (§19), [DE] VWAP (25.759 pe 1 minut, plus 5 min, 15 min, 1 h), cu momentul, volumul, RSI, adâncimea, volatilitatea, viteza V-ului, partea sesiunii, panta VWAP, retestul, ziua. Din preț: între −0,06% și +0,05% pe tranzacție. Încă un filtru căutat pe aceleași date ar ieși bun din întâmplare (ca volumul la 20.3) și ar pierde apoi.</li>
+<li>Ce rămâne, din date: (1) singurul efect care a ținut 25 de ani, închiderea slabă a indicelui (zilnic, §18.6–18.12): ~110–160 $ pe lună la 10.000 $, fără levier, cu acțiuni reale; (2) metoda manuală a utilizatorului: de măsurat pe tranzacțiile lui sau din descrierea lui, apoi testată pe aceste date.</li>
+</ul>
+<h3>20.8 Același tip de tranzacții la Interactive Brokers (6 dec.)</h3>
+<p>„Deci problema reală este comisionul, nu metoda. Caută, te rog, care este comisionul pentru același tip de tranzacții la interactive brokers.”</p>
+<ul>
+<li>Clienții din România au contul la Interactive Brokers Ireland (IBIE; IB Central Europe a fost unită cu ea la 1 aug. 2024). Regula „pattern day trader” nu se aplică acestor conturi.</li>
+<li>CFD pe acțiuni americane (ca la eToro: levier, LONG și SHORT): 0,005 USD pe acțiune, minimum 1 USD pe ordin, toate taxele incluse (până la 300.000 de acțiuni pe lună). Levierul de retail în UE pe CFD-uri pe acțiuni e 5:1. IBKR dă CFD-uri pe peste 3.500 de acțiuni și ETF-uri americane și noaptea (20:00–03:50 New York); de verificat pentru fiecare simbol.</li>
+<li>Acțiuni reale, „IBKR Pro Fixed”: 0,005 USD pe acțiune, minimum 1 USD, maximum 1% din valoare. Plus taxa SEC la vânzare (0,0000206 × valoarea) și CAT (0,000003 × cantitatea). „Tiered”: 0,0035 USD pe acțiune, minimum 0,35 USD, plus taxele bursei și ale clearing-ului. Marja pe acțiuni americane pe pagina IBIE: 25% intraday (4:1), 50% peste noapte (2:1).</li>
+<li>Niciun calcul nu pune spread-ul (prețul de intrare și de ieșire e închiderea lumânării). Cu ordine la piață, spread-ul se adaugă la ambele, mai mare înainte de deschidere și după închidere.</li>
+</ul>
+<table>
+<thead><tr><th>Costul</th><th>Poziția</th><th>Din preț / tranz.</th><th>Costul / tranz.</th><th>Net / tranz. (A / T)</th></tr></thead>
+<tbody>
+<tr><td>eToro CFD, 0,15% pe parte</td><td>7.500 $ (1.500 × 5)</td><td>−2,08 $</td><td>22,50 $ (0,30%)</td><td>−24,97 / −23,81 $</td></tr>
+<tr><td>IBKR CFD, 0,005 $ / acțiune, min. 1 $</td><td>7.500 $ (1.500 × 5)</td><td>−2,08 $</td><td>2,39 $ (0,032%)</td><td>−4,84 / −3,75 $</td></tr>
+<tr><td>IBKR acțiuni, Fixed, marjă intraday</td><td>6.000 $ (1.500 × 4)</td><td>−1,66 $</td><td>2,39 $ (0,040%)</td><td>−4,34 / −3,48 $</td></tr>
+<tr><td>Fără niciun cost</td><td>7.500 $</td><td>−2,08 $</td><td>0</td><td>−2,47 / −1,31 $</td></tr>
+</tbody>
+</table>
+<ul>
+<li>Aceleași 25.759 de tranzacții [DE] VWAP (1 minut, 31 de simboluri, 1 mar. – 4 dec. 2026), cu prețul fiecăreia (numărul de acțiuni = poziția / prețul).</li>
+<li>La IBKR costul e de ~9 ori mai mic: 2,39 $ față de 22,50 $ pe tranzacție. Pierderea scade de la ~24,6 $ la ~4,5 $ pe tranzacție, dar rămâne pierdere: fără niciun cost, semnalele pierd 2,08 $ pe tranzacție din preț. O poziție odată, ~30 de tranzacții pe zi: ~−135 $ pe zi la IBKR CFD; cei 1.500 $ s-ar termina în ~11 zile de tranzacționare, față de 2 la eToro.</li>
+<li>Concluzia: comisionul eToro face din zero o pierdere mare; IBKR o micșorează de ~5 ori, dar metoda nu are câștig din preț de acoperit cu el.</li>
+</ul>
 <h2 id="surse">Surse</h2>
 <ul>
 <li>PyneCore <code>ta.py</code>, <code>safe_convert.py</code>, <code>_math_stateful.py</code> — github.com/PyneSys/pynecore</li>
@@ -2066,6 +2186,8 @@ Regulile s-au ales doar pe D și V, cu parametrii din literatură (RSI 2, SMA 20
 <li>Prețurile în afara sesiunii: <a href="https://twelvedata.com/docs/market-data/time-series">Twelve Data — Time series (prepost)</a>, <a href="https://governancebeat.cooley.com/24-hour-trading-nasdaqs-faqs-and-secs-roundtable/">Cooley — Nasdaq 24-hour trading</a>, <a href="https://www.forbes.com/sites/investor/2026/11/11/24-hour-trading-is-coming-to-us-stock-markets/">Forbes — 24-hour trading is coming</a>, <a href="https://tradesatnight.com/nasdaq-23-hour-trading-december-6/">Nasdaq 23-hour trading, 6 dec.</a>, <a href="https://www.quodd.com/insights/overnight-api-now-live-24-5-market-data-access">QUODD Overnight API</a>, <a href="https://databento.com/blog/blue-ocean-ats-now-available">Databento — Blue Ocean ATS</a>, <a href="https://docs.alpaca.markets/docs/245-trading">Alpaca — 24/5 Trading</a></li>
 <li>Slingshot pe istoric lung (17): <a href="https://my.tradingview.com/script/GE7tSQK1-CM-Sling-Shot-System">ChrisMoody — CM Sling Shot System (TradingView, 2014; EMA 38 / 62, pe zilnic; autorul: nu e făcut pentru piețe laterale)</a>, <a href="https://www.sfi.ch/de/publications/n-24-97-beat-the-market-an-effective-intraday-momentum-strategy-for-s-p500-etf-spy">Zarattini, Aziz, Barbon — Beat the Market: An Effective Intraday Momentum Strategy for SPY (SFI 24-97)</a>, <a href="https://www.cxoadvisory.com/momentum-investing/complex-intraday-time-series-momentum-strategy-applied-to-spy/">CXO Advisory — rezumatul regulilor</a>, <a href="https://www.fernuni-hagen.de/igas/docs/cesa_wp_14.pdf">autocorelația randamentelor intraday (negativă în jur de 15 min)</a>, <a href="https://arxiv.org/pdf/1005.3535.pdf">Heston, Korajczyk, Sadka — Intraday patterns</a>, <a href="https://etoro.com/trading/fees/cfd-spreads/">eToro — CFD spreads (0,15% pe fiecare parte la acțiuni)</a></li>
 <li>Un instrument nou pentru acțiuni (18): <a href="https://github.com/fja05680/sp500">fja05680 — componența istorică a S&amp;P 500</a>, <a href="https://arxiv.org/html/2306.12434v1">Internal bar strength pe ETF-uri de țară (arXiv 2306.12434, cu trimitere la Pagonidis)</a>, <a href="https://quantpedia.com/strategies/mean-reversion-effect-in-country-equity-indexes">Quantpedia — Mean reversion effect in country equity indexes</a>, <a href="https://chartschool.stockcharts.com/table-of-contents/trading-strategies-and-models/trading-strategies/rsi-2">StockCharts — RSI(2) (Connors)</a>, <a href="https://turingtrader-com.web.app/portfolios/clenow-stocks-on-the-move">Clenow — Stocks on the Move (rezumatul regulilor)</a>, <a href="https://typeset.io/pdf/the-52-week-high-and-momentum-investing-4u9j16d52p.pdf">George, Hwang — The 52-week high and momentum investing (2004)</a>, <a href="https://researchonline.lse.ac.uk/id/eprint/87481">Lou, Polk, Skouras — A tug of war: overnight versus intraday expected returns (2019)</a>, <a href="https://anderson-review.ucla.edu/is-post-earnings-announcement-drift-a-thing-again">UCLA Anderson Review — deriva de după rezultate (Martineau)</a>, <a href="https://www.alexandria.unisg.ch/entities/publication/ab50f49b-4d5c-4aa8-aaa1-af7a4c131008">Zarattini, Barbon, Aziz — A Profitable Day Trading Strategy for the U.S. Equity Market (ORB pe „stocks in play”)</a>, <a href="https://www.etoro.com/trading/fees/">eToro — comisioane</a>, <a href="https://www.etoro.com/wp-content/uploads/2026/07/RO-EU-CFD-ETF-Final-26.12.2025.pdf">eToro — documentul KID „CFD pe ETF” (RO)</a>, <a href="https://www.interactivebrokers.com/support/faq/content/1117389637">Interactive Brokers — PRIIPs (de ce ETF-urile americane nu se vând clienților din UE)</a>, <a href="https://massive.com/pricing">Massive (fostul Polygon.io) — prețuri</a></li>
+<li>Interactive Brokers (20.8): <a href="https://www.interactivebrokers.ie/en/pricing/commissions-stocks.php?re=amer">IBKR Ireland — comisioane acțiuni (SUA)</a>, <a href="https://www.interactivebrokers.ie/en/pricing/commissions-cfd-share.php?region=americas">IBKR Ireland — CFD pe acțiuni (SUA)</a>, <a href="https://www.interactivebrokers.com/support/faq/content/non-u-s-residents-subject-28216926">IBKR — regula „pattern day trader” pentru nerezidenții SUA</a>, <a href="https://ibkb.interactivebrokers.com/tag/account-structures?page=1">IBKR — unirea IBCE cu IBIE</a>, <a href="https://interactivebrokers.ie/de/trading/margin-stocks.php">IBKR Ireland — marja pe acțiuni</a>, <a href="https://www.marketsmedia.com/interactive-brokers-further-expands-overnight-trading">MarketsMedia — CFD-uri IBKR noaptea</a></li>
+<li>Momentul și take profit-ul (20): <a href="https://www.cnbc.com/">CNBC — lumânări de 1 minut cu orele extinse</a></li>
 <li>Strategia VWAP (19): <a href="https://affordableindicators.com/articles/vwap-trading-strategy-futures/">Pullback, reclaim, fade (VWAP pe futures)</a>, <a href="https://chartsnipe.com/blog/vwap-bands-trading">How to trade VWAP bands (and when not to)</a>, <a href="https://www.tradingsim.com/blog/vwap-indicator-guide">TradingSim — VWAP indicator guide</a>, <a href="https://satotrades.com/guides/vwap-trading-strategy">VWAP pe ES / NQ: anchored VWAP, bounces, fades</a>, <a href="https://www.luxalgo.com/library/concept/vwap-bands.md">LuxAlgo — VWAP bands</a>, <a href="https://alphatrends.net/anchored-vwap/">Brian Shannon (AlphaTrends) — Anchored VWAP</a>, <a href="https://trendspider.com/learning-center/anchored-vwap-trading-strategies/">TrendSpider — Anchored VWAP strategies</a>, <a href="https://concretumgroup.com/volume-weighted-average-price-vwap-the-holy-grail-for-day-trading-systems/">Zarattini, Aziz — Volume Weighted Average Price (VWAP): The Holy Grail for Day Trading Systems (2023)</a>, <a href="https://x.com/QuantifiedStrat/status/2098764314605732202">QuantifiedStrategies — replicarea cu 1 cent de slippage</a>, <a href="https://www.coinquant.ai/blog/vwap-strategy-on-bitcoin-what-3-months-of-intraday-backtest-data-shows">Coinquant — VWAP pe Bitcoin, 3 luni de backtest</a>, <a href="https://data.binance.vision/">Binance — date publice (lumânări de 1 minut)</a></li>
 </ul>
 </body></html>

@@ -466,10 +466,10 @@ export function BotFormView({ form, setForm, edit, onDone, onCancel }: { form: B
               <Seg label="Stop loss și take profit" value={form.vwap.levels} options={[{ value: 'move', label: VWAP_LEVELS_RO.move }, { value: 'percent', label: VWAP_LEVELS_RO.percent }]} onChange={(v) => setVwap({ levels: v })} />
             </Field>
             <p className="text-[12.5px] text-muted sm:col-span-2">
-              <span className="text-text">Semnalul</span> e al indicatorului [DE] VWAP, cu setările lui de pe grafic: după minimul zilei (sub VWAP), EMA (implicit 9) traversează în sus un VWAP plat sau în coborâre (short: invers, de la maximul zilei, printr-un VWAP plat sau în urcare). Botul intră la traversare, fără să aștepte închiderea lumânării.{' '}
-              <span className="text-text">Mișcarea măsurată:</span> unitatea e distanța de la minimul zilei la intrarea semnalului; take profit-ul la o unitate, stop loss-ul la o treime (1:3), trimise amândouă la broker.{' '}
+              <span className="text-text">Semnalul</span> e al indicatorului [DE] VWAP, cu setările lui de pe grafic: după un minim local (sub VWAP; cel mai mic de la traversarea precedentă), EMA (implicit 9) atinge, venind de sub el, un VWAP plat sau în coborâre (short: invers, de la un maxim local, un VWAP plat sau în urcare). Botul intră la închiderea acelei lumânări, doar dacă ținta trece de comisioanele dus-întors.{' '}
+              <span className="text-text">Mișcarea măsurată:</span> unitatea e distanța de la minimul local la intrarea semnalului; take profit-ul la o unitate, stop loss-ul la o treime (1:3), trimise amândouă la broker.{' '}
               <span className="text-text">Risc / câștig:</span> SL și TP la procentele tale de la intrare.{' '}
-              Botul iese și la o închidere înapoi peste / sub VWAP, dacă e bifată în setările indicatorului, iar cu un minut înainte de sfârșitul sesiunii închide.
+              Botul iese și când EMA atinge VWAP-ul înapoi sau la o închidere înapoi peste / sub VWAP, dacă sunt bifate în setările indicatorului, și la un semnal opus (o singură poziție odată); cu un minut înainte de sfârșitul sesiunii închide.
             </p>
             {form.vwap.levels === 'percent' && (
               <>

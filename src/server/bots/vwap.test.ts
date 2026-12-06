@@ -1,63 +1,84 @@
-// FD-VWAPEMA: the VWAP bot's pure parts: the signals it may enter at a closed candle, the entry at the cross on the candle
-// in progress, the levels of a trade.
+// FD-VWAPEMA: the VWAP bot's pure parts: the signals it may enter at a closed candle (FD-VWAPHUG: at the close the EMA
+// touched VWAP on), the levels of a trade, FD-VWAPONE a position's exits at a close.
 import { describe, expect, it } from 'vitest';
-import type { VwapArmed, VwapIndSignal } from '../../shared/indicator/vwap-indicator.ts';
-import { inVwapSession, shareSessionDay, shareWeekday, vwapCandidates, vwapCrossCandidates, vwapLevelsFor, vwapSessionEnd, vwapSessionKey } from './vwap.ts';
+import type { VwapIndSignal } from '../../shared/indicator/vwap-indicator.ts';
+import { inVwapSession, shareSessionDay, shareWeekday, vwapCandidates, vwapLevelsFor, vwapSessionEnd, vwapSessionKey } from './vwap.ts';
+import { vwapCloseExit, type VwapBar } from './engine.ts';
+import { price } from './format.ts';
+import type { BotPosition } from './state.ts';
+import { DEFAULT_VWAP_IND_PARAMS } from '../../shared/indicator/vwap-params.ts';
+import type { VwapIndResult } from '../../shared/indicator/vwap-indicator.ts';
 
 const MIN = 60_000;
-const sig = (s: Partial<VwapIndSignal>): VwapIndSignal => ({ side: 'long', bar: 5, time: 5 * MIN, entry: 100, sl: 98, tp: 106, extreme: 94, extremeBar: 1, level: 100, outcome: 'active', provisional: false, ...s });
+const sig = (s: Partial<VwapIndSignal>): VwapIndSignal => ({ side: 'long', bar: 5, time: 5 * MIN, entry: 100, sl: 98, tp: 106, extreme: 94, extremeBar: 1, outcome: 'active', provisional: false, ...s });
 const both = { direction: 'both' as const };
 
 describe('the VWAP bot: the signals of a closed candle', () => {
-  it('a cross at the close of the closed candle is entered as it is; one at its level (a look missed) and older ones are late', () => {
-    const atClose = vwapCandidates({ signals: [sig({ level: null })] }, 5, both, 100.2, undefined, true, MIN);
-    expect(atClose).toEqual([{ side: 'long', sl: 98, tp: 106, time: 5 * MIN, entry: 100, extreme: 94, at: 6 * MIN }]);
-    const atLevel = vwapCandidates({ signals: [sig({})] }, 5, both, 100.2, undefined, true, MIN);
-    expect(atLevel[0]).toMatchObject({ at: 5 * MIN, late: { at: 100, confirmTime: 5 * MIN } });
-    // A look without a new candle: late.
-    expect(vwapCandidates({ signals: [sig({ level: null })] }, 5, both, 100.2, undefined, false, MIN)[0]?.late).toBeDefined();
+  it('the signal of the closed candle is entered as it is at that look; later (a look missed, an older candle’s) it is late', () => {
+    const atClose = vwapCandidates({ signals: [sig({})] }, 5, both, 100.2, undefined, true);
+    expect(atClose).toEqual([{ side: 'long', sl: 98, tp: 106, time: 5 * MIN, entry: 100, extreme: 94 }]);
+    // A look without a new candle, or a candle later: late.
+    expect(vwapCandidates({ signals: [sig({})] }, 5, both, 100.2, undefined, false)[0]).toMatchObject({ late: { at: 100, confirmTime: 5 * MIN } });
+    expect(vwapCandidates({ signals: [sig({})] }, 6, both, 100.2, undefined, true)[0]).toMatchObject({ late: { at: 100, confirmTime: 5 * MIN } });
+    // A signal forming (the candle not closed): none.
+    expect(vwapCandidates({ signals: [sig({ provisional: true })] }, 5, both, 100.2, undefined, true)).toEqual([]);
   });
 
   it('only an active one, not taken, in the bot’s direction, while the price is within 10% of the way to the take profit', () => {
     const s = sig({});
-    expect(vwapCandidates({ signals: [sig({ outcome: 'tp' })] }, 5, both, 100, undefined, true, MIN)).toEqual([]);
-    expect(vwapCandidates({ signals: [s] }, 5, both, 100, { long: 5 * MIN }, true, MIN)).toEqual([]);
-    expect(vwapCandidates({ signals: [s] }, 5, { direction: 'short' }, 100, undefined, true, MIN)).toEqual([]);
-    expect(vwapCandidates({ signals: [s] }, 5, both, 100.6, undefined, true, MIN)).toHaveLength(1);
-    expect(vwapCandidates({ signals: [s] }, 5, both, 100.61, undefined, true, MIN)).toEqual([]);
+    expect(vwapCandidates({ signals: [sig({ outcome: 'tp' })] }, 5, both, 100, undefined, true)).toEqual([]);
+    expect(vwapCandidates({ signals: [s] }, 5, both, 100, { long: 5 * MIN }, true)).toEqual([]);
+    expect(vwapCandidates({ signals: [s] }, 5, { direction: 'short' }, 100, undefined, true)).toEqual([]);
+    expect(vwapCandidates({ signals: [s] }, 5, both, 100.6, undefined, true)).toHaveLength(1);
+    expect(vwapCandidates({ signals: [s] }, 5, both, 100.61, undefined, true)).toEqual([]);
     // At or past the stop: not entered.
-    expect(vwapCandidates({ signals: [s] }, 5, both, 98, undefined, true, MIN)).toEqual([]);
+    expect(vwapCandidates({ signals: [s] }, 5, both, 98, undefined, true)).toEqual([]);
     // A SHORT, the mirror.
     const short = sig({ side: 'short', entry: 100, sl: 102, tp: 94, extreme: 106 });
-    expect(vwapCandidates({ signals: [short] }, 5, both, 99.4, undefined, true, MIN)).toHaveLength(1);
-    expect(vwapCandidates({ signals: [short] }, 5, both, 99.39, undefined, true, MIN)).toEqual([]);
+    expect(vwapCandidates({ signals: [short] }, 5, both, 99.4, undefined, true)).toHaveLength(1);
+    expect(vwapCandidates({ signals: [short] }, 5, both, 99.39, undefined, true)).toEqual([]);
   });
 });
 
-describe('the VWAP bot: the entry at the cross', () => {
-  const armed: VwapArmed[] = [
-    { side: 'long', time: 10 * MIN, level: 100, extreme: 94, extremeTime: MIN },
-    { side: 'short', time: 10 * MIN, level: 99, extreme: 105, extremeTime: 2 * MIN },
-  ];
-  it('in its candle, the price at or past the level: the level the entry, a unit to the take profit, a third to the stop', () => {
-    const at = (price: number, now = 10 * MIN + 5_000, open = 99.5) => vwapCrossCandidates(armed, both, price, now, MIN, undefined, open);
-    expect(at(99.5).candidates).toEqual([]);
-    expect(at(100).candidates).toEqual([{ side: 'long', sl: 98, tp: 106, time: 10 * MIN, entry: 100, extreme: 94, at: 10 * MIN, cross: true }]);
-    expect(at(98.9, undefined, 99.5).candidates.map((c) => [c.side, c.entry, c.sl, c.tp])).toEqual([['short', 99, 101, 93]]);
-    // Opened past the level (the cross in the gap): the entry is the open, the levels from it, as the chart's.
-    expect(at(100.2, undefined, 100.3).candidates).toEqual([{ side: 'long', sl: 98.2, tp: 106.6, time: 10 * MIN, entry: 100.3, extreme: 94, at: 10 * MIN, cross: true }]);
-    // Before or after its candle: nothing.
-    expect(at(100, 10 * MIN - 1).candidates).toEqual([]);
-    expect(at(100, 11 * MIN).candidates).toEqual([]);
-    // Taken, or not the bot's direction.
-    expect(vwapCrossCandidates(armed, both, 100, 10 * MIN, MIN, { long: 10 * MIN }, 99.5).candidates).toEqual([]);
-    expect(vwapCrossCandidates(armed, { direction: 'short' }, 100, 10 * MIN, MIN, undefined, 99.5).candidates).toEqual([]);
+describe('FD-VWAPONE: a VWAP position’s exits at a close, as the chart’s', () => {
+  // Five candles at 100; VWAP 100; the EMA 0.02 % over it, then 0.005 % (back at it: candle 2), then over again.
+  const candles = [0, 1, 2, 3, 4].map((i) => ({ t: i * MIN, o: 100, h: 100, l: 100, c: 100, v: 1 }));
+  const bar = (closed: number, x: { ema?: number[]; signals?: VwapIndSignal[]; rules?: Partial<VwapBar['rules']> } = {}): VwapBar => ({
+    v: { ema: x.ema ?? [100.02, 100.02, 100.005, 100.03, 100.03], vwap: [100, 100, 100, 100, 100], signals: x.signals ?? [] } as unknown as VwapIndResult,
+    rules: { ...DEFAULT_VWAP_IND_PARAMS, showLong: true, showShort: true, ...x.rules },
+    closed,
+    closedTime: closed * MIN,
+    close: 100,
+    high: 100,
+    low: 100,
+    candles,
+  });
+  const pos = (x: Partial<BotPosition> = {}) => ({ symbol: 'BTC/USDT', side: 'long', signalTime: 0, ...x }) as BotPosition;
+
+  it('the EMA back at VWAP on a candle after the signal’s: out, also when that look was missed; off: not', () => {
+    expect(vwapCloseExit(pos(), bar(1))).toBeNull();
+    expect(vwapCloseExit(pos(), bar(2))).toEqual({ reason: 'vwap', why: 'EMA 9 a atins VWAP înapoi la închiderea lumânării (100).' });
+    expect(vwapCloseExit(pos(), bar(4))).toMatchObject({ reason: 'vwap' });
+    expect(vwapCloseExit(pos(), bar(4, { rules: { emaExit: false } }))).toBeNull();
+    // Its own signal's candle is not after it; a position without its signal's time: the closed candle only.
+    expect(vwapCloseExit(pos({ signalTime: 2 * MIN }), bar(4))).toBeNull();
+    expect(vwapCloseExit(pos({ signalTime: undefined }), bar(4))).toBeNull();
+    expect(vwapCloseExit(pos({ signalTime: undefined }), bar(2))).toMatchObject({ reason: 'vwap' });
+    // A SHORT: the mirror (the EMA from under VWAP up to it).
+    const under = [99.98, 99.98, 99.995, 99.97, 99.97];
+    expect(vwapCloseExit(pos({ side: 'short' }), bar(2, { ema: under }))).toMatchObject({ reason: 'vwap' });
+    expect(vwapCloseExit(pos({ side: 'short' }), bar(2, { ema: [99.98, 99.98, 99.98, 99.98, 99.98] }))).toBeNull();
+    // Its EMA over VWAP by more than the touch: across it, out.
+    expect(vwapCloseExit(pos({ side: 'short' }), bar(2))).toMatchObject({ reason: 'vwap' });
   });
 
-  it('past the tolerance (10% of the way to the take profit): far, not a candidate', () => {
-    const r = vwapCrossCandidates(armed, both, 100.61, 10 * MIN, MIN, undefined, 99.5);
-    expect(r.candidates).toEqual([]);
-    expect(r.far.map((c) => c.side)).toEqual(['long']);
+  it('a signal the other way after the position’s (not one forming, not one before): out, the trend turned', () => {
+    const flat = { ema: [100.02, 100.02, 100.02, 100.02, 100.02] };
+    const short = sig({ side: 'short', bar: 3, time: 3 * MIN, entry: 99.5, sl: 101, tp: 96, extreme: 101 });
+    expect(vwapCloseExit(pos(), bar(4, { ...flat, signals: [short] }))).toEqual({ reason: 'opposite', why: `Semnal SHORT la ${price(99.5)}: trendul s-a întors.` });
+    expect(vwapCloseExit(pos(), bar(4, { ...flat, signals: [{ ...short, provisional: true }] }))).toBeNull();
+    expect(vwapCloseExit(pos({ signalTime: 3 * MIN }), bar(4, { ...flat, signals: [short] }))).toBeNull();
+    expect(vwapCloseExit(pos(), bar(4, { ...flat, signals: [sig({ bar: 3, time: 3 * MIN })] }))).toBeNull();
   });
 });
 

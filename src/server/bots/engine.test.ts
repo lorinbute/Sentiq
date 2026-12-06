@@ -3350,8 +3350,8 @@ describe('FD-VWAPBOT: the VWAP bot on a Paper Trading profile', () => {
     cooldownMin: 0,
   };
   /**
-   * FD-VWAPEMA: down from 100 to the day's low (95,99, under VWAP), then up: after the close at 98,1 the EMA 9 is still
-   * under VWAP, and the next candle's cross level is ≈ 98,67.
+   * FD-VWAPEMA: down from 100 to the low (95,99, under VWAP), then up: after the close at 98,1 the EMA 9 is still under
+   * VWAP; a close at 98,9 brings it to VWAP (0,002 % under it: the touch).
    */
   const RISE = [100, 99.6, 99.2, 98.8, 98.4, 98, 97.6, 97.2, 96.8, 96.4, 96, 96.3, 96.6, 96.9, 97.2, 97.5, 97.8, 98.1];
   /** A minute later, with the candle closed at `close` (its open `open`, else the close before); the price now `price`. */
@@ -3371,45 +3371,42 @@ describe('FD-VWAPBOT: the VWAP bot on a Paper Trading profile', () => {
     await look(0);
     return bot;
   };
-  const armedNow = () => vwapBarAt(clock)!.v.armed.find((a) => a.side === 'long')!;
+  /** FD-VWAPHUG: the candle closing at 98,9: the EMA 9 touches VWAP at its close (0,002 % under it; 0,24 % at 98,1). */
+  const touch = () => minute(98.9, 98.9, 98.1);
 
-  it('enters at the cross during the candle (not at its close), TP a unit up, SL a third down; the candle’s signal at its close is not entered again', async () => {
+  it('FD-VWAPHUG: enters at the close of the candle the EMA touches VWAP on (not during it), TP a unit up, SL a third down; once', async () => {
     const bot = await start();
-    const a = armedNow();
-    expect(a.level).toBeGreaterThan(98.1);
-    expect(a.extreme).toBeCloseTo(95.99, 8);
     expect(placed).toEqual([]);
-    // Under the level: nothing; at it, five seconds later, in the same candle: the entry.
-    px['BTC/USDT'] = a.level - 0.05;
+    // During the candle, the price far up (the EMA past VWAP for a moment): nothing.
+    px['BTC/USDT'] = 99.5;
     await look(5_000);
     expect((await detail(bot.id)).positions).toEqual([]);
-    px['BTC/USDT'] = a.level + 0.02;
-    await look(5_000);
+    await touch();
+    const s = vwapBarAt(clock)!.v.signals.at(-1)!;
+    expect(s).toMatchObject({ side: 'long', entry: 98.9, provisional: false });
+    expect(s.extreme).toBeCloseTo(95.99, 8);
     let d = await detail(bot.id);
     expect(d.positions).toHaveLength(1);
-    const unit = a.level - a.extreme;
-    expect(d.positions[0]!.tp).toBeCloseTo(a.level + unit, 8);
-    expect(d.positions[0]!.sl).toBeCloseTo(a.level - unit / 3, 8);
+    const unit = 98.9 - s.extreme;
+    expect(d.positions[0]!.tp).toBeCloseTo(98.9 + unit, 8);
+    expect(d.positions[0]!.sl).toBeCloseTo(98.9 - unit / 3, 8);
     const enter = d.events.find((e) => e.kind === 'enter')!;
-    expect(enter.message).toContain(`Traversarea EMA 9 × VWAP, intrarea semnalului la ${price(a.level)}`);
-    expect(enter.message).toContain('minimul zilei 95,99');
+    expect(enter.message).toContain(`EMA 9 a atins VWAP la închiderea lumânării (${price(98.9)})`);
+    expect(enter.message).toContain('minimul local 95,99');
     expect(enter.message).toContain('TP la o unitate, SL la o treime (1:3)');
-    // The candle closes through the level: its signal is the one entered.
-    await minute(98.75, a.level + 0.05, 98.1);
-    expect(vwapBarAt(clock)!.v.signals.at(-1)).toMatchObject({ side: 'long', level: a.level });
+    // The next looks: not entered again.
+    await look(5_000);
+    await minute(98.8);
     d = await detail(bot.id);
     expect(d.positions).toHaveLength(1);
     expect(d.events.filter((e) => e.kind === 'enter')).toHaveLength(1);
   });
 
-  it('FIX-NOSTALL: no exit on time: 20 minutes around the cross, less than a risk past it, the position stays', async () => {
+  it('FIX-NOSTALL: no exit on time: 20 minutes past the entry, less than a risk past it, the position stays', async () => {
     const bot = await start();
-    const a = armedNow();
-    px['BTC/USDT'] = a.level + 0.02;
-    await look(5_000);
+    await touch();
     expect((await detail(bot.id)).positions).toHaveLength(1);
-    await minute(a.level + 0.1, a.level + 0.1, 98.1);
-    for (let m = 0; m < 20; m++) await minute(a.level + 0.1);
+    for (let m = 0; m < 20; m++) await minute(98.85);
     const d = await detail(bot.id);
     expect(d.positions).toHaveLength(1);
     expect(d.history).toEqual([]);
@@ -3418,9 +3415,7 @@ describe('FD-VWAPBOT: the VWAP bot on a Paper Trading profile', () => {
 
   it('the take profit reached at the price now: out', async () => {
     const bot = await start();
-    const a = armedNow();
-    px['BTC/USDT'] = a.level;
-    await look(5_000);
+    await touch();
     const tp = (await detail(bot.id)).positions[0]!.tp!;
     px['BTC/USDT'] = tp + 0.01;
     await look(5_000);
@@ -3429,54 +3424,50 @@ describe('FD-VWAPBOT: the VWAP bot on a Paper Trading profile', () => {
     expect(d.history[0]?.reason).toBe('tp');
   });
 
-  it('a price already far past the level (more than 10% of the way to the take profit): not entered, said once', async () => {
-    const bot = await start();
-    const a = armedNow();
-    px['BTC/USDT'] = a.level + 0.2 * (a.level - a.extreme);
-    await look(5_000);
-    await look(5_000);
+  it('FD-VWAPONE: the EMA back at VWAP closes the position (its own stop further off), then the SHORT starting there is entered: one position', async () => {
+    const bot = await start({ direction: 'both', levels: 'percent', slPct: 3, tpPct: 2 });
+    await touch();
+    expect((await detail(bot.id)).positions.map((x) => x.side)).toEqual(['long']);
+    // 98,2: the EMA 0,05 % over VWAP; 97,6: back at it (the chart's long ended at its own stop; the bot's is at 3 %).
+    await minute(98.2);
+    expect((await detail(bot.id)).positions.map((x) => x.side)).toEqual(['long']);
+    await minute(97.6);
+    expect(vwapBarAt(clock)!.v.signals.at(-1)).toMatchObject({ side: 'short', entry: 97.6, provisional: false });
     const d = await detail(bot.id);
-    expect(d.positions).toEqual([]);
-    expect(d.events.filter((e) => /a trecut deja de ea cu mai mult de 10%/.test(e.message))).toHaveLength(1);
+    expect(d.history.map((h) => h.reason)).toEqual(['vwap']);
+    expect(d.events.some((e) => e.kind === 'exit' && e.message.includes(`EMA 9 a atins VWAP înapoi la închiderea lumânării (${price(97.6)})`))).toBe(true);
+    expect(d.positions.map((x) => x.side)).toEqual(['short']);
   });
 
-  it('the candle in progress opened past the level (the close before already past it): the entry and the levels from its open, as the chart’s', async () => {
+  it('FD-VWAPONE: with „Exit When EMA Touches VWAP” off, the SHORT closes the LONG (the trend turned) and is entered', async () => {
+    const bot = await start({ direction: 'both', levels: 'percent', slPct: 3, tpPct: 2 }, undefined, { emaExit: false });
+    await touch();
+    await minute(98.2);
+    await minute(97.6);
+    const d = await detail(bot.id);
+    expect(d.history.map((h) => h.reason)).toEqual(['opposite']);
+    expect(d.events.some((e) => e.kind === 'exit' && e.message.includes(`Semnal SHORT la ${price(97.6)}: trendul s-a întors.`))).toBe(true);
+    expect(d.positions.map((x) => x.side)).toEqual(['short']);
+  });
+
+  it('the price at the look already more than 10% of the way to the take profit past the close: not entered', async () => {
     const bot = await start();
-    // 98,23: under its own level (≈ 98,67, no cross), above the next one's (≈ 98,20): the next candle opens past it.
-    await minute(98.23, 98.15);
-    const a = armedNow();
-    expect(a.level).toBeLessThan(98.23);
+    await minute(98.9, 98.9 + 0.2 * (98.9 - 95.99), 98.1);
+    expect(vwapBarAt(clock)!.v.signals.at(-1)).toMatchObject({ side: 'long', entry: 98.9 });
+    await look(5_000);
     expect((await detail(bot.id)).positions).toEqual([]);
-    px['BTC/USDT'] = 98.25;
-    await look(5_000);
-    const d = await detail(bot.id);
-    expect(d.positions).toHaveLength(1);
-    const unit = 98.23 - a.extreme;
-    expect(d.positions[0]!.tp).toBeCloseTo(98.23 + unit, 8);
-    expect(d.positions[0]!.sl).toBeCloseTo(98.23 - unit / 3, 8);
-    // The chart's signal of that candle, once closed: the same entry and levels.
-    await minute(98.4);
-    const sig = vwapBarAt(clock)!.v.signals.at(-1)!;
-    expect(sig).toMatchObject({ side: 'long', entry: 98.23 });
-    expect(sig.tp).toBeCloseTo(d.positions[0]!.tp as number, 8);
-    expect(sig.sl).toBeCloseTo(d.positions[0]!.sl as number, 8);
   });
 
-  it('FD-VWAP235: at any hour (07:30 New York, no windows): the level readied and entered', async () => {
+  it('FD-VWAP235: at any hour (07:30 New York, no windows): the signal entered', async () => {
     const bot = await start({}, Date.UTC(2026, 11, 2, 12, 30, 5));
-    px['BTC/USDT'] = armedNow().level + 0.02;
-    await look(5_000);
+    await touch();
     expect((await detail(bot.id)).positions).toHaveLength(1);
   });
 
-  it('FD-VWAP235: VWAP rising before the cross (a LONG wants it flat or falling): no level readied; the cross refused, said once', async () => {
+  it('FD-VWAP235: VWAP rising before the touch (a LONG wants it flat or falling): refused, said once', async () => {
     const bot = await start({}, undefined, { vwapSlopeFilter: true });
-    // 98,23: the close that readied the level with the filter off; VWAP rose on the three candles before it.
+    // 98,23: the EMA still under VWAP; 98,7: past it (the touch); VWAP rose on the three candles before it.
     await minute(98.23, 98.15);
-    expect(vwapBarAt(clock)!.v.armed).toEqual([]);
-    px['BTC/USDT'] = 98.6;
-    await look(5_000);
-    expect((await detail(bot.id)).positions).toEqual([]);
     await minute(98.7);
     await minute(99);
     const d = await detail(bot.id);
@@ -3485,10 +3476,20 @@ describe('FD-VWAPBOT: the VWAP bot on a Paper Trading profile', () => {
     expect(d.events.filter((e) => /VWAP-ul urca înainte de traversare \(LONG-ul cere un VWAP plat sau în coborâre\): fără intrare/.test(e.message))).toHaveLength(1);
   });
 
+  it('FD-LOCALLOW: a target at most the round trip’s fees: refused, said once with its target', async () => {
+    const bot = await start({}, undefined, { feePct: 10 });
+    await minute(98.23, 98.15);
+    await minute(98.7);
+    await minute(99);
+    const d = await detail(bot.id);
+    expect(d.positions).toEqual([]);
+    expect(vwapBarAt(clock)!.v.skipped).toEqual([expect.objectContaining({ side: 'long', reason: 'fees' })]);
+    expect(d.events.filter((e) => /LONG: ținta \(\d+(,\d+)?%\) nu acoperă comisioanele dus-întors \(10%\): fără intrare\./.test(e.message))).toHaveLength(1);
+  });
+
   it('the session’s end: a minute before 00:00 UTC the position closes and nothing enters', async () => {
     const bot = await start();
-    px['BTC/USDT'] = armedNow().level + 0.02;
-    await look(5_000);
+    await touch();
     expect((await detail(bot.id)).positions).toHaveLength(1);
     clock = Date.UTC(2026, 11, 2, 23, 59, 10);
     await look(0);

@@ -1,7 +1,6 @@
 // What the engine keeps of a bot between two looks (TD-BOT §4), in `bots.state`: only the engine writes it.
 import { botInputSchema, type BotEndAction, type BotInput, type BotLevelMove, type BotMarginMode, type BotMarket, type BotSide, type BotTradeReason, type PositionsMode } from '../../shared/bot.ts';
 import type { Timeframe } from '../../shared/time.ts';
-import type { VwapArmed } from '../../shared/indicator/vwap-indicator.ts';
 
 export interface BotPosition {
   symbol: string;
@@ -124,11 +123,6 @@ export interface PremiumState {
   signalTaken?: Record<string, Partial<Record<BotSide, number>>>;
   /** FIX-LATEENTRY: per symbol and side, the last signal (its time) the AI said no to: not asked again at each look. */
   signalAiNo?: Record<string, Partial<Record<BotSide, number>>>;
-  /**
-   * FD-VWAPEMA: per symbol, the cross levels [DE] VWAP readied for the candle after the last closed one: reached by the
-   * price at a look while that candle is in progress, the bot enters there (at the cross, not at the close).
-   */
-  vwapArmed?: Record<string, VwapArmed[]>;
 }
 
 export interface BrokerRefs {

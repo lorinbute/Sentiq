@@ -526,7 +526,7 @@ function SignalTimeframe({ tf, strategy }: { tf: Timeframe; strategy: SignalStra
   return (
     // FD-MOBILESYM §6: on a phone the label above and the switch across the whole row.
     <div className="flex flex-wrap items-center justify-end gap-2.5 text-[12.5px] text-muted max-sm:flex-col max-sm:items-stretch max-sm:gap-1.5">
-      <span id="signal-tf" title={strategy === 'vwap' ? `LONG: după minimul zilei (sub VWAP), EMA 9 traversează în sus un VWAP plat sau în coborâre (SHORT: oglinda, de la maximul zilei, printr-un VWAP plat sau în urcare). TP la o unitate (de la minim la intrare), SL la o treime (1:3).` : undefined}>
+      <span id="signal-tf" title={strategy === 'vwap' ? `LONG: după un minim local (sub VWAP), EMA 9 traversează în sus un VWAP plat sau în coborâre (SHORT: oglinda, de la un maxim local, printr-un VWAP plat sau în urcare). TP la o unitate (de la minim la intrare), SL la o treime (1:3), doar cu ținta peste comisioane.` : undefined}>
         Semnale {SIGNAL_STRATEGY_RO[strategy]} pe
       </span>
       <div className="seg max-sm:row-fill" role="group" aria-labelledby="signal-tf">

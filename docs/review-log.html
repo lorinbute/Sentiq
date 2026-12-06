@@ -10687,4 +10687,97 @@ Fără alte probleme.</li>
 <li>Teste: tsc; 654 (site și shared).</li>
 <li><strong>Zero probleme rămase</strong> în corectură.</li>
 </ul>
+<h2 id="runda-407">Runda 407 — FIX-NOSTALL (5 dec 2026)</h2>
+<ul>
+<li>Cauza: tranzacția LONG ANT 1m de la ~17:37 s-a încheiat la ~17:47, adică la 10 minute de la intrare. Atunci, după două lumânări roșii, închiderea era cu mai puțin de un risc peste intrare. Asta e exact regula „Exit Without Progress”, care nu apare în video.</li>
+<li>Verificat:
+<ul>
+<li>toate folosirile lui <code>stallExit</code>, <code>stallMin</code>, <code>vwapStall</code>, <code>'stall'</code> și ale textelor „fără avans” / „Without Progress” (site, server, <code>ios-core</code>, Swift). Rămân doar etichetele motivului <code>stall</code> pentru istoricul boților (<code>bot.ts</code>, push, <code>BotsView</code>);</li>
+<li>setările salvate: <code>vwapInd</code> din setări și parametrii șabloanelor folosesc <code>vwapIndParamsSchema</code>, un <code>z.object</code> fără <code>.strict()</code>, deci cheile vechi se aruncă la citire. Pe serverul local, setările citite nu mai au <code>stallExit</code>;</li>
+<li>starea boților: o poziție salvată cu <code>vwapStall</code> îl pierde la prima lumânare închisă, fără ieșire; un <code>p_open</code> în așteptare nu îl mai copiază;</li>
+<li>cod rămas fără folos după scoatere: câmpul <code>at</code> al candidaților VWAP și parametrul <code>tfMs</code> al lui <code>vwapCandidates</code>. Am scos și testele lor;</li>
+<li>comentariile și FD-VWAPEMA (§0/§4/§6, marcate „scoasă”), TD față de cod.</li>
+</ul></li>
+<li>Găsit în rundă și reparat: două teste vechi așteptau încă <code>stallExit</code> / <code>stallMin</code> în valorile implicite, iar testul nou trecea setările implicite întregi (cu filtrul de pantă pornit) și nu mai găsea semnalul.</li>
+<li>Teste: tsc; <code>vwap-indicator</code> + <code>bots/vwap</code> 25/25; suita rapidă (mai jos, în PROGRESS); build-ul pornit pe o schemă de test.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-408">Runda 408 — FIX-NOSTALL, pasul 2 (5 dec 2026)</h2>
+<ul>
+<li>Problemă (a utilizatorului, cu o captură de pe iPhone): după primul deploy, aplicația instalată arăta tot ieșirea veche. Nucleul graficului ei vine din pachetul aplicației, deci primul pas ajungea în aplicație doar printr-un build nou. Nu am verificat asta înainte de deploy, deși utilizatorul spusese că pleacă de acasă.</li>
+<li>Reparat de pe server: <code>stallExit</code> trimis mereu <code>false</code>. Verificat:
+<ul>
+<li>cu nucleul exact de pe iPhone (build-ul din 16:33), pe ANT 1m: zona LONG 17:37–17:46 înainte, 17:37–18:53 acum;</li>
+<li>pe serverul local: setările citite au <code>stallExit</code> false; un PUT cu <code>stallExit: true</code> se salvează false; șabloanele trec prin aceeași schemă;</li>
+<li>valoarea implicită <code>false</code> și cheia nu schimbă nimic pe site: formularul are câmpuri explicite, iar motorul nou nu o citește.</li>
+</ul></li>
+<li>Teste: tsc; 312 (indicator, șabloane, setări, <code>ios-core</code>, grafic); suita rapidă (în PROGRESS); <code>ChartCore.js</code> refăcut.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-409">Runda 409 — FD-LOCALLOW (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>motorul: o închidere a EMA peste VWAP golește setup-ul părții, iar fereastra următoare începe la lumânarea de după ea; semnalul de pe lumânarea traversării folosește setup-ul de dinainte; saltul VWAP de la începutul sesiunii nu e traversare (altfel prima lumânare a sesiunii ieșea din fereastră); câmpul <code>crossed</code> nu mai are rost și a fost scos;</li>
+<li>filtrul de comisioane: după EMA plată și panta VWAP; spus o dată pe minim; nu marchează minimul folosit; pe lumânarea încă deschisă, o traversare la închidere sub prag nu e „în formare”;</li>
+<li>toate textele cu „minimul zilei” (site, server, AI, jurnal, iOS) și comentariile; setările vechi primesc filtrul pornit, iar build-urile iOS vechi aruncă cheile noi;</li>
+<li>motorul final pe datele reale dă exact rezultatele cercetării (168 de intrări fără filtru, 122 cu el).</li>
+</ul></li>
+<li>Găsit și reparat:
+<ul>
+<li>nivelul armat pentru boți era verificat la nivel. Dacă lumânarea se deschidea peste nivel, graficul intra la deschidere, cu ținta mai mare, peste prag, dar bot-ul nu intra la traversare. Acum <code>VwapArmed</code> poartă pragul, iar <code>vwapCrossCandidates</code> verifică ținta la intrarea reală, ca graficul. Un nivel salvat înainte, fără prag, nu e verificat;</li>
+<li>datele a două teste noi: scufundarea de după EMA plată nu ducea EMA sub VWAP; atingerea fără închidere nu ridica nivelul următor; ținta primei intrări se calcula de la nivel, nu de la deschidere.</li>
+</ul></li>
+<li>Teste: tsc; <code>vwap-indicator</code> + <code>bots/vwap</code> 27/27; boții VWAP pe baza de test 11/11; suita rapidă 691/691; iOS 322/322.</li>
+</ul>
+<h2 id="runda-410">Runda 410 — FD-LOCALLOW, recitire (5 dec 2026)</h2>
+<ul>
+<li>Recitit diff-ul întreg după reparație (motor, setări, formular, boți, AI, texte, iOS) față de FD și TD. Verificat în WebKit: rândurile noi în grupul Strategy, câmpul inactiv cu bifa scoasă, salvarea (<code>feeFilter</code> false, <code>feePct</code> 0,3). Serverul local oprit, schema de test ștearsă.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-411">Runda 411 — FD-VWAPHUG (5 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>motorul pe SPCX 4 dec.: LONG 14:10 (SL 14:11), reintrarea 14:21 de la minimul 134,60 (TP 14:35), SHORT 16:43 (TP 16:47); seara fără intrări, după reguli (EMA plată pe același minim la 23:19; la 23:48 EMA venea de deasupra VWAP);</li>
+<li><code>learn</code>: minimul nou înaintea traversării; <code>pending</code> doar pe închideri, nu la începutul sesiunii; banda 0 dă exact regula FD-LOCALLOW; după un TP nu se reintră; un minim mai jos în timpul lui <code>pending</code> pornește un setup nou; setup-urile se golesc la <code>periodStart</code>;</li>
+<li>atingerea: pragul cere EMA mai jos la închiderea de dinainte (o atingere de deasupra nu e LONG); <code>NaN</code> nu e atingere; lumânarea încă deschisă dă doar semnale „în formare”; SHORT pe prețuri negate;</li>
+<li>boții: semnalul lumânării închise intrat o singură dată, la închidere; o stare salvată cu niveluri vechi le pierde; Swift nu decodează <code>level</code> sau <code>armed</code>; toate textele cu „fără să aștepte închiderea” (site, server, AI, iOS).</li>
+</ul></li>
+<li>Găsit și reparat:
+<ul>
+<li>prima variantă (reintrarea la orice atingere a nivelului K în bandă) intra la 14:15 pe SPCX, unde EMA nu atingea VWAP pe grafic: scoasă, la cererea utilizatorului (intrarea la închidere);</li>
+<li>reintrarea era permisă după orice tranzacție încheiată; regula spusă utilizatorului era „după o tranzacție pierdută”: acum doar cu ieșirea sub intrare;</li>
+<li>datele testelor: în V-ul de test EMA sare peste VWAP într-o lumânare (atingerea construită cu închiderea căutată prin înjumătățire); a doua atingere după o coborâre închidea mai jos decât prima (acum trece peste VWAP); SL-ul era peste VWAP cu intrarea la închidere (testul ieșirii la VWAP are acum un minim mai adânc); testele boților: 98,75 nu atingea VWAP (0,027% sub el), acum 98,9 (0,002%).</li>
+</ul></li>
+<li>Teste: tsc; <code>vwap-indicator</code> 18/18; <code>bots/vwap</code> 6/6; boții VWAP pe baza de test 10/10; suita rapidă 689/689; iOS 322/322.</li>
+</ul>
+<h2 id="runda-412">Runda 412 — FD-VWAPHUG, recitire (5 dec 2026)</h2>
+<ul>
+<li>Recitit diff-ul întreg (motor, setări, formular, boți, AI, texte, iOS, teste) față de FD și TD. Verificat în WebKit, pe build-ul din scratchpad și o schemă de test: „EMA Touch %” (0,01) și „EMA Hug Band %” (0,05) în grupul Strategy, textul de sus cu intrarea la închidere, salvarea (<code>hugPct</code> 0,08 citit înapoi). Serverul local oprit, schema de test ștearsă.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
+<h2 id="runda-413">Runda 413 — FD-VWAPONE (6 dec 2026)</h2>
+<ul>
+<li>Verificat:
+<ul>
+<li>motorul: ieșirea doar pe lumânări închise de după cea a semnalului; semnalul opus închide doar o tranzacție de dinaintea lui și doar dacă e semnal (nu în formare, nu sărit, nu cu partea oprită); semnalul opus e mereu și o atingere înapoi, deci cu ieșirea pornită cad pe aceeași lumânare, cu același preț; marcajele EXIT (sub LONG) și SHORT (deasupra) nu se suprapun; regula EMA lipite vede ieșirea pe pierdere;</li>
+<li>atingerea înapoi are pragul intrării: EMA rămasă în bandă după o intrare din bandă nu iese (altfel aproape orice intrare ieșea la lumânarea următoare); <code>NaN</code> nu e ieșire;</li>
+<li>boții: aceeași funcție ca graficul (<code>emaBackAt</code>); indicii lumânărilor botului sunt cei ai indicatorului; o privire ratată nu pierde ieșirea; ieșirea înaintea intrării, iar o a doua poziție pe simbol e refuzată; pozițiile dinainte de deploy ies la prima atingere de după semnalul lor; setările salvate fără <code>emaExit</code> îl primesc pornit;</li>
+<li>rezultatul rămâne <code>'vwap'</code> („ieșit la VWAP”), cunoscut de cardurile Azi și de aplicațiile iOS instalate; toate textele cu ieșirile (jurnal, AI, rezumat, formulare site și iOS);</li>
+<li>zona semnalului deschis până la ultima lumânare, liniile cu extensia; în WebKit, pe BTC/USDT 1m: zona crește cu lumânările, o singură tranzacție odată, rândul „Exit When EMA Touches VWAP” bifat implicit.</li>
+</ul></li>
+<li>Găsit și reparat:
+<ul>
+<li>datele testelor: pe V-ul obișnuit SL-ul e peste VWAP și e atins înaintea întoarcerii EMA; testele folosesc un minim mai adânc (4 și 8), cu verificarea că minimul lumânării rămâne peste SL;</li>
+<li>un test al botului aștepta ca SHORT-ul cu EMA peste VWAP să nu iasă: EMA trecuse deja dincolo de VWAP, deci ieșirea e corectă; testul spune acum asta;</li>
+<li>verificarea în WebKit arăta bifa oprită: serverul local rula codul de dinainte (fără <code>emaExit</code> în schemă); repornit, bifa e pornită.</li>
+</ul></li>
+<li>Teste: tsc; <code>vwap-indicator</code> 22/22; <code>bots/vwap</code> 8/8; boții VWAP pe baza de test 12/12; suita rapidă 695/695; iOS 322/322.</li>
+</ul>
+<h2 id="runda-414">Runda 414 — FD-VWAPONE, recitire (6 dec 2026)</h2>
+<ul>
+<li>Recitit diff-ul (motor, setări, formular, boți, AI, texte, zonă, teste) față de FD și TD. BTC/USDT 1m, 5 dec., cu regulile noi: nicio tranzacție suprapusă. Serverul local oprit, schema de test ștearsă.</li>
+<li><strong>Zero probleme rămase.</strong></li>
+</ul>
 </body></html>

@@ -6,7 +6,7 @@ import { TRADING } from '../../shared/trading.ts';
 import { areaOf, botInputSchema, sameInstrument, LIQ_SAFETY, TRADE_REASON_RO, liqDistance, liveOf, perpetualOf, reached, transitionOf, type BotEndAction, type BotEventDetail, type BotEventKind, type BotInput, type BotLevelMove, type BotMarginMode, type BotScore, type BotSide, type BotStatus, type BotTradeReason, type DcaConfig, type GridConfig, type PositionsMode, type PremiumConfig, signalStrategy, type VwapConfig } from '../../shared/bot.ts';
 import { htfCandleCount, runSlingshot, type Candle, type SlingshotResult, type SlingshotSetup, type SlingshotSignal } from '../../shared/indicator/slingshot.ts';
 import { SHARE_VWAP_ZONE, UTC_ZONE } from '../../shared/indicator/vwap.ts';
-import { runVwapIndicator, vwapSlope, type VwapIndResult, type VwapRuleParams } from '../../shared/indicator/vwap-indicator.ts';
+import { emaBackAt, runVwapIndicator, vwapSlope, type VwapIndResult, type VwapIndSkip, type VwapRuleParams } from '../../shared/indicator/vwap-indicator.ts';
 import { dayKey, tfSeconds, type Timeframe } from '../../shared/time.ts';
 import type { AiService } from '../ai/service.ts';
 import type { CalendarService } from '../calendar/service.ts';
@@ -26,7 +26,7 @@ import { closeAllUnits, gridMoves, gridStopped, initGrid, netUnits, startMoves, 
 import { askAi, highImpact, readMood, readSymbolNews, type AiAsk, type MarketMood, type SymbolNews } from './inputs.ts';
 import { barEvents, exitAt, fitFunds, fundsFor, LATE_TOLERANCE, lateSignals, levelsFor, setupFate, withMargin, setupsOn, signalFate, sizeFor, type Sized } from './premium.ts';
 import { favoured, limitOf, marketScore, passes, type ScoreInputs } from './score.ts';
-import { inVwapSession, SESSION_EXIT_MS, shareSessionDay, shareWeekday, VWAP_LATE_TOLERANCE, vwapCandidates, vwapCrossCandidates, vwapLevelsFor, vwapSessionEnd, vwapSessionKey, type VwapCandidate } from './vwap.ts';
+import { inVwapSession, SESSION_EXIT_MS, shareSessionDay, shareWeekday, VWAP_LATE_TOLERANCE, vwapCandidates, vwapLevelsFor, vwapSessionEnd, vwapSessionKey, type VwapCandidate } from './vwap.ts';
 import { nyClock } from '../market/ext-hours.ts';
 import { money, num, price, qty, signed } from './format.ts';
 import { applyLevels, basisOf, closePnl, holdsPositions, openPnl, parseState, UNSURE_WAIT_MS, type BotPosition, type BotState, type ClosedTrade, type DcaDeal, type GridState, type PendingOrder, type PositionSetup, type PremiumState } from './state.ts';
@@ -173,8 +173,6 @@ export class BotEngine {
   readonly now: () => number;
   readonly uuid: () => string;
   readonly instruments = new Map<string, { info: InstrumentInfo; at: number }>();
-  /** FD-VWAPEMA: per bot and symbol (`id:symbol`), the last closed candle read with [DE] VWAP on it (the cross entries at the looks). */
-  readonly vwapLast = new Map<string, VwapBar>();
   private readonly pruned = new Map<number, number>();
   /** FIX-BOTWATCH: the bots looking now (two looks of a bot never run together). */
   private readonly busy = new Set<number>();
@@ -1555,9 +1553,9 @@ class BotRun {
    * - The session: a minute before its end (FD-VWAP235 a share's 23/5 day at 20:00 New York, 13:00 on an early close; a
    *   coin's 00:00 UTC) the positions close and nothing enters; a position from a past session closes at the first price
    *   of the new one (a share's: in its session, from 21:00).
-   * - Each symbol's closed candle (`onVwapBar`): „Exit Without Progress” and the close back across VWAP (as [DE] VWAP's
-   *   settings say); the cross levels readied for the next candle; the candle's signals (and the late ones) entered.
-   * - At the price now, on the candle in progress: the entry at the cross (`vwapCross`).
+   * - Each symbol's closed candle (`onVwapBar`): the close back across VWAP (as [DE] VWAP's settings say; FIX-NOSTALL:
+   *   no „Exit Without Progress”); the candle's signals (FD-VWAPHUG: at the close the EMA touches VWAP on; and the late
+   *   ones) entered.
    */
   private async vwapRun(input: BotInput & { strategy: 'vwap' }, cfg: VwapConfig, entries: boolean, closing: boolean): Promise<void> {
     const ps = this.premiumState();
@@ -1645,64 +1643,15 @@ class BotRun {
       ps.lastBar[sym] = bar.closedTime;
       await this.onVwapBar(input, cfg, sym, bar, can, close, input.symbols.includes(sym));
     }
-    // FD-VWAPEMA §8: the entry at the cross, at the price now, on the candle in progress.
-    if (can) {
-      for (const sym of input.symbols) {
-        if (this.halted) return;
-        if (!this.shut.has(sym)) await this.vwapCross(input, cfg, sym, todayClose);
-      }
-    }
     const kept = new Set(symbols);
     for (const marks of [ps.lastBar, ps.nextRead, this.st.noted, this.st.entryPause]) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
-    for (const marks of [ps.aiNo, ps.setupTaken, ps.signalTaken, ps.signalAiNo, ps.cooldown, ps.vwapArmed]) if (marks) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
-    for (const key of this.e.vwapLast.keys()) if (key.startsWith(`${this.row.id}:`) && !kept.has(key.slice(String(this.row.id).length + 1))) this.e.vwapLast.delete(key);
-  }
-
-  /**
-   * FD-VWAPEMA §8: a symbol's entry at the cross. A side its last closed candle readied for the candle now in progress,
-   * whose level the price now reached, is entered at once (its levels: the measured move from the level, or from the
-   * candle's open when it opened past it, as the chart's), when the price is still within the tolerance of it; past it,
-   * the journal says why once.
-   */
-  private async vwapCross(input: BotInput & { strategy: 'vwap' }, cfg: VwapConfig, sym: string, todayClose: number | null): Promise<void> {
-    const ps = this.premiumState();
-    const tfMs = tfSeconds(input.tf) * 1000;
-    const armed = (ps.vwapArmed?.[sym] ?? []).filter((a) => this.now >= a.time && this.now < a.time + tfMs);
-    if (!armed.length) return;
-    const p = this.fresh(sym);
-    if (p === null || !armed.some((a) => (a.side === 'long' ? 1 : -1) * (p - a.level) >= 0)) return;
-    // The closed candle the levels came from (read again after a restart), and the open of the one in progress.
-    const time = armed[0]!.time;
-    let bar = this.e.vwapLast.get(`${this.row.id}:${sym}`);
-    if (!bar || bar.closedTime + tfMs !== time) {
-      try {
-        bar = (await this.vbar(input, sym, todayClose)) ?? undefined;
-      } catch (err) {
-        this.noteOnce(sym, `read:${(err as Error).message}`, 'info', `Lumânările nu se pot citi: ${(err as Error).message}`);
-        return;
-      }
-    }
-    if (!bar || bar.closedTime + tfMs !== time) return;
-    const next = bar.candles[bar.closed + 1];
-    const open = next && next.t === time ? next.o : bar.close;
-    const { candidates, far } = vwapCrossCandidates(armed, cfg, p, this.now, tfMs, ps.signalTaken?.[sym], open);
-    for (const f of far)
-      this.noteOnce(
-        sym,
-        `far:${f.side}:${f.time}`,
-        'signal',
-        `${f.side.toUpperCase()} (intrarea semnalului la ${fmtP(f.entry)}): prețul (${fmtP(p)}) a trecut deja de ea cu mai mult de ${Math.round(VWAP_LATE_TOLERANCE * 100)}% din drumul spre take profit (${fmtP(f.tp)}); botul nu intră.`,
-      );
-    if (!candidates.length) return;
-    await this.enter(input, cfg, sym, bar, p, true, candidates.map(vwapCandidate));
+    for (const marks of [ps.aiNo, ps.setupTaken, ps.signalTaken, ps.signalAiNo, ps.cooldown]) if (marks) for (const sym of Object.keys(marks)) if (!kept.has(sym)) delete marks[sym];
   }
 
   /** FD-VWAPBOT: the bot's candles of a symbol (the chart's: the user's exchange, a share's Twelve Data) and VWAP on them. */
   private async vbar(input: BotInput, sym: string, _todayClose: number | null, maxAge?: number): Promise<VwapBar | null> {
     if (this.d.vwapBars) {
-      const got = await this.d.vwapBars(this.row.user_id, input, sym, this.now);
-      if (got) this.keepVwap(sym, got);
-      return got;
+      return await this.d.vwapBars(this.row.user_id, input, sym, this.now);
     }
     const tf = input.tf;
     const count = (await this.d.source.forUser(this.row.user_id)).candles;
@@ -1721,7 +1670,7 @@ class BotRun {
     const list = candles.candles;
     if (closed < 0 || !list[closed]) return null;
     // FD-VWAPEMA: [DE] VWAP with the user's settings (its rules, its Bands Multiplier), as the chart and Azi run it; the
-    // bot's direction is its own (both sides on). The closed candles only: the one in progress is the looks' (the cross).
+    // bot's direction is its own (both sides on). The closed candles only (FD-VWAPHUG: the signals are at the closes).
     const rules: VwapRuleParams = { ...(await this.d.settings.forUser(this.row.user_id)).vwapInd, showLong: true, showShort: true };
     const bar = list[closed] as Candle;
     const tfMs = tfSeconds(tf) * 1000;
@@ -1733,23 +1682,15 @@ class BotRun {
       tfMs,
       nowMs: Math.max(this.now, bar.t + tfMs),
     });
-    const out: VwapBar = { v, rules, closed, closedTime: bar.t, close: bar.c, high: bar.h, low: bar.l, candles: list };
-    this.keepVwap(sym, out);
-    return out;
-  }
-
-  /** FD-VWAPEMA: the closed candle read, kept for the cross entries of the candle in progress (only while one is readied). */
-  private keepVwap(sym: string, bar: VwapBar): void {
-    const key = `${this.row.id}:${sym}`;
-    if (bar.v.armed.length) this.e.vwapLast.set(key, bar);
-    else this.e.vwapLast.delete(key);
+    return { v, rules, closed, closedTime: bar.t, close: bar.c, high: bar.h, low: bar.l, candles: list };
   }
 
   /**
    * FD-VWAPBOT: a VWAP bot's symbol at a closed candle (`newBar`; else a look without one: only the late signals).
    * FD-VWAPEMA: each position's exit at the close, as [DE] VWAP's settings say: the close back across VWAP (FIX-NOSTALL:
-   * no „Exit Without Progress”); the cross levels readied for the
-   * next candle; the setups the filters refused, in the journal once; then the candle's signals are entered.
+   * no „Exit Without Progress”), FD-VWAPONE the EMA back at VWAP and a signal the other way; the setups the filters
+   * refused, in the journal once; then the candle's signals are entered (FD-VWAPHUG: at the close the EMA touches VWAP
+   * on; FD-VWAPONE: one position a symbol, so the other way's after the exit).
    */
   private async onVwapBar(
     input: BotInput & { strategy: 'vwap' },
@@ -1763,9 +1704,9 @@ class BotRun {
   ): Promise<void> {
     const ps = this.premiumState();
     const p = this.fresh(sym) ?? bar.close;
-    const tfMs = tfSeconds(input.tf) * 1000;
     for (const pos of ps.positions) if (pos.symbol === sym && pos.signalTime !== undefined) ((ps.signalTaken ??= {})[sym] ??= {})[pos.side] = pos.signalTime;
-    (ps.vwapArmed ??= {})[sym] = bar.v.armed;
+    // FD-VWAPHUG: no cross levels any more (the signals are at the closes): a state saved with them drops them.
+    delete (ps as { vwapArmed?: unknown }).vwapArmed;
     if (newBar) {
       for (const pos of ps.positions.filter((x) => x.symbol === sym)) {
         const exit = vwapCloseExit(pos, bar);
@@ -1779,8 +1720,8 @@ class BotRun {
     if (newBar)
       for (const k of bar.v.skipped)
         if (k.bar === bar.closed && want(k.side))
-          this.noteOnce(sym, `skip:${k.side}:${k.time}:${k.reason}`, 'signal', `${k.side.toUpperCase()}: ${k.reason === 'flat' ? `EMA ${bar.rules.emaLength} a stat plată înainte de traversare: fără intrare până la ${k.side === 'long' ? 'un minim' : 'un maxim'} nou al zilei` : `VWAP-ul ${k.side === 'long' ? 'urca' : 'cobora'} înainte de traversare (${k.side === 'long' ? 'LONG-ul cere un VWAP plat sau în coborâre' : 'SHORT-ul cere un VWAP plat sau în urcare'}): fără intrare`}.`);
-    const candidates = vwapCandidates(bar.v, bar.closed, cfg, p, ps.signalTaken?.[sym], newBar, tfMs);
+          this.noteOnce(sym, `skip:${k.side}:${k.time}:${k.reason}`, 'signal', `${k.side.toUpperCase()}: ${vwapSkipWords(k, bar.rules)}.`);
+    const candidates = vwapCandidates(bar.v, bar.closed, cfg, p, ps.signalTaken?.[sym], newBar);
     // A late signal only without a position on the symbol (a fresh one is refused by the checks, said in the journal).
     const held = ps.positions.some((x) => x.symbol === sym);
     await this.enter(input, cfg, sym, bar, p, entries, candidates.filter((c) => !(c.late && held)).map(vwapCandidate));
@@ -1939,8 +1880,6 @@ class BotRun {
         if (s.setup) this.noteOnce(sym, `setup:${s.side}:${s.setup.startTime}:${d.skip.replace(/[\d.,]+/g, '#')}`, d.kind ?? 'skip', `${side} (în formare): ${d.skip}`, d.detail);
         // FIX-LATEENTRY: a late signal is tried at every look while it stays good: the same reason is said once.
         else if (s.late) this.noteOnce(sym, `late:${s.side}:${s.time}:${d.skip.replace(/[\d.,]+/g, '#')}`, d.kind ?? 'skip', `${side} (semnal de la ${hm(s.late.confirmTime)} UTC): ${d.skip}`, d.detail);
-        // FD-VWAPEMA: a cross is tried at every look while the price stays past its level: the same reason is said once.
-        else if (s.vwap?.cross) this.noteOnce(sym, `cross:${s.side}:${s.time}:${d.skip.replace(/[\d.,]+/g, '#')}`, d.kind ?? 'skip', `${side} (intrarea semnalului la ${fmtP(s.vwap.entry)}): ${d.skip}`, d.detail);
         else this.note(d.kind ?? 'skip', `${side}: ${d.skip}`, sym, d.detail);
         continue;
       }
@@ -1964,7 +1903,7 @@ class BotRun {
           : s.late
             ? ` Intrare târzie: semnalul ${'v' in bar ? 'VWAP a fost' : 's-a confirmat'} la ${hm(s.late.confirmTime)} UTC, la ${fmtP(s.late.at)}; prețul de acum e cel mult cu ${Math.round(('v' in bar ? VWAP_LATE_TOLERANCE : LATE_TOLERANCE) * 100)}% din drumul spre take profit mai rău.`
             : '';
-        // FD-VWAPEMA: the cross, the day's low / high and the unit; what follows the position.
+        // FD-VWAPEMA: the cross, FD-LOCALLOW the local low / high and the unit; what follows the position.
         const vwapWords = 'v' in bar && s.vwap ? ` ${vwapEntryWords(cfg as VwapConfig, bar.rules, s.side, s.vwap)}` : '';
         // FIX-BOTBUDGET: the amount it took from the budget (and the position it makes with the leverage).
         const cur = this.currencyOf(input, sym);
@@ -2199,6 +2138,7 @@ class BotRun {
               cross: s.vwap?.entry ?? null,
               extreme: s.vwap?.extreme ?? null,
               vwapExit: bar.rules.vwapExit,
+              emaExit: bar.rules.emaExit,
             },
           };
         } else {
@@ -2329,8 +2269,8 @@ type Candidate = Pick<SlingshotSignal, 'side' | 'sl' | 'tp' | 'time'> & {
   setup?: SlingshotSetup;
   /** FIX-LATEENTRY: a signal of an earlier bar: its entry then and when it was confirmed. */
   late?: { at: number; confirmTime: number };
-  /** FD-VWAPEMA: a VWAP signal's entry (the cross level, or its candle's close), its day's low / high, when it entered, at the cross now. */
-  vwap?: { entry: number; extreme: number; at: number; cross: boolean };
+  /** FD-VWAPEMA: a VWAP signal's entry (FD-VWAPHUG: the close its EMA touched VWAP at), FD-LOCALLOW its local low / high. */
+  vwap?: { entry: number; extreme: number };
 };
 
 /** FD-VWAPEMA: a VWAP signal as the engine tries it. */
@@ -2340,19 +2280,31 @@ const vwapCandidate = (c: VwapCandidate): Candidate => ({
   tp: c.tp,
   time: c.time,
   ...(c.late ? { late: c.late } : {}),
-  vwap: { entry: c.entry, extreme: c.extreme, at: c.at, cross: c.cross === true },
+  vwap: { entry: c.entry, extreme: c.extreme },
 });
 
 /**
  * FD-VWAPEMA: a position's exit at a closed candle: the close back across VWAP (when on). FIX-NOSTALL: no „Exit Without
- * Progress”; a position saved with its pending check (`vwapStall`) drops it.
+ * Progress”; a position saved with its pending check (`vwapStall`) drops it. FD-VWAPONE (as the chart): the EMA back at
+ * VWAP (when on) on a candle after the position's signal's, and a signal the other way after it (the trend turned): a
+ * look missed still sees them. A position without its signal's time: the closed candle's only.
  */
-function vwapCloseExit(pos: BotPosition, bar: VwapBar): { reason: BotTradeReason; why: string } | null {
+export function vwapCloseExit(pos: BotPosition, bar: VwapBar): { reason: BotTradeReason; why: string } | null {
   const long = pos.side === 'long';
   const dir = long ? 1 : -1;
   delete (pos as { vwapStall?: unknown }).vwapStall;
   const w = bar.v.vwap[bar.closed];
   if (bar.rules.vwapExit && w !== undefined && Number.isFinite(w) && dir * (bar.close - w) < 0) return { reason: 'vwap', why: `Lumânarea a închis ${long ? 'sub' : 'peste'} VWAP (${fmtP(w)}).` };
+  const at = pos.signalTime === undefined ? -1 : bar.candles.findIndex((c) => c.t === pos.signalTime);
+  const from = at >= 0 ? at + 1 : bar.closed;
+  if (bar.rules.emaExit) {
+    for (let j = Math.max(from, 1); j <= bar.closed; j++) {
+      if (!emaBackAt(bar.v.ema, bar.v.vwap, bar.candles, j, dir, bar.rules.touchPct)) continue;
+      return { reason: 'vwap', why: `EMA ${bar.rules.emaLength} a atins VWAP înapoi la închiderea lumânării (${fmtP((bar.candles[j] as Candle).c)}).` };
+    }
+  }
+  const turned = bar.v.signals.find((s) => s.side !== pos.side && !s.provisional && s.bar >= from && s.bar <= bar.closed);
+  if (turned) return { reason: 'opposite', why: `Semnal ${turned.side.toUpperCase()} la ${fmtP(turned.entry)}: trendul s-a întors.` };
   return null;
 }
 
@@ -2389,18 +2341,28 @@ const atV1 = (pos: BotPosition): string => (pos.setup?.v1 !== undefined && pos.s
 const nyWeekday = shareWeekday;
 /** FD-BOTBREAKEVEN: the stop "Ieși la prețul de intrare" moved to the entry, not moved since (reached: out at the entry). */
 const atEntryStop = (pos: BotPosition): boolean => pos.atEntry !== undefined && pos.sl === pos.entry;
-/** FD-VWAPEMA: a VWAP entry in the journal: the cross, the day's low / high, the unit, and what follows the position. */
+/** FD-VWAPEMA: a VWAP entry in the journal: the cross, FD-LOCALLOW the local low / high, the unit, and what follows the position. */
 function vwapEntryWords(cfg: Pick<VwapConfig, 'levels'>, rules: VwapRuleParams, side: BotSide, v: NonNullable<Candidate['vwap']>): string {
   const long = side === 'long';
   const unit = Math.abs(v.entry - v.extreme);
-  const where = v.cross ? `Traversarea EMA ${rules.emaLength} × VWAP, intrarea semnalului la ${fmtP(v.entry)}` : `EMA ${rules.emaLength} a trecut de VWAP la închiderea lumânării (${fmtP(v.entry)})`;
+  const where = `EMA ${rules.emaLength} a atins VWAP la închiderea lumânării (${fmtP(v.entry)})`;
   const levels = cfg.levels === 'move' ? `, TP la o unitate, SL la o treime (1:3)` : '; SL și TP la procentele tale de la intrare';
   const exits = [
     'SL',
     'TP',
     ...(rules.vwapExit ? [`o închidere ${long ? 'sub' : 'peste'} VWAP`] : []),
+    ...(rules.emaExit ? [`EMA ${rules.emaLength} înapoi la VWAP`] : []),
+    `un semnal ${long ? 'SHORT' : 'LONG'}`,
   ];
-  return `${where}; ${long ? 'minimul' : 'maximul'} zilei ${fmtP(v.extreme)}, unitatea ${fmtP(unit)}${levels}. Botul iese la ${exits.join(', ')}, iar cu un minut înainte de sfârșitul sesiunii închide.`;
+  return `${where}; ${long ? 'minimul' : 'maximul'} local ${fmtP(v.extreme)}, unitatea ${fmtP(unit)}${levels}. Botul iese la ${exits.join(', ')}, iar cu un minut înainte de sfârșitul sesiunii închide.`;
+}
+/** A cross [DE] VWAP's rules did not take, in the journal: why. */
+function vwapSkipWords(k: VwapIndSkip, rules: VwapRuleParams): string {
+  const long = k.side === 'long';
+  if (k.reason === 'flat') return `EMA ${rules.emaLength} a stat plată înainte de traversare: fără intrare până la ${long ? 'un minim mai jos' : 'un maxim mai sus'} sau până la traversarea următoare`;
+  // FD-LOCALLOW: the local low too close to pay the fees.
+  if (k.reason === 'fees') return `ținta (${fmtN(k.targetPct ?? 0, 2)}%) nu acoperă comisioanele dus-întors (${fmtN(rules.feePct, 2)}%): fără intrare`;
+  return `VWAP-ul ${long ? 'urca' : 'cobora'} înainte de traversare (${long ? 'LONG-ul cere un VWAP plat sau în coborâre' : 'SHORT-ul cere un VWAP plat sau în urcare'}): fără intrare`;
 }
 const fmtQ = qty;
 const fmtSigned = signed;

@@ -15,7 +15,8 @@ export type BotSide = 'long' | 'short';
 /** FD-BOTBREAKEVEN: `breakeven`, the stop moved to the entry once the price went the chosen percent in the trade's favour. */
 /**
  * FD-VWAPBOT: `vwap`, a close back across VWAP; `reversal`, two candles the other way after the band (the strategy before
- * FD-VWAPEMA: its trades keep it); `session`, its end. FD-VWAPEMA: `stall`, no progress after the entry.
+ * FD-VWAPEMA: its trades keep it); `session`, its end. FD-VWAPEMA: `stall`, no progress after the entry
+ * (FIX-NOSTALL: no longer an exit; its trades keep it).
  */
 export type BotTradeReason = 'tp' | 'sl' | 'tp_signal' | 'flip' | 'opposite' | 'grid' | 'end' | 'stop' | 'liquidation' | 'external' | 'loss_limit' | 'grid_stop' | 'edit' | 'breakeven' | 'vwap' | 'reversal' | 'session' | 'stall';
 /** FD-BOTEDIT §3: what becomes of the positions the new settings cannot keep (they finish with the old ones, or close now). */

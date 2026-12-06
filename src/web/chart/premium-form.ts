@@ -168,7 +168,7 @@ export const SLINGSHOT_GROUPS: GroupDef<SlingshotParams>[] = [
 /** FD-VWAPIND: what [DE] VWAP's form says above its fields (its rules in a sentence; it has no TradingView original). */
 // FD-VWAPEMA: the video's strategy.
 export const VWAP_IND_INTRO =
-  'Strategia VWAP: după minimul zilei (sub VWAP), LONG la prima traversare a EMA 9 în sus printr-un VWAP plat sau în coborâre, la prețul traversării, fără să aștepte închiderea (SHORT: oglinda, de la maximul zilei, printr-un VWAP plat sau în urcare). Unitatea e distanța de la minim la intrare: TP la o unitate, SL la o treime (1:3).';
+  'Strategia VWAP: după un minim local (sub VWAP), LONG la închiderea lumânării pe care EMA 9, venind de sub el, atinge un VWAP plat sau în coborâre (SHORT: oglinda, de la un maxim local, un VWAP plat sau în urcare). Minimul local e cel mai mic de la traversarea precedentă; o traversare după care EMA revine lipită de VWAP nu contează, iar după o tranzacție pierdută cu EMA lipită se intră din nou de la același minim. Unitatea e distanța de la minim la intrare: TP la o unitate, SL la o treime (1:3); intră doar dacă ținta trece de comisioane. O singură tranzacție odată: iese când EMA atinge VWAP-ul înapoi, iar un semnal opus o închide.';
 /** Each state of a side's labels. */
 const vwapLooks = (side: 'long' | 'short'): FieldDef<VwapIndParams>[] => {
   const S = side === 'long' ? 'Long' : 'Short';
@@ -219,13 +219,21 @@ export const VWAP_IND_GROUPS: GroupDef<VwapIndParams>[] = [
     title: 'Strategy',
     fields: [
       { key: 'emaLength', label: 'EMA Length', kind: 'int', min: 2, max: 200, tip: 'Media exponențială a cărei traversare prin VWAP e semnalul (video-ul: 9). Semnalele din Azi și boții VWAP o folosesc și ei.' },
-      { key: 'flatFilter', label: 'No Entry After Flat EMA', kind: 'bool', tip: 'După întoarcerea de la minim, dacă EMA a stat plată (cele două câmpuri de mai jos) înainte de traversare, nu se intră până la un minim nou al zilei.' },
+      { key: 'flatFilter', label: 'No Entry After Flat EMA', kind: 'bool', tip: 'După întoarcerea de la minim, dacă EMA a stat plată (cele două câmpuri de mai jos) înainte de traversare, nu se intră până la un minim mai jos sau până la traversarea următoare.' },
       { key: 'flatBars', label: 'Flat EMA Bars', kind: 'int', min: 1, max: 50, activeWhen: (d) => d.flatFilter, tip: 'Câte lumânări la rând trebuie să stea EMA plată.' },
       { key: 'flatPct', label: 'Flat EMA Max Move %', kind: 'float', step: 0.01, min: 0.0001, max: 5, activeWhen: (d) => d.flatFilter, tip: 'Plată: EMA s-a mișcat față de lumânarea de dinainte cu cel mult atâta la sută din preț (0,01% = un cent la 100 USD).' },
       // FD-VWAP235: the video's „flat to rising VWAP” (a SHORT; a LONG's mirror: flat to falling).
       { key: 'vwapSlopeFilter', label: 'No Entry Against VWAP Slope', kind: 'bool', tip: 'LONG doar când VWAP-ul e plat sau coboară, SHORT doar când e plat sau urcă (video-ul: „flat to rising VWAP” la SHORT). Panta se măsoară pe lumânările închise de dinaintea traversării.' },
       { key: 'vwapSlopeBars', label: 'VWAP Slope Bars', kind: 'int', min: 1, max: 50, activeWhen: (d) => d.vwapSlopeFilter, tip: 'Pe câte lumânări se măsoară panta VWAP-ului.' },
       { key: 'vwapSlopePct', label: 'Flat VWAP Max Move %', kind: 'float', step: 0.01, min: 0.0001, max: 5, activeWhen: (d) => d.vwapSlopeFilter, tip: 'Plat: VWAP-ul s-a mișcat în medie cu cel mult atâta la sută din preț pe lumânare. Mai mult în sus: urcă; mai mult în jos: coboară.' },
+      // FD-LOCALLOW: a target that pays the fees.
+      { key: 'feeFilter', label: 'No Entry Below Fees', kind: 'bool', tip: 'Intră doar dacă ținta (distanța de la minim la intrare, în procente din intrare) e mai mare decât comisioanele dus-întors: altfel, chiar atinsă, ar pierde bani.' },
+      { key: 'feePct', label: 'Round-Trip Fees %', kind: 'float', step: 0.01, min: 0, max: 5, activeWhen: (d) => d.feeFilter, tip: 'Comisioanele la deschidere plus la închidere, în procente din preț. eToro: 0,15% + 0,15% = 0,30%.' },
+      // FD-VWAPHUG: the signal at the close the EMA touches VWAP on; the EMA hugging VWAP keeps the low.
+      { key: 'touchPct', label: 'EMA Touch %', kind: 'float', step: 0.01, min: 0, max: 5, tip: 'Semnalul: prima lumânare care închide cu EMA sub VWAP cu cel mult atâta la sută din preț (atinge VWAP-ul) sau peste el, după o închidere mai jos (SHORT: oglinda). Intrarea e închiderea ei. 0: doar o închidere peste VWAP.' },
+      { key: 'hugPct', label: 'EMA Hug Band %', kind: 'float', step: 0.01, min: 0, max: 5, tip: 'EMA „lipită” de VWAP: la cel mult atâta la sută din preț. O traversare după care EMA revine sub VWAP fără să se fi depărtat mai mult nu mută minimul local; după o tranzacție pierdută cu EMA lipită, se intră din nou de la același minim, la atingerea următoare (SHORT: oglinda). 0: oprit.' },
+      // FD-VWAPONE: the EMA back at VWAP ends the trade; one trade at a time.
+      { key: 'emaExit', label: 'Exit When EMA Touches VWAP', kind: 'bool', tip: 'Tranzacția se încheie la închiderea lumânării pe care EMA atinge VWAP-ul înapoi: coboară de deasupra la cel mult „EMA Touch %” de el sau trece sub el (SHORT: oglinda). Oricum, un semnal în direcția opusă închide tranzacția deschisă: o singură tranzacție odată.' },
       { key: 'vwapExit', label: 'Exit On Close Back Across VWAP', kind: 'bool', tip: 'O închidere înapoi sub VWAP (SHORT: peste) încheie tranzacția. Oprită implicit: stop loss-ul strategiei e de obicei dincolo de VWAP.' },
     ],
   },
@@ -269,7 +277,7 @@ export const VWAP_IND_GROUPS: GroupDef<VwapIndParams>[] = [
       { key: 'riskColor', label: 'Risk Zone', kind: 'look', color: 'riskColor', activeWhen: (d) => d.showZones },
       { key: 'showZoneText', label: 'Show Zone Text', kind: 'bool', activeWhen: (d) => d.showZones, tip: 'Target și Stop, cu distanța lor în procente, și raportul risc : câștig lângă intrare.' },
       { key: 'zoneTextSize', label: 'Zone Text Size', kind: 'select', options: SIGNAL_SIZE_NAMES.map((v) => ({ value: v, label: v })), activeWhen: (d) => (d.showZones && d.showZoneText) || d.showMove },
-      { key: 'moveColor', label: 'Measured Move', kind: 'look', toggle: 'showMove', color: 'moveColor', width: 'moveWidth', style: 'moveStyle', tip: 'Linia de la minimul zilei (SHORT: maximul) la intrare: unitatea din care vin take profit-ul și stop loss-ul.' },
+      { key: 'moveColor', label: 'Measured Move', kind: 'look', toggle: 'showMove', color: 'moveColor', width: 'moveWidth', style: 'moveStyle', tip: 'Linia de la minimul local (SHORT: maximul) la intrare: unitatea din care vin take profit-ul și stop loss-ul.' },
     ],
   },
 ];
